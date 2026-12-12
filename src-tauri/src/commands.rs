@@ -1,0 +1,2380 @@
+//! 全部前端命令（对应旧 HTTP /api/* 路由）。
+
+use crate::archive::{
+    analysis_summary, analyze_extract, extract_and_analyze, installed_status, install_to_project,
+    install_to_project_filtered, is_archive_name, root_parts_of, status_keys_from_value,
+    strip_archive_ext, tar_extract,
+};
+use crate::compat::{compat_label, compat_level, norm_ver, project_family, CompatLevel};
+use crate::config::{
+    list_projects, load_config, other_which, project_from_config, require_project, save_config,
+    Config,
+};
+use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
+use crate::error::{AppError, AppResult};
+use crate::forge::forge_data;
+use crate::forge_ops::{
+    download_forge_version, forge_compat_check, forge_local_state, perform_forge_install,
+};
+use crate::headless::headless_issues as collect_headless_issues;
+use crate::jobs::job_status;
+use crate::monitor::{operate, process_status, runtime_context};
+use crate::prefs;
+use crate::server_probe::{
+    probe_tcp, resolve_launch_spec, server_log_files, server_ready, server_state_error,
+    spawn_detached, spawn_hidden_console, ServerSession,
+};
+use crate::state::AppState;
+use crate::util::{
+    assert_inside, copy_tree, is_under, norm_key, now_iso, path_exists, read_json_safe, rmrf,
+    sanitize_name, uid, write_json, APP_VERSION,
+};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+// ---------------------------------------------------------------- 状态 / 配置
+
+#[tauri::command]
+pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let main = if config.main_path.is_empty() {
+        None
+    } else {
+        Some(detect_project(&config.main_path).await)
+    };
+    let headless = if config.headless_path.is_empty() {
+        None
+    } else {
+        Some(detect_project(&config.headless_path).await)
+    };
+    let mut detected = HashMap::new();
+    if let Some(value) = main.clone() {
+        detected.insert("main".to_string(), value);
+    }
+    if let Some(value) = headless.clone() {
+        detected.insert("headless".to_string(), value);
+    }
+    let server_target = crate::server_probe::resolve_server_target(&config, &detected).await;
+    let snapshot = read_json_safe(prefs::snapshot_path(&state.paths)).await;
+    Ok(json!({
+        "appVersion": APP_VERSION,
+        "mainPath": config.main_path,
+        "headlessEnabled": config.headless_enabled,
+        "headlessPath": config.headless_path,
+        "archiveDir": config.archive_dir,
+        "headlessOnGameExit": config.headless_on_game_exit,
+        "serverTarget": server_target,
+        "prefsSnapshot": snapshot.map(|s| json!({
+            "savedAt": s.get("savedAt"),
+            "keys": s.get("values").and_then(|v| v.as_object()).map(|o| o.len()).unwrap_or(0),
+        })),
+        "displayMode": config.display_mode,
+        "downloadProxy": config.download_proxy,
+        "githubMirror": config.github_mirror,
+        "main": main.map(|d| json!({ "path": config.main_path, "detected": d })),
+        "headless": headless.map(|d| json!({ "path": config.headless_path, "detected": d })),
+    }))
+}
+
+#[tauri::command]
+pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let mut config = load_config(&state.paths).await;
+    if let Some(value) = body.get("mainPath").and_then(|v| v.as_str()) {
+        let path = crate::util::normalize_path(Path::new(value));
+        if !value.is_empty() && !path.exists() {
+            return Err(AppError::new(format!("目录不存在: {}", path.display())));
+        }
+        if !value.is_empty() {
+            let detected = detect_project(&path.to_string_lossy()).await;
+            if !detected.valid {
+                return Err(AppError::new(
+                    "该目录不像 SPT/EFT 目录 (未找到 EscapeFromTarkov.exe / SPT_Runtime / BepInEx)",
+                ));
+            }
+        }
+        config.main_path = if value.is_empty() { String::new() } else { path.to_string_lossy().to_string() };
+    }
+    if let Some(value) = body.get("headlessPath").and_then(|v| v.as_str()) {
+        let path = crate::util::normalize_path(Path::new(value));
+        if !value.is_empty() && !path.exists() {
+            return Err(AppError::new(format!("目录不存在: {}", path.display())));
+        }
+        if !value.is_empty() {
+            let detected = detect_project(&path.to_string_lossy()).await;
+            if !detected.valid {
+                return Err(AppError::new("该目录不像 SPT/EFT 目录"));
+            }
+        }
+        config.headless_path = if value.is_empty() { String::new() } else { path.to_string_lossy().to_string() };
+    }
+    if let Some(value) = body.get("headlessEnabled") {
+        config.headless_enabled = value.as_bool().unwrap_or(false);
+    }
+    if let Some(value) = body.get("headlessOnGameExit").and_then(|v| v.as_str()) {
+        if !["stop", "pause", "none"].contains(&value) {
+            return Err(AppError::new("无效的 Headless 退出策略"));
+        }
+        config.headless_on_game_exit = value.to_string();
+    }
+    if let Some(value) = body.get("displayMode").and_then(|v| v.as_str()) {
+        if !["", "fullscreen", "borderless", "windowed"].contains(&value) {
+            return Err(AppError::new("无效的显示模式"));
+        }
+        config.display_mode = value.to_string();
+    }
+    if let Some(value) = body.get("archiveDir").and_then(|v| v.as_str()) {
+        let path = crate::util::normalize_path(Path::new(value));
+        if !value.is_empty() {
+            tokio::fs::create_dir_all(&path).await?;
+        }
+        config.archive_dir = if value.is_empty() {
+            state.paths.default_archive_dir().to_string_lossy().to_string()
+        } else {
+            path.to_string_lossy().to_string()
+        };
+    }
+    if let Some(value) = body.get("downloadProxy").and_then(|v| v.as_str()) {
+        config.download_proxy = crate::download::normalize_proxy(value)?;
+    }
+    if let Some(value) = body.get("githubMirror").and_then(|v| v.as_str()) {
+        config.github_mirror = crate::download::normalize_mirror(value)?;
+    }
+    save_config(&state.paths, &config).await?;
+    state.net.apply(crate::download::settings_from_config(&config));
+    if body.get("displayMode").is_some() && !config.display_mode.is_empty() {
+        let paths = state.paths.clone();
+        let config_clone = config.clone();
+        tokio::spawn(async move {
+            let _ = prefs::apply_display_prefs(&paths, &config_clone).await;
+        });
+    }
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn prefs_snapshot(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let result = prefs::snapshot(&state.paths).await?;
+    if result.get("saved").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(AppError::new("未读到画面设置 (游戏尚未运行过一次?)"));
+    }
+    state
+        .monitor
+        .notify(
+            format!(
+                "画面设置快照已手动保存 ({} 项)",
+                result.get("keys").and_then(|v| v.as_u64()).unwrap_or(0)
+            ),
+            "ok",
+        )
+        .await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn browse_directory(path: String) -> AppResult<Value> {
+    if path.is_empty() {
+        let mut drives = Vec::new();
+        for letter in b'C'..=b'Z' {
+            let root = format!("{}:\\", letter as char);
+            if Path::new(&root).exists() {
+                drives.push(json!({ "name": root, "path": root }));
+            }
+        }
+        return Ok(json!({ "current": "", "parent": "", "entries": drives }));
+    }
+    let resolved = crate::util::normalize_path(Path::new(&path));
+    let mut entries = Vec::new();
+    let mut read = tokio::fs::read_dir(&resolved).await?;
+    while let Ok(Some(entry)) = read.next_entry().await {
+        if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+            entries.push(json!({
+                "name": entry.file_name().to_string_lossy(),
+                "path": entry.path().to_string_lossy(),
+            }));
+            if entries.len() >= 500 {
+                break;
+            }
+        }
+    }
+    let parent = resolved
+        .parent()
+        .map(|p| {
+            if p == resolved {
+                String::new()
+            } else {
+                p.to_string_lossy().to_string()
+            }
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "current": resolved.to_string_lossy(),
+        "parent": parent,
+        "entries": entries,
+    }))
+}
+
+// ---------------------------------------------------------------- 模组
+
+#[tauri::command]
+pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let which = if project.is_empty() { "main".to_string() } else { project };
+    let target = require_project(&config, &which)?;
+    let mut server_mods = scan_server_mods(&target.path).await;
+    let mut client_mods = scan_client_mods(&target.path).await;
+
+    let other = project_from_config(&config, other_which(&which));
+    let mut pair_index: HashMap<String, (bool, String)> = HashMap::new();
+    if let Some(other) = other.as_ref() {
+        let mut other_rows = scan_server_mods(&other.path).await;
+        other_rows.extend(scan_client_mods(&other.path).await);
+        for row in other_rows {
+            pair_index.insert(
+                format!("{}:{}", row.component, norm_key(&row.key)),
+                (row.enabled, row.key.clone()),
+            );
+        }
+    }
+
+    let manifest_dir = state.paths.manifest_dir(&target.id);
+    let mut manifests = Vec::new();
+    let mut key_index: HashMap<String, Value> = HashMap::new();
+    if manifest_dir.exists() {
+        if let Ok(mut entries) = tokio::fs::read_dir(&manifest_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(manifest) = read_json_safe(entry.path()).await else { continue };
+                if !crate::mods::manifest_matches_project(&manifest, Path::new(&target.path)) { continue; }
+                manifests.push(json!({
+                    "id": manifest.get("id"),
+                    "name": manifest.get("name"),
+                    "version": manifest.get("version"),
+                    "archive": manifest.get("archive"),
+                    "installedAt": manifest.get("installedAt"),
+                    "files": manifest.get("files").and_then(|v| v.as_array()).map(|f| f.len()).unwrap_or(0),
+                    "compat": manifest.get("compat").map(|c| compat_label(serde_json::from_value(c.clone()).ok().as_ref())),
+                    "forgeId": manifest.get("forgeId").cloned().unwrap_or(Value::Null),
+                    "forgeName": manifest.get("forgeName").cloned().unwrap_or(json!("")),
+                    "depFor": manifest.get("depFor").cloned().unwrap_or(Value::Null),
+                    "dependencies": manifest.get("dependencies").cloned().unwrap_or(json!([])),
+                }));
+                for field in ["serverKeys", "clientKeys", "patcherKeys"] {
+                    if let Some(list) = manifest.get(field).and_then(|v| v.as_array()) {
+                        for key in list.iter().filter_map(|v| v.as_str()) {
+                            key_index.insert(format!("{field}:{}", key.to_lowercase()), manifest.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let decorate = |row: &mut Value| {
+        let key = row.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let component = row.get("component").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if other.is_some() {
+            let pair = pair_index.get(&format!("{component}:{}", norm_key(&key)));
+            row["otherEnd"] = match pair {
+                Some((enabled, key)) => json!({ "enabled": enabled, "key": key }),
+                None => Value::Null,
+            };
+        } else {
+            row["otherEnd"] = Value::Null;
+        }
+        if let Some(manifest) = key_index.get(&format!("{component}Keys:{}", key.to_lowercase())) {
+            row["managed"] = json!(true);
+            for field in ["version", "author"] {
+                if row[field].as_str().unwrap_or("").is_empty() {
+                    row[field] = json!(manifest[field].as_str().unwrap_or(""));
+                }
+            }
+            row["compat"] = manifest
+                .get("compat")
+                .map(|c| json!(compat_label(serde_json::from_value(c.clone()).ok().as_ref())))
+                .unwrap_or(json!(""));
+            row["compatRange"] = manifest.get("compat").cloned().unwrap_or(Value::Null);
+            row["archive"] = manifest.get("archive").cloned().unwrap_or(json!(""));
+            row["installedAt"] = manifest.get("installedAt").cloned().unwrap_or(json!(""));
+            // 日志未覆盖该模组 (例如服务器日志早于本次安装) 时, 用安装清单里的模组名
+            // 代替文件夹名。仅在显示名就是文件夹名时替换, 以免覆盖日志/package.json
+            // 已给出的更准确名称 (例如 "Haavk.Server" 不该被清单名 "Haavk" 取代)。
+            if row.get("nameSource").and_then(|v| v.as_str()) == Some("folder") {
+                if let Some(better) = manifest
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|n| manifest_name_better(n, &key))
+                {
+                    row["name"] = json!(better);
+                    row["nameSource"] = json!("manifest");
+                }
+            }
+        }
+        if row.get("compat").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+            let target = row.get("logTarget").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !target.is_empty() {
+                row["compat"] = json!(format!("{target} (日志)"));
+            }
+        }
+    };
+
+    let mut server_json: Vec<Value> = Vec::new();
+    for row in server_mods.iter_mut() {
+        let mut value = serde_json::to_value(&*row)?;
+        decorate(&mut value);
+        server_json.push(value);
+    }
+    let mut client_json: Vec<Value> = Vec::new();
+    for row in client_mods.iter_mut() {
+        let mut value = serde_json::to_value(&*row)?;
+        decorate(&mut value);
+        client_json.push(value);
+    }
+
+    Ok(json!({
+        "server": server_json,
+        "client": client_json,
+        "manifests": manifests,
+        "pair": other.map(|o| json!({ "id": o.id, "name": o.name })),
+    }))
+}
+
+#[tauri::command]
+pub async fn set_manifest_compat(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    let manifest_dir = state.paths.manifest_dir(&project.id);
+    if !manifest_dir.exists() {
+        return Err(AppError::new("该项目没有安装记录"));
+    }
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let found = crate::mods::find_manifest_for_key(
+        &state.paths, &project, body.get("component").and_then(Value::as_str), key,
+    )
+        .await
+        .ok_or_else(|| {
+            AppError::new("该模组没有安装记录 (仅经本管理器安装的模组支持编辑兼容版本)")
+        })?;
+    let (file, mut manifest) = found;
+    let min = body.get("min").and_then(|v| v.as_str()).and_then(norm_ver);
+    let max = body.get("max").and_then(|v| v.as_str()).and_then(norm_ver);
+    let compat = if min.is_none() && max.is_none() {
+        Value::Null
+    } else {
+        json!({
+            "min": min,
+            "max": max,
+            "maxExclusive": false,
+            "label": format!(
+                "{} ~ {}",
+                min.map(crate::compat::join).unwrap_or_else(|| "?".to_string()),
+                max.map(crate::compat::join).unwrap_or_else(|| "?".to_string())
+            ),
+            "source": "手动设置",
+        })
+    };
+    manifest["compat"] = compat.clone();
+    write_json(&file, &manifest).await?;
+    Ok(json!({ "ok": true, "compat": compat }))
+}
+
+#[tauri::command]
+pub async fn toggle_mod(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    crate::mods::toggle_mod(
+        &project,
+        body.get("component").and_then(|v| v.as_str()).unwrap_or(""),
+        body.get("key").and_then(|v| v.as_str()).unwrap_or(""),
+        body.get("enable").and_then(|v| v.as_bool()).unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn uninstall_mod(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    if body.get("scope").and_then(Value::as_str) == Some("component") {
+        if body["projectPath"].as_str() != Some(project.path.as_str()) {
+            return Err(AppError::new("目标目录已变化，请刷新列表"));
+        }
+        return crate::mods::uninstall_component(
+            &state.paths,
+            &project,
+            body["component"].as_str().unwrap_or(""),
+            body["key"].as_str().unwrap_or(""),
+            body["enabled"].as_bool().ok_or_else(|| AppError::new("缺少组件状态"))?,
+            body["managed"].as_bool().ok_or_else(|| AppError::new("缺少清单状态"))?,
+        ).await;
+    }
+    crate::mods::uninstall_mod(
+        &state.paths,
+        &project,
+        body.get("component").and_then(|v| v.as_str()).unwrap_or(""),
+        body.get("key").and_then(|v| v.as_str()).unwrap_or(""),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn batch_uninstall(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    let mut results = Vec::new();
+    for item in body.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let key = item.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let component = item.get("component").and_then(|v| v.as_str()).unwrap_or("");
+        match crate::mods::uninstall_mod(&state.paths, &project, component, key).await {
+            Ok(value) => results.push(json!({
+                "key": key,
+                "ok": true,
+                "removed": value.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+            })),
+            Err(err) => results.push(json!({ "key": key, "ok": false, "error": err.error })),
+        }
+    }
+    Ok(json!({ "results": results }))
+}
+
+#[tauri::command]
+pub async fn sync_mod(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    let other = project_from_config(&config, other_which(&project.id))
+        .ok_or_else(|| AppError::new("另一端未启用或未设置"))?;
+    let enable = body.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
+    let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("");
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let mods = if component == "server" {
+        scan_server_mods(&other.path).await
+    } else {
+        scan_client_mods(&other.path).await
+    };
+    let found = mods
+        .iter()
+        .find(|m| m.component == component && norm_key(&m.key) == norm_key(key))
+        .or_else(|| mods.iter().find(|m| norm_key(&m.key) == norm_key(key)))
+        .cloned();
+    let Some(found) = found else {
+        return Err(AppError::new(format!("另一端未安装该模组: {key}")));
+    };
+    if found.enabled == enable {
+        return Ok(json!({ "noop": true, "message": "另一端已是目标状态" }));
+    }
+    let result = crate::mods::toggle_mod(&other, &found.component, &found.key, enable).await?;
+    Ok(json!({
+        "synced": true,
+        "otherEnd": other.name,
+        "moved": result.get("moved"),
+        "to": result.get("to"),
+    }))
+}
+
+#[tauri::command]
+pub async fn copy_mod_to_project(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let from_id = body.get("from").and_then(|v| v.as_str()).unwrap_or("main");
+    let to_id = body.get("to").and_then(|v| v.as_str()).unwrap_or("headless");
+    if from_id == to_id {
+        return Err(AppError::new("来源端与目标端相同"));
+    }
+    let from = require_project(&config, from_id)?;
+    let to = require_project(&config, to_id)?;
+    let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("client");
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    if key.is_empty() {
+        return Err(AppError::new("未指定模组键"));
+    }
+    crate::mods::copy_mod_between_projects(&state.paths, &from, &to, component, key).await
+}
+
+// ---------------------------------------------------------------- 压缩包
+
+#[tauri::command]
+pub async fn list_archives(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let dir = config.archive_dir.clone();
+    if dir.is_empty() || !Path::new(&dir).exists() {
+        return Ok(json!({ "dir": dir, "files": [] }));
+    }
+    let mut files = Vec::new();
+    let mut cache = HashMap::new();
+    let mut read = tokio::fs::read_dir(&dir).await?;
+    while let Ok(Some(entry)) = read.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !is_archive_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let meta = entry.metadata().await?;
+        let mut cached = state.library.analysis(&path, None).await;
+        if let Some(value) = cached.as_mut() {
+            if let Some(analysis) = value.get("analysis").cloned() {
+                let keys = status_keys_from_value(&analysis);
+                let status = installed_status(
+                    &config,
+                    &keys.server_keys,
+                    &keys.client_keys,
+                    &keys.patcher_keys,
+                    &keys.root_keys,
+                    &[],
+                    &mut cache,
+                )
+                .await;
+                value["installed"] = status;
+            }
+        }
+        files.push(json!({
+            "name": name,
+            "size": meta.len(),
+            "mtime": meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0),
+            "cached": cached,
+        }));
+    }
+    files.sort_by(|a, b| {
+        b.get("mtime").and_then(|v| v.as_f64()).unwrap_or(0.0)
+            .partial_cmp(&a.get("mtime").and_then(|v| v.as_f64()).unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(json!({ "dir": dir, "files": files }))
+}
+
+#[tauri::command]
+pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    if config.archive_dir.is_empty() {
+        return Err(AppError::new("未设置压缩包目录"));
+    }
+    let name = Path::new(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if name.is_empty() || !is_archive_name(&name) {
+        return Err(AppError::new("无效的压缩包名"));
+    }
+    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    if !file.exists() {
+        return Err(AppError::new(format!("文件不存在: {name}")));
+    }
+    tokio::fs::remove_file(&file).await?;
+    Ok(json!({ "ok": true, "name": name }))
+}
+
+#[tauri::command]
+pub async fn archives_status(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let mut cache = HashMap::new();
+    let mut statuses = Map::new();
+    for item in body.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default().into_iter().take(500) {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let analysis = item.get("analysis").cloned().unwrap_or(json!({}));
+        let keys = status_keys_from_value(&analysis);
+        let status = installed_status(
+            &config,
+            &keys.server_keys,
+            &keys.client_keys,
+            &keys.patcher_keys,
+            &keys.root_keys,
+            &[],
+            &mut cache,
+        )
+        .await;
+        statuses.insert(name, status);
+    }
+    Ok(json!({ "statuses": statuses }))
+}
+
+#[tauri::command]
+pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let name = Path::new(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    if !file.exists() {
+        return Err(AppError::new(format!("文件不存在: {name}")));
+    }
+    let enrich = body.get("enrich").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !enrich {
+        if let Some(mut cached) = state.library.analysis(&file, None).await {
+            let analysis = cached.get("analysis").cloned().unwrap_or(json!({}));
+            let keys = status_keys_from_value(&analysis);
+            cached["installed"] = installed_status(
+                &config,
+                &keys.server_keys,
+                &keys.client_keys,
+                &keys.patcher_keys,
+                &keys.root_keys,
+                &[],
+                &mut HashMap::new(),
+            )
+            .await;
+            return Ok(cached);
+        }
+    }
+    let (tmp_id, _dir, analysis) = match extract_and_analyze(&state.paths, &file, &name).await {
+        Ok(value) => value,
+        Err(err) => return Err(err),
+    };
+    let outcome = async {
+        let root_parts = root_parts_of(&analysis).await;
+        let installed = installed_status(
+            &config,
+            &analysis.server_keys,
+            &analysis.client_keys,
+            &analysis.patcher_keys,
+            &[],
+            &root_parts,
+            &mut HashMap::new(),
+        )
+        .await;
+        let mut forge = Value::Null;
+        if enrich {
+            let probe_name = if analysis.name.is_empty() {
+                name.clone()
+            } else {
+                analysis.name.clone()
+            };
+            let probe_key = analysis
+                .client_keys
+                .first()
+                .or_else(|| analysis.server_keys.first())
+                .cloned()
+                .unwrap_or_else(|| probe_name.clone());
+            if let Ok(Some(found)) = state.forge.match_mod(&probe_name, &probe_key).await {
+                let id = found.get("id").and_then(|v| v.as_u64()).unwrap_or(0).to_string();
+                let detail = state
+                    .forge
+                    .get(&format!("/mod/{id}"), 3_600_000)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("data").cloned())
+                    .unwrap_or(Value::Null);
+                forge = json!({
+                    "id": found.get("id"),
+                    "name": found.get("name"),
+                    "category": detail.get("category").and_then(|c| c.get("title")).cloned().unwrap_or(json!("")),
+                    "teaser": detail.get("teaser").cloned().unwrap_or(json!("")),
+                    "thumbnail": detail.get("thumbnail").cloned().unwrap_or(json!("")),
+                    "latestVersion": found.get("latestVersion"),
+                    "constraint": found.get("constraint"),
+                    "fika": found.get("fika"),
+                    "detailUrl": found.get("detailUrl"),
+                    "confidence": found.get("confidence"),
+                });
+            }
+        }
+        let mut summary = analysis_summary(&analysis);
+        let root_keys: Vec<String> = installed
+            .as_object()
+            .map(|states| {
+                states
+                    .values()
+                    .filter_map(|st| st.get("root").and_then(|r| r.as_object()))
+                    .flat_map(|r| r.keys().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        summary["rootKeys"] = json!(root_keys);
+        let result = json!({
+            "name": name,
+            "analysis": summary,
+            "installed": installed,
+            "forge": forge,
+        });
+        let _ = state.library.analysis(&file, Some(result.clone())).await;
+        Ok(result)
+    }
+    .await;
+    rmrf(state.paths.temp_root.join(&tmp_id)).await;
+    outcome
+}
+
+#[tauri::command]
+pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target_ids = body
+        .get("targets")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>())
+        .unwrap_or_else(|| vec!["main".to_string()]);
+    let mut targets = Vec::new();
+    for id in target_ids {
+        targets.push(require_project(&config, &id)?);
+    }
+    if targets.is_empty() {
+        return Err(AppError::new("未选择安装目标"));
+    }
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let component_filter = match body.get("component").and_then(|v| v.as_str()) {
+        Some("server") => Some("server"),
+        Some("client") => Some("client"),
+        _ => None,
+    };
+    let mut fam_cache = HashMap::new();
+    for project in &targets {
+        let detected = detect_project(&project.path).await;
+        fam_cache.insert(project.id.clone(), project_family(&detected.spt_version));
+    }
+    let mut results = Vec::new();
+    for raw in body.get("names").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let name = Path::new(raw.as_str().unwrap_or(""))
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let file = Path::new(&config.archive_dir).join(&name);
+        if !file.exists() {
+            results.push(json!({ "name": name, "ok": false, "error": "文件不存在" }));
+            continue;
+        }
+        match extract_and_analyze(&state.paths, &file, &name).await {
+            Ok((tmp_id, _dir, analysis)) => {
+                let outcome = async {
+                    if !force {
+                        if let Some(compat) = analysis.compat.as_ref() {
+                            // 同一 x.y 系列内视为可用，只拦截跨系列（如 4.0 / 5.0 模组装到 4.1）
+                            let mism: Vec<String> = targets
+                                .iter()
+                                .filter(|p| {
+                                    compat_level(Some(compat), fam_cache.get(&p.id).and_then(|f| f.as_ref()))
+                                        == Some(CompatLevel::Other)
+                                })
+                                .map(|p| p.id.clone())
+                                .collect();
+                            if !mism.is_empty() {
+                                return json!({
+                                    "name": name,
+                                    "ok": false,
+                                    "compatMismatch": true,
+                                    "error": format!("版本不兼容: 模组适配 SPT [{}]，与目标端不是同一系列", compat_label(Some(compat))),
+                                    "targets": mism,
+                                });
+                            }
+                        }
+                    }
+                    let extra = body
+                        .get("forge")
+                        .and_then(|v| v.get(&name))
+                        .cloned()
+                        .unwrap_or(json!({}));
+                    let mut per = Vec::new();
+                    for project in &targets {
+                        match install_to_project_filtered(
+                            &state.paths,
+                            &analysis,
+                            project,
+                            &analysis.name,
+                            &name,
+                            &extra,
+                            component_filter,
+                        )
+                        .await
+                        {
+                            Ok(result) => per.push(json!({
+                                "project": project.id,
+                                "filesWritten": result.files_written,
+                            })),
+                            Err(err) => {
+                                return json!({ "name": name, "ok": false, "error": err.error });
+                            }
+                        }
+                    }
+                    json!({
+                        "name": name,
+                        "ok": true,
+                        "modName": analysis.name,
+                        "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
+                        "serverKeys": analysis.server_keys,
+                        "clientKeys": analysis.client_keys,
+                        "installed": per,
+                    })
+                }
+                .await;
+                rmrf(state.paths.temp_root.join(&tmp_id)).await;
+                results.push(outcome);
+            }
+            Err(err) => results.push(json!({
+                "name": name,
+                "ok": false,
+                "error": err.error,
+                "topEntries": err.top_entries,
+            })),
+        }
+    }
+    Ok(json!({ "results": results }))
+}
+
+/// 拖拽/文件选择后的分析（替代 /api/upload）。
+#[tauri::command]
+pub async fn upload_archive(state: tauri::State<'_, AppState>, path: String) -> AppResult<Value> {
+    let source = crate::util::normalize_path(Path::new(&path));
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let lower = file_name.to_lowercase();
+    let meta = tokio::fs::metadata(&source)
+        .await
+        .map_err(|_| AppError::new(format!("找不到文件: {}", source.display())))?;
+    let is_dir = meta.is_dir();
+    if is_dir {
+        if source.join("EscapeFromTarkov.exe").exists() || is_under(&state.paths.app_dir, &source) {
+            return Err(AppError::new("不能把游戏目录或管理器目录当作模组拖入，请拖入模组的压缩包或解压出的模组文件夹"));
+        }
+        let (size, count) = crate::util::dir_size_and_count(&source).await;
+        if size > 2 * 1024 * 1024 * 1024 || count > 20_000 {
+            return Err(AppError::new(format!(
+                "文件夹过大（{} 个文件，{}），不像单个模组。请只拖入模组本身的文件夹",
+                count,
+                crate::download::fmt_bytes(size)
+            )));
+        }
+    } else if !(is_archive_name(&lower) || lower.ends_with(".gz") || lower.ends_with(".dll")) {
+        return Err(AppError::new(
+            "不支持的格式：请拖入 zip / 7z / rar / tar 压缩包、单个插件 DLL，或解压后的模组文件夹",
+        ));
+    }
+    let id = uid();
+    let up_dir = state.paths.temp_root.join(&id);
+    let ex_dir = up_dir.join("extracted");
+    tokio::fs::create_dir_all(&ex_dir).await?;
+    let prepared = if is_dir {
+        let mut written = Vec::new();
+        let dest = ex_dir.join(crate::util::sanitize_name(&file_name));
+        copy_tree(&source, &dest, &ex_dir, &mut written).await
+    } else {
+        tar_extract(&state.paths, &source, &ex_dir).await
+    };
+    if let Err(err) = prepared {
+        rmrf(&up_dir).await;
+        return Err(err);
+    }
+    let base = if is_dir { file_name.clone() } else { strip_archive_ext(&file_name) };
+    match analyze_extract(&state.paths, &ex_dir, &base).await {
+        Ok(analysis) => {
+            let config = load_config(&state.paths).await;
+            let root_parts = root_parts_of(&analysis).await;
+            let installed = installed_status(
+                &config,
+                &analysis.server_keys,
+                &analysis.client_keys,
+                &analysis.patcher_keys,
+                &[],
+                &root_parts,
+                &mut HashMap::new(),
+            )
+            .await;
+            Ok(json!({
+                "uploadId": id,
+                "archive": file_name,
+                "analysis": analysis_summary(&analysis),
+                "installed": installed,
+                "forge": Value::Null,
+            }))
+        }
+        Err(err) => {
+            rmrf(&up_dir).await;
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_upload(state: tauri::State<'_, AppState>, upload_id: String) -> AppResult<Value> {
+    let safe = sanitize_name(&upload_id);
+    rmrf(state.paths.temp_root.join(safe)).await;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let upload_id = sanitize_name(body.get("uploadId").and_then(|v| v.as_str()).unwrap_or(""));
+    let up_dir = state.paths.temp_root.join(&upload_id);
+    let ex_dir = up_dir.join("extracted");
+    if !ex_dir.exists() {
+        return Err(AppError::new("上传已过期, 请重新拖入压缩包"));
+    }
+    let archive = body.get("archive").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let base = strip_archive_ext(&archive);
+    let analysis = analyze_extract(&state.paths, &ex_dir, &base).await?;
+    let config = load_config(&state.paths).await;
+    let mut targets = Vec::new();
+    for id in body
+        .get("targets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        targets.push(require_project(&config, id.as_str().unwrap_or(""))?);
+    }
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !force {
+        if let Some(compat) = analysis.compat.as_ref() {
+            let mut mismatches = Vec::new();
+            for project in &targets {
+                let detected = detect_project(&project.path).await;
+                let family = project_family(&detected.spt_version);
+                if compat_level(Some(compat), family.as_ref()) == Some(CompatLevel::Other) {
+                    mismatches.push(json!({
+                        "project": project.id,
+                        "projectName": project.name,
+                        "projectVersion": if detected.spt_version.is_empty() { "未知".to_string() } else { detected.spt_version },
+                        "modCompat": compat_label(Some(compat)),
+                    }));
+                }
+            }
+            if !mismatches.is_empty() {
+                return Err(AppError::with_mismatches("版本不兼容", Value::Array(mismatches)));
+            }
+        }
+    }
+    let mut extra = json!({});
+    if let Some(forge_id) = body.get("forgeId").and_then(|v| v.as_str()) {
+        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
+            extra["forgeId"] = json!(forge_id);
+            extra["forgeName"] = json!(body.get("forgeName").and_then(|v| v.as_str()).unwrap_or(""));
+        }
+    }
+    let mut results = Vec::new();
+    for project in &targets {
+        let result = install_to_project(
+            &state.paths,
+            &analysis,
+            project,
+            body.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            &archive,
+            &extra,
+        )
+        .await?;
+        results.push(json!({
+            "project": project.name,
+            "projectId": project.id,
+            "filesWritten": result.files_written,
+            "manifestId": result.manifest_id,
+        }));
+    }
+    rmrf(&up_dir).await;
+    Ok(json!({ "results": results }))
+}
+
+// ---------------------------------------------------------------- Forge
+
+fn params_of(body: &Value) -> HashMap<String, String> {
+    body.as_object()
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn forge_browse(state: tauri::State<'_, AppState>, query: Value) -> AppResult<Value> {
+    let params = params_of(&query);
+    let mut result = state.forge.browse(&params).await?;
+    let local = forge_local_state(&state.paths, &load_config(&state.paths).await, &state.library).await?;
+    if let Some(list) = result.get_mut("results").and_then(|v| v.as_array_mut()) {
+        for item in list.iter_mut() {
+            let id = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0).to_string();
+            item["local"] = local.get(&id).cloned().unwrap_or(Value::Null);
+        }
+    }
+    result["network"] = state.forge.status().await;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn forge_local(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    Ok(json!({
+        "mods": forge_local_state(&state.paths, &config, &state.library).await?,
+        "network": state.forge.status().await,
+    }))
+}
+
+#[tauri::command]
+pub async fn forge_categories(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    Ok(json!({
+        "categories": state.forge.categories().await?,
+        "network": state.forge.status().await,
+    }))
+}
+
+#[tauri::command]
+pub async fn forge_spt_versions(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let mut versions: Vec<String> = Vec::new();
+    let mut page = 1u64;
+    loop {
+        // 必须指定排序：不排序时 Forge 的分页不稳定，会重复返回 4.1.6、漏掉 4.1.5（2026-12-01 实测）
+        match state
+            .forge
+            .get(&format!("/spt/versions?per_page=50&page={page}&sort=version"), 3_600_000)
+            .await
+        {
+            Ok(value) => {
+                for item in forge_data(&value) {
+                    if let Some(version) = item.get("version").and_then(|v| v.as_str()) {
+                        if version.split('.').count() == 3
+                            && version.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                            && !versions.iter().any(|v| v == version)
+                        {
+                            versions.push(version.to_string());
+                        }
+                    }
+                }
+                let last = value
+                    .get("meta")
+                    .and_then(|m| m.get("last_page"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1);
+                if page >= last.max(1) {
+                    break;
+                }
+                page += 1;
+            }
+            Err(err) => {
+                let offline = state
+                    .forge
+                    .status()
+                    .await
+                    .get("offline")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !offline {
+                    return Err(err);
+                }
+                break;
+            }
+        }
+    }
+    // Forge 收录的版本（已正式发布）；只在本机探测到、Forge 尚未收录的（如 5.0 测试版）由前端标为测试版
+    let forge_listed = versions.clone();
+    let config = load_config(&state.paths).await;
+    for project in list_projects(&config) {
+        let detected = detect_project(&project.path).await;
+        if detected.spt_version.split('.').count() == 3 && !versions.contains(&detected.spt_version) {
+            versions.push(detected.spt_version);
+        }
+    }
+    let by_version_desc = |a: &String, b: &String| match (norm_ver(a), norm_ver(b)) {
+        (Some(va), Some(vb)) => crate::compat::cmp_ver(vb, va).cmp(&0),
+        _ => std::cmp::Ordering::Equal,
+    };
+    versions.sort_by(by_version_desc);
+    let mut forge_listed = forge_listed;
+    forge_listed.sort_by(by_version_desc);
+    Ok(json!({ "versions": versions, "forgeListed": forge_listed, "network": state.forge.status().await }))
+}
+
+#[tauri::command]
+pub async fn forge_latest(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::new("无效的模组 ID"));
+    }
+    Ok(json!({ "latest": state.forge.latest(&id).await? }))
+}
+
+#[tauri::command]
+pub async fn forge_mod(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::new("无效的模组 ID"));
+    }
+    let mod_path = format!("/mod/{id}");
+    let (mod_value, versions) = tokio::try_join!(
+        state.forge.get(&mod_path, 600_000),
+        state.forge.versions(&id)
+    )?;
+    let detail = mod_value.get("data").cloned().unwrap_or(json!({}));
+    let config = load_config(&state.paths).await;
+    let local = forge_local_state(&state.paths, &config, &state.library).await?;
+    let local = local.get(&id).cloned().unwrap_or(Value::Null);
+    let list: Vec<Value> = versions
+        .iter()
+        .map(|v| {
+            let constraint = v.get("spt_version_constraint").and_then(|x| x.as_str()).unwrap_or("");
+            json!({
+                "local": {
+                    "downloads": local.get("downloads").and_then(|d| d.as_array()).map(|list| {
+                        list.iter().filter(|item| item.get("version").and_then(|x| x.as_str()) == v.get("version").and_then(|x| x.as_str())).cloned().collect::<Vec<_>>()
+                    }).unwrap_or_default(),
+                    "installations": local.get("installations").cloned().unwrap_or(json!([])),
+                },
+                "id": v.get("id"),
+                "version": v.get("version"),
+                "constraint": constraint,
+                "compat": crate::compat::parse_spt_range(constraint),
+                "fika": v.get("fika_compatibility").cloned().unwrap_or(json!("")),
+                "size": v.get("content_length").cloned().unwrap_or(json!(0)),
+                "published": v.get("published_at").cloned().unwrap_or(json!("")),
+                "downloads": v.get("downloads").cloned().unwrap_or(json!(0)),
+                "description": v.get("description").cloned().unwrap_or(json!("")),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "mod": {
+            "id": detail.get("id"),
+            "name": detail.get("name"),
+            "author": detail.get("owner").and_then(|o| o.get("name")).cloned().unwrap_or(json!("")),
+            "teaser": detail.get("teaser").cloned().unwrap_or(json!("")),
+            "fika": detail.get("fika_compatibility").map(|v| !v.is_null()).unwrap_or(false),
+            "detailUrl": detail.get("detail_url").cloned().unwrap_or(json!("")),
+            "thumbnail": detail.get("thumbnail").cloned().unwrap_or(json!("")),
+            "description": detail.get("description").cloned().unwrap_or(json!("")),
+        },
+        "versions": list,
+        "local": local,
+    }))
+}
+
+#[tauri::command]
+pub async fn forge_dependencies(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    version: String,
+    spt: Option<String>,
+) -> AppResult<Value> {
+    let mut spt_version = spt.unwrap_or_default();
+    if spt_version.is_empty() {
+        let config = load_config(&state.paths).await;
+        if !config.main_path.is_empty() {
+            spt_version = detect_project(&config.main_path).await.spt_version;
+        }
+    }
+    state.forge.dependencies(&id, &version, &spt_version).await
+}
+
+#[tauri::command]
+pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let versions = state.forge.versions(&id).await?;
+    let found = versions
+        .iter()
+        .find(|v| v.get("version").and_then(|x| x.as_str()) == Some(&version))
+        .cloned()
+        .ok_or_else(|| AppError::new("未找到发布版本"))?;
+    tokio::fs::create_dir_all(&config.archive_dir).await?;
+    if let Some(record) = state.library.downloaded(&config.archive_dir, &id, &version).await {
+        return Ok(json!({
+            "ok": true,
+            "file": record.get("name"),
+            "reused": true,
+        }));
+    }
+    let file =
+        download_forge_version(&state.forge, Path::new(&config.archive_dir), &id, &version, &found).await?;
+    let record = state
+        .library
+        .remember(&config.archive_dir, &id, &version, &file)
+        .await?;
+    Ok(json!({
+        "ok": true,
+        "file": record.get("name"),
+        "reused": false,
+    }))
+}
+
+#[tauri::command]
+pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if name != Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+        || !is_archive_name(&name)
+    {
+        return Err(AppError::new("无效的本地压缩包名称"));
+    }
+    if !state
+        .forge
+        .versions(&id)
+        .await?
+        .iter()
+        .any(|v| v.get("version").and_then(|x| x.as_str()) == Some(&version))
+    {
+        return Err(AppError::new("未找到发布版本"));
+    }
+    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    if !file.is_file() {
+        return Err(AppError::new("压缩包不存在"));
+    }
+    let (tmp_id, _dir, analysis) = extract_and_analyze(&state.paths, &file, &name).await?;
+    let outcome = async {
+        let root_parts = root_parts_of(&analysis).await;
+        let installed = installed_status(
+            &config,
+            &analysis.server_keys,
+            &analysis.client_keys,
+            &analysis.patcher_keys,
+            &[],
+            &root_parts,
+            &mut HashMap::new(),
+        )
+        .await;
+        let mut summary = analysis_summary(&analysis);
+        let root_keys: Vec<String> = installed
+            .as_object()
+            .map(|states| {
+                states
+                    .values()
+                    .filter_map(|st| st.get("root").and_then(|r| r.as_object()))
+                    .flat_map(|r| r.keys().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        summary["rootKeys"] = json!(root_keys);
+        // 一致性检查：压缩包分析出的名称/版本与 Forge 模组信息比对。
+        // 一致 → 直接关联；不一致 → 返回分析结果由前端询问；force → 仍按用户选择关联。
+        let mod_name = body.get("modName").and_then(|v| v.as_str()).unwrap_or("");
+        let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+        let consistent = archive_matches_forge(&analysis, &name, mod_name, &version);
+        if !consistent && !force {
+            return Ok::<Value, AppError>(json!({
+                "ok": true,
+                "consistent": false,
+                "analyzed": true,
+                "analysis": summary,
+            }));
+        }
+        let _ = state
+            .library
+            .analysis(
+                &file,
+                Some(json!({
+                    "name": name,
+                    "analysis": summary,
+                    "installed": installed,
+                    "forge": {
+                        "id": id.parse::<u64>().unwrap_or(0),
+                        "name": if mod_name.is_empty() { analysis.name.clone() } else { mod_name.to_string() },
+                        "confidence": "manual",
+                        "latestVersion": version,
+                    },
+                })),
+            )
+            .await;
+        let _ = state
+            .library
+            .remember(&config.archive_dir, &id, &version, &file)
+            .await;
+        for project in list_projects(&config) {
+            for manifest in crate::mods::read_manifests(&state.paths, &project.id).await {
+                let archive = manifest.get("archive").and_then(|v| v.as_str()).unwrap_or("");
+                if archive != name {
+                    continue;
+                }
+                let project_path = manifest.get("projectPath").and_then(|v| v.as_str()).unwrap_or("");
+                if !project_path.is_empty()
+                    && crate::util::normalize_path(Path::new(project_path))
+                        != crate::util::normalize_path(Path::new(&project.path))
+                {
+                    continue;
+                }
+                let mut updated = manifest.clone();
+                updated["forgeId"] = json!(id.parse::<u64>().unwrap_or(0));
+                updated["forgeVersion"] = json!(version);
+                updated["projectPath"] = json!(crate::util::normalize_path(Path::new(&project.path)).to_string_lossy());
+                let id_value = manifest.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if !id_value.is_empty() {
+                    let _ = write_json(
+                        state.paths.manifest_dir(&project.id).join(format!("{id_value}.json")),
+                        &updated,
+                    )
+                    .await;
+                }
+            }
+        }
+        Ok::<Value, AppError>(json!({ "ok": true, "consistent": true, "analysis": summary }))
+    }
+    .await;
+    rmrf(state.paths.temp_root.join(&tmp_id)).await;
+    outcome
+}
+
+/// 安装清单里的模组名是否比文件夹名更适合作为显示名。
+///
+/// 只在两者名称键互为包含关系时采用 (例如 `LootNet` ↔ `LootNetServer`),
+/// 避免把同名文件夹的清单名错配到别的模组上。
+fn manifest_name_better(manifest_name: &str, key: &str) -> bool {
+    let a = norm_key(manifest_name);
+    let b = norm_key(key);
+    a.len() >= 3 && a != b && (a.contains(&b) || b.contains(&a))
+}
+
+/// 压缩包与 Forge 模组信息的一致性检查：
+/// - 分析名/客户端/服务端键与 Forge 模组名（或版本文件名线索）模糊匹配；
+/// - 文件名中包含 Forge 模组名的关键词则视为一致。
+/// 无法判断时返回 true（不阻挠用户手动关联）。
+fn archive_matches_forge(
+    analysis: &crate::archive::Analysis,
+    archive_name: &str,
+    forge_name: &str,
+    version: &str,
+) -> bool {
+    let norm = |s: &str| -> String {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || (*c as u32) >= 0x4e00 && (*c as u32) <= 0x9fff)
+            .collect()
+    };
+    let forge_norm = norm(forge_name);
+    let candidates = [
+        analysis.name.as_str(),
+        analysis.author.as_str(),
+        &analysis.client_keys.join(" "),
+        &analysis.server_keys.join(" "),
+        archive_name,
+    ];
+    let hay = candidates.iter().map(|s| norm(s)).collect::<Vec<_>>().join(" ");
+    if forge_norm.is_empty() {
+        return true;
+    }
+    // 名称整体或至少 5 字符的片段命中即视为一致
+    if hay.contains(&forge_norm) {
+        return true;
+    }
+    let mut matched = false;
+    for token in forge_norm.split_whitespace() {
+        if token.chars().count() >= 5 && hay.contains(token) {
+            matched = true;
+            break;
+        }
+    }
+    // 版本号线索
+    if !version.is_empty() && hay.contains(&version) {
+        matched = true;
+    }
+    matched
+}
+
+#[tauri::command]
+pub async fn forge_compat(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    forge_compat_check(&config, &state.forge).await
+}
+
+/// 抓取 Forge 模组图标（图床有防盗链，必须由后端带 Referer 获取）。
+#[tauri::command]
+pub async fn forge_icon(state: tauri::State<'_, AppState>, url: String) -> AppResult<Value> {
+    if url.is_empty() {
+        return Err(AppError::new("图标地址为空"));
+    }
+    let data_url = state.forge.fetch_icon(&state.paths, &url).await?;
+    Ok(json!({ "dataUrl": data_url }))
+}
+
+#[tauri::command]
+pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::new("无效的模组 ID"));
+    }
+    let mut targets = Vec::new();
+    for value in body
+        .get("targets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_else(|| vec![json!("main")])
+    {
+        targets.push(require_project(&config, value.as_str().unwrap_or(""))?);
+    }
+    if targets.is_empty() {
+        return Err(AppError::new("未选择安装目标"));
+    }
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let local = forge_local_state(&state.paths, &config, &state.library).await?;
+    let existing = local.get(&id).cloned().unwrap_or(Value::Null);
+    let confirm = body.get("confirmExisting").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !confirm {
+        let has_download = existing
+            .get("downloads")
+            .and_then(|v| v.as_array())
+            .map(|list| list.iter().any(|d| d.get("version").and_then(|v| v.as_str()) == Some(&version)))
+            .unwrap_or(false);
+        let has_install = existing
+            .get("installations")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter().any(|i| {
+                    let project = i.get("project").and_then(|v| v.as_str()).unwrap_or("");
+                    let state_name = i.get("state").and_then(|v| v.as_str()).unwrap_or("");
+                    targets.iter().any(|t| t.id == project)
+                        && ["installed", "disabled", "partial"].contains(&state_name)
+                })
+            })
+            .unwrap_or(false);
+        if has_download || has_install {
+            return Ok(json!({
+                "duplicate": true,
+                "message": "已有下载或安装记录，请确认后继续；将优先使用本地包。",
+                "local": existing,
+            }));
+        }
+    }
+    let mut extra = json!({});
+    if let Some(dep_for) = body.get("depFor") {
+        if dep_for.get("id").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).unwrap_or(false) {
+            extra["depFor"] = dep_for.clone();
+        }
+    }
+
+    let key = format!("{id}:{version}");
+    if body.get("withDependencies").and_then(|v| v.as_bool()).unwrap_or(false) {
+        state.forge.begin_install(&key).await?;
+        let result = async {
+            let spt = detect_project(&targets[0].path).await.spt_version;
+            let resolved = state.forge.dependencies(&id, &version, &spt).await?;
+            let parent_name = state
+                .forge
+                .get(&format!("/mod/{id}"), 3_600_000)
+                .await
+                .ok()
+                .and_then(|v| v.get("data").and_then(|d| d.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            let mut dep_results = Vec::new();
+            for dep in resolved.get("deps").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                let dep_id = dep.get("id").and_then(|v| v.as_u64()).unwrap_or(0).to_string();
+                let dep_name = dep.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let dep_version = dep.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let downloadable = dep.get("downloadable").and_then(|v| v.as_bool()).unwrap_or(false);
+                let conflict = dep.get("conflict").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !downloadable || conflict {
+                    dep_results.push(json!({
+                        "id": dep_id,
+                        "name": dep_name,
+                        "version": dep_version,
+                        "ok": false,
+                        "error": if conflict { "版本约束冲突, 请手动处理" } else { "没有适配当前 SPT 版本的发布" },
+                    }));
+                    continue;
+                }
+                let dep_key = format!("{dep_id}:{dep_version}");
+                state.forge.begin_install(&dep_key).await.ok();
+                let outcome = perform_forge_install(
+                    &state.paths,
+                    &config,
+                    &state.forge,
+                    &state.library,
+                    &dep_id,
+                    &dep_version,
+                    &targets,
+                    force,
+                    &json!({ "depFor": { "id": id, "name": parent_name } }),
+                )
+                .await;
+                state.forge.end_install(&dep_key).await;
+                match outcome {
+                    Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                        dep_results.push(json!({
+                            "id": dep_id,
+                            "name": dep_name,
+                            "version": value.get("version"),
+                            "ok": true,
+                            "file": value.get("file"),
+                        }));
+                    }
+                    Ok(value) => dep_results.push(json!({
+                        "id": dep_id,
+                        "name": dep_name,
+                        "version": dep_version,
+                        "ok": false,
+                        "error": if value.get("compatMismatch").and_then(|v| v.as_bool()) == Some(true) {
+                            format!("版本不兼容: {}", value.get("modCompat").and_then(|v| v.as_str()).unwrap_or(""))
+                        } else {
+                            "安装失败".to_string()
+                        },
+                    })),
+                    Err(err) => dep_results.push(json!({
+                        "id": dep_id,
+                        "name": dep_name,
+                        "version": dep_version,
+                        "ok": false,
+                        "error": err.error,
+                    })),
+                }
+            }
+            let dependencies: Vec<Value> = dep_results
+                .iter()
+                .filter(|d| d.get("ok").and_then(|v| v.as_bool()) == Some(true))
+                .map(|d| json!({
+                    "id": d.get("id"),
+                    "name": d.get("name"),
+                    "version": d.get("version"),
+                }))
+                .collect();
+            let mut main = perform_forge_install(
+                &state.paths,
+                &config,
+                &state.forge,
+                &state.library,
+                &id,
+                &version,
+                &targets,
+                force,
+                &json!({ "dependencies": dependencies }),
+            )
+            .await?;
+            main["dependencies"] = json!(dep_results);
+            Ok(main)
+        }
+        .await;
+        state.forge.end_install(&key).await;
+        return result;
+    }
+    state.forge.begin_install(&key).await?;
+    let result = perform_forge_install(
+        &state.paths,
+        &config,
+        &state.forge,
+        &state.library,
+        &id,
+        &version,
+        &targets,
+        force,
+        &extra,
+    )
+    .await;
+    state.forge.end_install(&key).await;
+    result
+}
+
+// ---------------------------------------------------------------- 下载任务 / 网络
+
+#[tauri::command]
+pub async fn download_tasks(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    Ok(json!({ "tasks": state.net.tasks_json() }))
+}
+
+#[tauri::command]
+pub async fn download_cancel(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    Ok(json!({ "ok": state.net.cancel(key) }))
+}
+
+#[tauri::command]
+pub async fn download_dismiss(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    state.net.dismiss(key);
+    Ok(json!({ "ok": true }))
+}
+
+/// 网络诊断。可带未保存的 downloadProxy / githubMirror 先试用，不写入配置。
+#[tauri::command]
+pub async fn network_test(state: tauri::State<'_, AppState>, body: Option<Value>) -> AppResult<Value> {
+    let body = body.unwrap_or(Value::Null);
+    let mut settings = state.net.settings();
+    if let Some(value) = body.get("downloadProxy").and_then(|v| v.as_str()) {
+        settings.proxy = crate::download::normalize_proxy(value)?;
+    }
+    if let Some(value) = body.get("githubMirror").and_then(|v| v.as_str()) {
+        settings.github_mirror = crate::download::normalize_mirror(value)?;
+    }
+    let net = if settings == state.net.settings() {
+        state.net.clone()
+    } else {
+        let trial = crate::download::Net::new();
+        trial.apply(settings.clone());
+        trial
+    };
+    let results = net.diagnose().await;
+    let mode = match settings.proxy.as_str() {
+        "" => "跟随系统代理".to_string(),
+        "direct" => "直连（不使用代理）".to_string(),
+        other => format!("代理 {other}"),
+    };
+    Ok(json!({ "results": results, "mode": mode }))
+}
+
+// ---------------------------------------------------------------- SPT 安装
+
+#[tauri::command]
+pub async fn spt_releases(
+    state: tauri::State<'_, AppState>,
+    refresh: Option<bool>,
+) -> AppResult<Value> {
+    let force = refresh.unwrap_or(false);
+    let mut data = state.installer.fetch_releases(&state.net, force).await;
+    let first_ch = data
+        .get("releases")
+        .and_then(|v| v.as_array())
+        .and_then(|list| list.first())
+        .and_then(|r| r.get("runtimeChannel"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("10.0")
+        .to_string();
+    data["runtimes"] = crate::prep::detect_runtimes(&first_ch);
+    Ok(data)
+}
+
+// ---------------------------------------------------------------- 准备工作 / 直链下载安装
+
+#[tauri::command]
+pub async fn prep_runtimes(channel: Option<String>) -> AppResult<Value> {
+    let ch = channel.unwrap_or_else(|| "10.0".to_string());
+    Ok(crate::prep::detect_runtimes(&ch))
+}
+
+#[tauri::command]
+pub async fn prep_install_runtime(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let channel = body
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("10.0")
+        .to_string();
+    let kind = body
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("desktop")
+        .to_string();
+    let paths = state.paths.clone();
+    let net = state.net.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        crate::prep::install_runtime(&paths, &net, &channel, &kind, move |message| {
+            let job = job.clone();
+            tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+        })
+        .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn prep_catalog(
+    state: tauri::State<'_, AppState>,
+    refresh: Option<bool>,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    crate::prep::catalog_status(&state.paths, &config, &state.net, refresh.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn prep_install_item(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let item_id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if crate::prep::find_catalog(&item_id).is_none() {
+        return Err(AppError::new(format!("未知工具项：{item_id}")));
+    }
+    let do_install = body.get("install").and_then(|v| v.as_bool()).unwrap_or(true);
+    let launch = body.get("launch").and_then(|v| v.as_bool()).unwrap_or(false);
+    let target_dir = body
+        .get("targetDir")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let mut targets = Vec::new();
+    if let Some(arr) = body.get("targets").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(id) = v.as_str() {
+                targets.push(require_project(&config, id)?);
+            }
+        }
+    }
+    let paths = state.paths.clone();
+    let net = state.net.clone();
+    let library = state.library.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        crate::prep::install_catalog_item(
+            &paths,
+            &config,
+            &net,
+            &library,
+            &item_id,
+            &targets,
+            target_dir.as_deref(),
+            launch,
+            do_install,
+            move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            },
+        )
+        .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn prep_official_zh(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project_id = body
+        .get("project")
+        .and_then(|v| v.as_str())
+        .unwrap_or("main");
+    let project = require_project(&config, project_id)?;
+    ensure_stopped(&state, &config).await?;
+    let include_tw = body
+        .get("includeTw")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let paths = state.paths.clone();
+    let net = state.net.clone();
+    let community = state.community.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        crate::prep::install_official_zh_locales(
+            &paths,
+            &net,
+            &community,
+            &project,
+            include_tw,
+            move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            },
+        )
+        .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn prep_download_url(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let url = body
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    crate::prep::classify_link(&url)?;
+    let mode = body
+        .get("mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("mod")
+        .to_string();
+    let auto_install = body
+        .get("autoInstall")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let mut targets = Vec::new();
+    if let Some(arr) = body.get("targets").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(id) = v.as_str() {
+                targets.push(require_project(&config, id)?);
+            }
+        }
+    }
+    let paths = state.paths.clone();
+    let net = state.net.clone();
+    let forge = state.forge.clone();
+    let library = state.library.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        crate::prep::download_from_url(
+            &paths,
+            &config,
+            &net,
+            &forge,
+            &library,
+            &url,
+            &mode,
+            &targets,
+            auto_install,
+            move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            },
+        )
+        .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn spt_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let installer = state.installer.clone();
+    let net = state.net.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        installer
+            .acquire_download(&net, &version, move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            })
+            .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn spt_prepare(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let installer = state.installer.clone();
+    let source = body.get("sourcePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let spt_path = body.get("sptPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        installer
+            .prepare(&source, &target, &spt_path, false, move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            })
+            .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let installer = state.installer.clone();
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        installer
+            .install(&token, move |message| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            })
+            .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn spt_discard(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    state
+        .installer
+        .discard(body.get("token").and_then(|v| v.as_str()).unwrap_or(""))
+        .await;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let installer = state.installer.clone();
+    let source = body.get("sourcePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let net = state.net.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        let log = {
+            let job = job.clone();
+            move |message: String| {
+                let job = job.clone();
+                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+            }
+        };
+        installer.validate(&source, &target, "").await?;
+        let downloaded = installer.acquire_download(&net, &version, log).await?;
+        let spt_path = downloaded.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let plan = installer
+            .prepare(&source, &target, &spt_path, true, {
+                let job = job.clone();
+                move |message: String| {
+                    let job = job.clone();
+                    tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+                }
+            })
+            .await?;
+        let token = plan.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let result = installer
+            .install(&token, {
+                let job = job.clone();
+                move |message: String| {
+                    let job = job.clone();
+                    tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+                }
+            })
+            .await;
+        installer.discard(&token).await;
+        result
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+// ---------------------------------------------------------------- 汉化
+
+#[tauri::command]
+pub async fn localization_files(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, &project)?;
+    state.localization.scan(&target.path).await
+}
+
+#[tauri::command]
+pub async fn localization_history(
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, &project)?;
+    Ok(json!({ "records": state.localization.history(&target.path).await }))
+}
+
+#[tauri::command]
+pub async fn localization_preview(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    state
+        .localization
+        .preview(
+            &target.path,
+            body.get("relativePath").and_then(|v| v.as_str()).unwrap_or(""),
+            body.get("translations").unwrap_or(&Value::Null),
+            body.get("source").and_then(|v| v.as_str()).unwrap_or("本地语言包"),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn localization_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    ensure_stopped(&state, &config).await?;
+    state
+        .localization
+        .apply(body.get("token").and_then(|v| v.as_str()).unwrap_or(""), &target.path)
+        .await
+}
+
+#[tauri::command]
+pub async fn localization_restore(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    state
+        .localization
+        .restore(&target.path, body.get("id").and_then(|v| v.as_str()).unwrap_or(""))
+        .await
+}
+
+#[tauri::command]
+pub async fn community_folders(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, &project)?;
+    state.community.folders(&target.path).await
+}
+
+#[tauri::command]
+pub async fn community_history(
+    state: tauri::State<'_, AppState>,
+    project: String,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, &project)?;
+    state.community.history(&target.path).await
+}
+
+#[tauri::command]
+pub async fn community_preview(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    let community = state.community.clone();
+    let path = target.path.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |_job| async move {
+        community.preview(&path, &body).await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn community_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    ensure_stopped(&state, &config).await?;
+    state
+        .community
+        .apply(&target.path, body.get("token").and_then(|v| v.as_str()).unwrap_or(""))
+        .await
+}
+
+#[tauri::command]
+pub async fn community_restore(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    ensure_stopped(&state, &config).await?;
+    state
+        .community
+        .restore(&target.path, body.get("id").and_then(|v| v.as_str()).unwrap_or(""))
+        .await
+}
+
+async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config) -> AppResult<()> {
+    let (server_target, _) = runtime_context(config).await;
+    let status = process_status(&state.monitor, config, &server_target).await?;
+    let running = status
+        .get("groups")
+        .and_then(|g| g.as_object())
+        .map(|groups| {
+            groups.values().any(|group| {
+                group.get("count").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+            })
+        })
+        .unwrap_or(false);
+    if running {
+        return Err(AppError::new("请先停止游戏、服务端和启动器再修改语言文件"));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 实例 / 任务 / 进程
+
+#[tauri::command]
+pub async fn create_instance_job(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    if config.main_path.is_empty() {
+        return Err(AppError::new("未设置主端目录"));
+    }
+    let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if target.is_empty() {
+        return Err(AppError::new("未选择目标文件夹"));
+    }
+    let mode = if body.get("mode").and_then(|v| v.as_str()) == Some("copy") {
+        "copy".to_string()
+    } else {
+        "symlink".to_string()
+    };
+    let source = config.main_path.clone();
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        crate::instances::create_instance(&source, &target, &mode, Box::new(move |message| {
+            let job = job.clone();
+            tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+        }))
+        .await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+#[tauri::command]
+pub async fn job_state(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    job_status(&state.jobs, &id)
+        .await
+        .ok_or_else(|| AppError::new("任务不存在"))
+}
+
+#[tauri::command]
+pub async fn procs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (server_target, _) = runtime_context(&config).await;
+    process_status(&state.monitor, &config, &server_target).await
+}
+
+#[tauri::command]
+pub async fn procs_control(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (server_target, _) = runtime_context(&config).await;
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let result = operate(&config, &server_target, target, action).await?;
+    let label = if target == "server" {
+        server_target.get("label").and_then(|v| v.as_str()).unwrap_or("当前服务端").to_string()
+    } else {
+        crate::procs::LABELS
+            .iter()
+            .find(|(name, _)| *name == target)
+            .map(|(_, label)| label.to_string())
+            .unwrap_or_else(|| target.to_string())
+    };
+    let suffix = match action {
+        "pause" => "已暂停",
+        "resume" => "已恢复",
+        _ => "已停止",
+    };
+    state.monitor.notify(format!("{label}{suffix}"), "ok").await;
+    let mut value = result;
+    value["state"] = process_status(&state.monitor, &config, &server_target).await?;
+    Ok(value)
+}
+
+#[tauri::command]
+pub async fn server_ready_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (server_target, _) = runtime_context(&config).await;
+    let error = server_target.get("error").and_then(|v| v.as_str()).unwrap_or("");
+    if !error.is_empty() {
+        return Ok(json!({
+            "ready": false, "failed": true, "status": "failed", "error": error,
+            "serverTarget": server_target,
+        }));
+    }
+    let status = process_status(&state.monitor, &config, &server_target).await?;
+    let issue = server_state_error(&server_target, status.get("groups").unwrap_or(&Value::Null));
+    if !issue.is_empty() {
+        return Ok(json!({
+            "ready": false, "failed": true, "status": "failed", "error": issue,
+            "serverTarget": server_target,
+        }));
+    }
+    let root = PathBuf::from(server_target.get("path").and_then(|v| v.as_str()).unwrap_or(""));
+    let mut result = server_ready(&state.sessions, &root).await;
+    let server_running = status
+        .pointer("/groups/server/running")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !server_running {
+        let key = crate::util::normalize_path(&root).to_string_lossy().to_lowercase();
+        let session = state.sessions.lock().await.get(&key).cloned();
+        let starting = result.get("failed").and_then(|v| v.as_bool()) != Some(true)
+            && session
+                .as_ref()
+                .map(|s| crate::procs::pid_running(s.pid) && chrono::Utc::now().timestamp_millis() - s.started_at < 10_000)
+                .unwrap_or(false);
+        result["ready"] = json!(false);
+        result["failed"] = json!(!starting);
+        result["status"] = json!(if starting { "waiting" } else { "failed" });
+        result["error"] = if starting {
+            Value::Null
+        } else {
+            json!(result
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!(
+                    "{}未运行，监听端口不能代替目标进程检测。",
+                    server_target.get("label").and_then(|v| v.as_str()).unwrap_or("")
+                )))
+        };
+    }
+    result["serverTarget"] = server_target;
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn headless_issues(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(&config, "headless")?;
+    collect_headless_issues(&project).await
+}
+
+#[tauri::command]
+pub async fn disable_headless_issues(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(&config, "headless")?;
+    crate::headless::disable_issues(&project, &body).await
+}
+
+#[tauri::command]
+pub async fn launch(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let (server_target, _) = runtime_context(&config).await;
+    let spec = resolve_launch_spec(&config, &server_target, &target).await?;
+    let exe = spec.get("exe").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let status = process_status(&state.monitor, &config, &server_target).await?;
+    if target == "server" {
+        let issue = server_state_error(&server_target, status.get("groups").unwrap_or(&Value::Null));
+        if !issue.is_empty() {
+            return Err(AppError::new(issue));
+        }
+    }
+    let existing = status
+        .pointer(&format!("/groups/{target}"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if existing.get("running").and_then(|v| v.as_bool()) == Some(true) {
+        if existing.get("pausedCount").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+            return Err(AppError::new(
+                "该组件处于暂停状态（可能被外部工具挂起），请先停止后再启动",
+            ));
+        }
+        return Ok(json!({
+            "exe": exe,
+            "alreadyRunning": true,
+            "serverTarget": spec.get("serverTarget").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    let mut prefs_restored = false;
+    if target == "launcher" {
+        if prefs::apply_display_prefs(&state.paths, &config).await {
+            prefs_restored = true;
+            state
+                .monitor
+                .notify("已恢复主端画面设置 (防止 Headless 端改成窗口化)", "ok")
+                .await;
+        }
+    }
+    if target == "server" {
+        let root = PathBuf::from(spec.get("root").and_then(|v| v.as_str()).unwrap_or(""));
+        let readiness = server_ready(&state.sessions, &root).await;
+        if readiness.get("listening").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(AppError::new(format!(
+                "{}的端口已被占用，但该端服务端未运行；请先停止占用端口的旧服务端。",
+                server_target.get("label").and_then(|v| v.as_str()).unwrap_or("")
+            )));
+        }
+        let files = server_log_files(&root).await;
+        let started_at = chrono::Utc::now().timestamp_millis();
+        // SPT.Server 用相对路径 './sptLogger.json' 加载日志配置, 工作目录必须是
+        // SPT.Server.exe 所在目录 (SPT_Runtime 或 SPT), 而不是项目根目录。
+        let server_dir = Path::new(&exe).parent().unwrap_or(Path::new("."));
+        let pid = spawn_hidden_console(&exe, server_dir)?;
+        let baseline = files
+            .iter()
+            .map(|f| (f.path.clone(), f.size))
+            .collect::<HashMap<_, _>>();
+        state.sessions.lock().await.insert(
+            crate::util::normalize_path(&root).to_string_lossy().to_lowercase(),
+            ServerSession { pid, started_at, baseline },
+        );
+        return Ok(json!({
+            "exe": exe,
+            "pid": pid,
+            "serverTarget": spec.get("serverTarget").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    spawn_detached(&exe, Path::new(&exe).parent().unwrap_or(Path::new(".")))?;
+    Ok(json!({ "exe": exe, "prefsRestored": prefs_restored }))
+}
+
+// ---------------------------------------------------------------- 工具
+
+#[tauri::command]
+pub async fn pick_archive(kind: String) -> AppResult<Value> {
+    let (title, extensions): (&str, Vec<&str>) = if kind == "language" {
+        ("选择汉化文件", vec!["zip", "7z", "rar", "json", "jsonc"])
+    } else {
+        ("选择模组压缩包或插件 DLL", vec!["zip", "7z", "rar", "tar", "tgz", "gz", "dll"])
+    };
+    let picked = rfd_pick_file(title, &extensions).await?;
+    Ok(json!({ "path": picked }))
+}
+
+/// 使用原生文件对话框选择文件（rfd → IFileDialog）。
+async fn rfd_pick_file(title: &str, extensions: &[&str]) -> AppResult<String> {
+    let title = title.to_string();
+    let filters: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
+    let picked = tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = filters.iter().map(|s| s.as_str()).collect();
+        rfd::FileDialog::new()
+            .set_title(&title)
+            .add_filter("支持的格式", &refs)
+            .pick_file()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    Ok(picked.map(|p| p.to_string_lossy().to_string()).unwrap_or_default())
+}
+
+/// 目录选择（供设置页与实例创建使用）。
+#[tauri::command]
+pub async fn pick_folder(title: String) -> AppResult<Value> {
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new().set_title(&title).pick_folder()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    Ok(json!({
+        "path": picked.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+    }))
+}
+
+/// 用系统默认浏览器打开外部链接。
+#[tauri::command]
+pub async fn open_external(url: String) -> AppResult<Value> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(AppError::new("仅支持 http/https 链接"));
+    }
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", &url])
+        .spawn()
+        .map_err(|e| AppError::new(format!("打开链接失败: {e}")))?;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn ping_server(host: String, port: u32) -> AppResult<Value> {
+    Ok(json!({ "listening": probe_tcp(&host, port, 1500).await }))
+}
+
+#[tauri::command]
+pub async fn app_paths(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    Ok(json!({
+        "dataDir": state.paths.data_dir.to_string_lossy(),
+        "appDir": state.paths.app_dir.to_string_lossy(),
+        "version": APP_VERSION,
+        "startedAt": now_iso(),
+    }))
+}
+
+pub fn dummy_path() -> PathBuf {
+    PathBuf::from(".")
+}
+
+pub fn dummy_exists(path: &Path) -> bool {
+    path_exists(path)
+}

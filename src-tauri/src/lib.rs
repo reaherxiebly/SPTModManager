@@ -1,0 +1,147 @@
+//! SPT 模组管理器 —— Tauri 桌面版入口。
+//! 纯 Rust 后端，不依赖 Node.js；前端位于 ../public 并由 Tauri 打包。
+
+// 迁移自 Node 实现的辅助函数保留完整语义，部分暂未被命令层调用。
+#![allow(dead_code)]
+
+mod archive;
+mod commands;
+mod community_loc;
+mod compat;
+mod config;
+mod detect;
+mod download;
+mod error;
+mod forge;
+mod forge_ops;
+mod headless;
+mod instances;
+mod installer;
+mod jobs;
+mod library;
+mod localization;
+mod mods;
+mod monitor;
+mod paths;
+mod prefs;
+mod prep;
+mod procs;
+mod server_probe;
+mod state;
+mod util;
+
+use tauri::Manager;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let fallback = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| app_dir.join("data"));
+            let data_dir = paths::resolve_data_dir(&app_dir, &fallback);
+            let paths = paths::Paths::new(app_dir, data_dir);
+            let state = state::AppState::new(paths.clone());
+            let monitor = state.monitor.clone();
+            let net = state.net.clone();
+            let paths_for_setup = paths.clone();
+            app.manage(state);
+
+            tauri::async_runtime::spawn(async move {
+                let config = config::load_config(&paths_for_setup).await;
+                net.apply(download::settings_from_config(&config));
+                paths_for_setup.ensure().await;
+                paths_for_setup.cleanup_temp().await;
+                monitor.load_state(&paths_for_setup).await;
+                monitor::start_monitor(paths_for_setup, monitor);
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_state,
+            commands::save_app_config,
+            commands::prefs_snapshot,
+            commands::browse_directory,
+            commands::list_mods,
+            commands::set_manifest_compat,
+            commands::toggle_mod,
+            commands::uninstall_mod,
+            commands::batch_uninstall,
+            commands::sync_mod,
+            commands::copy_mod_to_project,
+            commands::list_archives,
+            commands::delete_archive,
+            commands::archives_status,
+            commands::analyze_archive,
+            commands::install_archives,
+            commands::upload_archive,
+            commands::cancel_upload,
+            commands::install_upload,
+            commands::forge_browse,
+            commands::forge_local,
+            commands::forge_categories,
+            commands::forge_spt_versions,
+            commands::forge_latest,
+            commands::forge_mod,
+            commands::forge_dependencies,
+            commands::forge_download,
+            commands::forge_link_archive,
+            commands::forge_compat,
+            commands::forge_icon,
+            commands::forge_install,
+            commands::download_tasks,
+            commands::download_cancel,
+            commands::download_dismiss,
+            commands::network_test,
+            commands::spt_releases,
+            commands::spt_download,
+            commands::spt_prepare,
+            commands::spt_install,
+            commands::spt_discard,
+            commands::spt_auto_install,
+            commands::prep_runtimes,
+            commands::prep_install_runtime,
+            commands::prep_catalog,
+            commands::prep_install_item,
+            commands::prep_official_zh,
+            commands::prep_download_url,
+            commands::localization_files,
+            commands::localization_history,
+            commands::localization_preview,
+            commands::localization_apply,
+            commands::localization_restore,
+            commands::community_folders,
+            commands::community_history,
+            commands::community_preview,
+            commands::community_apply,
+            commands::community_restore,
+            commands::create_instance_job,
+            commands::job_state,
+            commands::procs,
+            commands::procs_control,
+            commands::server_ready_state,
+            commands::headless_issues,
+            commands::disable_headless_issues,
+            commands::launch,
+            commands::pick_archive,
+            commands::pick_folder,
+            commands::open_external,
+            commands::ping_server,
+            commands::app_paths,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

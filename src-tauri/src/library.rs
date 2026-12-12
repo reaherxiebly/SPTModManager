@@ -1,0 +1,134 @@
+//! 下载复用记录与分析缓存（对应 local-library.js）。
+
+use crate::error::AppResult;
+use crate::paths::Paths;
+use crate::util::{read_json_safe, sha256_hex, write_json_atomic};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub struct Library {
+    dir: PathBuf,
+}
+
+impl Library {
+    pub fn new(paths: &Paths) -> Self {
+        Self { dir: paths.data_dir.join("library") }
+    }
+
+    fn record_file(&self, archive_dir: &str, id: &str, version: &str) -> PathBuf {
+        let key = sha256_hex(
+            format!(
+                "{}:{id}:{version}",
+                crate::util::normalize_path(Path::new(archive_dir)).to_string_lossy()
+            )
+            .as_bytes(),
+        );
+        self.dir.join(format!("download-{key}.json"))
+    }
+
+    fn analysis_file(&self, file: &Path) -> PathBuf {
+        let key = sha256_hex(
+            crate::util::normalize_path(file)
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        self.dir.join(format!("analysis-{key}.json"))
+    }
+
+    /// 记录仍然有效（文件存在、大小与 mtime 未变）才返回。
+    async fn valid(&self, record: Option<Value>) -> Option<Value> {
+        let record = record?;
+        let path = record.get("path")?.as_str()?;
+        let meta = tokio::fs::metadata(path).await.ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let size = record.get("size").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+        let mtime = record.get("mtime").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        if meta.len() != size || filetime_millis(&meta) != mtime {
+            return None;
+        }
+        Some(record)
+    }
+
+    pub async fn downloaded(&self, archive_dir: &str, id: &str, version: &str) -> Option<Value> {
+        let record = read_json_safe(self.record_file(archive_dir, id, version)).await;
+        self.valid(record).await
+    }
+
+    pub async fn downloads(&self, archive_dir: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else { return out };
+        let target = crate::util::normalize_path(Path::new(archive_dir));
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("download-") || !name.ends_with(".json") {
+                continue;
+            }
+            let record = read_json_safe(entry.path()).await;
+            if let Some(record) = self.valid(record).await {
+                let path = record.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                if crate::util::normalize_path(Path::new(path)).parent() == Some(target.as_path()) {
+                    out.push(record);
+                }
+            }
+        }
+        out
+    }
+
+    pub async fn remember(
+        &self,
+        archive_dir: &str,
+        id: &str,
+        version: &str,
+        file: &Path,
+    ) -> AppResult<Value> {
+        let meta = tokio::fs::metadata(file).await?;
+        let record = json!({
+            "id": id,
+            "version": version,
+            "path": crate::util::normalize_path(file).to_string_lossy(),
+            "name": file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            "size": meta.len(),
+            "mtime": filetime_millis(&meta),
+            "completedAt": crate::util::now_iso(),
+        });
+        write_json_atomic(self.record_file(archive_dir, id, version), &record).await?;
+        Ok(record)
+    }
+
+    pub async fn analysis(&self, file: &Path, value: Option<Value>) -> Option<Value> {
+        let cache_file = self.analysis_file(file);
+        let meta = tokio::fs::metadata(file).await.ok()?;
+        match value {
+            Some(value) => {
+                let payload = json!({
+                    "size": meta.len(),
+                    "mtime": filetime_millis(&meta),
+                    "value": value,
+                });
+                let _ = write_json_atomic(&cache_file, &payload).await;
+                Some(payload.get("value").cloned().unwrap_or(Value::Null))
+            }
+            None => {
+                let cached = read_json_safe(&cache_file).await?;
+                let size = cached.get("size").and_then(|v| v.as_u64())?;
+                let mtime = cached.get("mtime").and_then(|v| v.as_f64())?;
+                if size == meta.len() && mtime == filetime_millis(&meta) {
+                    cached.get("value").cloned()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+fn filetime_millis(meta: &std::fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(-1.0)
+}

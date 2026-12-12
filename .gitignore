@@ -1,0 +1,23 @@
+target/
+node_modules/
+dist/
+data/
+!packaging/portable/data/
+packaging/portable/data/*
+!packaging/portable/data/README.txt
+!packaging/portable/data/forge-categories.json
+releases/
+.work/
+*.log
+
+# 本地发布材料及开发环境
+/docs/ODDBA-发帖稿*.md
+/docs/ODDBA-发帖稿*.html
+/scripts/build-article-preview.js
+.claude/
+.codex/
+.env
+.env.*
+*.pem
+*.pfx
+*.key

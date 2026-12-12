@@ -1,0 +1,512 @@
+//! 模组启用/禁用/卸载（按安装清单精确删除）。
+
+use crate::config::Project;
+use crate::detect::{
+    protected_patchers, protected_plugins, protected_server, server_base_name,
+    server_disabled_rels, server_mods_rel, PATCHERS_DISABLED_REL, PATCHERS_REL,
+    PLUGINS_DISABLED_REL, PLUGINS_REL,
+};
+use crate::error::{AppError, AppResult};
+use crate::paths::Paths;
+use crate::util::{
+    assert_inside, copy_file_retry_dxgi, copy_tree, norm_key, now_iso, path_exists,
+    prune_empty_dirs, read_json_safe, relative_string, remove_empty_parents_up_to, rmrf, uid,
+    write_json,
+};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+pub async fn location_of(root: &Path, component: &str, enabled: bool) -> PathBuf {
+    match component {
+        "server" => {
+            let base = server_base_name(root).await;
+            if !enabled {
+                for rel in server_disabled_rels(&base) {
+                    if root.join(&rel).exists() {
+                        return root.join(rel);
+                    }
+                }
+                return root.join(server_disabled_rels(&base)[0].clone());
+            }
+            root.join(server_mods_rel(&base))
+        }
+        "patcher" => root.join(if enabled { PATCHERS_REL } else { PATCHERS_DISABLED_REL }),
+        _ => root.join(if enabled { PLUGINS_REL } else { PLUGINS_DISABLED_REL }),
+    }
+}
+
+fn guard(component: &str, key: &str) -> AppResult<()> {
+    let lower = key.to_lowercase();
+    if component == "server" && protected_server().iter().any(|p| *p == lower) {
+        return Err(AppError::new("受保护组件, 不可操作"));
+    }
+    if component == "patcher" && protected_patchers().iter().any(|p| *p == lower) {
+        return Err(AppError::new("SPT 核心预补丁, 不可操作"));
+    }
+    if component == "client" && protected_plugins().iter().any(|p| *p == lower.trim_end_matches(".dll")) {
+        return Err(AppError::new("SPT 核心插件, 不可操作"));
+    }
+    Ok(())
+}
+
+pub async fn toggle_mod(
+    project: &Project,
+    component: &str,
+    key: &str,
+    enable: bool,
+) -> AppResult<Value> {
+    guard(component, key)?;
+    let root = PathBuf::from(&project.path);
+    let from = location_of(&root, component, !enable).await;
+    let to = location_of(&root, component, enable).await;
+    let mut src = assert_inside(&root, &from.join(key))?;
+    if enable && component == "server" && !src.exists() {
+        for rel in server_disabled_rels(&server_base_name(&root).await) {
+            let candidate = assert_inside(&root, &root.join(rel).join(key))?;
+            if candidate.exists() { src = candidate; break; }
+        }
+    }
+    let dst = assert_inside(&root, &to.join(key))?;
+    if !src.exists() {
+        return Err(AppError::new(format!("未找到: {}", src.display())));
+    }
+    if dst.exists() {
+        return Err(AppError::new(format!("目标位置已存在同名项: {}", dst.display())));
+    }
+    tokio::fs::create_dir_all(&to).await?;
+    tokio::fs::rename(&src, &dst).await?;
+    Ok(json!({ "moved": key, "to": relative_string(&root, &dst) }))
+}
+
+/// 仅移除当前目录的一项。清单始终记录启用时的路径，即使组件已移到禁用目录。
+pub async fn uninstall_component(
+    paths: &Paths,
+    project: &Project,
+    component: &str,
+    key: &str,
+    enabled: bool,
+    managed: bool,
+) -> AppResult<Value> {
+    guard(component, key)?;
+    let field = match component {
+        "server" => "serverKeys",
+        "client" => "clientKeys",
+        "patcher" => "patcherKeys",
+        _ => return Err(AppError::new("未知组件类型")),
+    };
+    if Path::new(key).file_name() != Some(key.as_ref()) || key.contains(['/', '\\', ':'])
+        || key.ends_with([' ', '.'])
+    {
+        return Err(AppError::new("无效的组件名称"));
+    }
+    let root = PathBuf::from(&project.path);
+    let original = location_of(&root, component, true).await.join(key);
+    let mut locations = vec![original.clone()];
+    if component == "server" {
+        for rel in server_disabled_rels(&server_base_name(&root).await) {
+            locations.push(root.join(rel).join(key));
+        }
+    } else {
+        locations.push(location_of(&root, component, false).await.join(key));
+    }
+    let mut found = locations.iter().filter(|p| p.exists());
+    let Some(target) = found.next() else { return Err(AppError::new("未找到组件，请刷新列表")) };
+    if found.next().is_some() || (target == &original) != enabled {
+        return Err(AppError::new("组件状态已变化或存在同名副本，请检查目录并刷新列表"));
+    }
+    let target = assert_inside(&root, target)?;
+    let real_root = root.canonicalize()?;
+    let real_target = target.canonicalize()?;
+    if !crate::util::is_under(&real_root, &real_target) || target.is_symlink() {
+        return Err(AppError::new("组件路径指向其他目录，已停止卸载"));
+    }
+
+    let prefix = crate::util::win_key(&relative_string(&root, &original));
+    let subtree = format!("{prefix}\\");
+    let prefix_len = Path::new(&prefix).components().count();
+    let dir = paths.manifest_dir(&project.id);
+    let mut updates = Vec::new();
+    let mut files = Vec::new();
+    if dir.try_exists()? {
+        let mut entries = tokio::fs::read_dir(dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.path().extension().is_none_or(|e| e != "json") { continue; }
+            let Some(mut manifest) = read_json_safe(entry.path()).await else { continue };
+            if !manifest_matches_project(&manifest, &root) { continue; }
+            let Some(keys) = manifest.get_mut(field).and_then(Value::as_array_mut) else { continue };
+            let before = keys.len();
+            keys.retain(|k| !k.as_str().is_some_and(|k| k.to_lowercase() == key.to_lowercase()));
+            if before == keys.len() { continue; }
+            let Some(list) = manifest.get_mut("files").and_then(Value::as_array_mut) else {
+                return Err(AppError::new("安装清单缺少文件记录，已停止卸载"));
+            };
+            list.retain(|f| {
+                let Some(rel) = f.as_str() else { return true };
+                let path = crate::util::win_key(rel);
+                if path == prefix {
+                    files.push(target.clone());
+                } else if path.starts_with(&subtree) {
+                    // 用原始文件名构造路径，保留大小写。
+                    let suffix: PathBuf = Path::new(rel).components().skip(prefix_len).collect();
+                    files.push(target.join(suffix));
+                } else {
+                    return true;
+                }
+                false
+            });
+            updates.push((entry.path(), manifest));
+        }
+    }
+    if managed == updates.is_empty() || (managed && files.is_empty()) {
+        return Err(AppError::new("安装清单与当前组件不一致，请刷新后重试"));
+    }
+    let mut removed = Vec::new();
+    if managed {
+        for path in files {
+            let path = assert_inside(&target, &path)?;
+            if !path.try_exists()? { continue; }
+            assert_inside(&real_target, &path.canonicalize()?)?;
+            tokio::fs::remove_file(&path).await?;
+            removed.push(relative_string(&root, &path));
+        }
+        if target.is_dir() { prune_empty_dirs(&target).await; }
+        for (path, manifest) in updates {
+            let empty = ["files", "serverKeys", "clientKeys", "patcherKeys"].iter()
+                .all(|k| manifest.get(*k).and_then(Value::as_array).is_none_or(Vec::is_empty));
+            if empty {
+                tokio::fs::remove_file(path).await?;
+            } else {
+                crate::util::write_json_atomic(path, &manifest).await?;
+            }
+        }
+    } else {
+        if target.is_dir() {
+            tokio::fs::remove_dir_all(&target).await?;
+        } else {
+            tokio::fs::remove_file(&target).await?;
+        }
+        removed.push(relative_string(&root, &target));
+    }
+    Ok(json!({ "removed": removed, "remaining": target.exists() }))
+}
+
+pub fn manifest_matches_project(manifest: &Value, root: &Path) -> bool {
+    let saved = manifest.get("projectPath").and_then(Value::as_str).unwrap_or("");
+    saved.is_empty() || crate::util::win_key(&crate::util::normalize_path(Path::new(saved)).to_string_lossy())
+        == crate::util::win_key(&crate::util::normalize_path(root).to_string_lossy())
+}
+
+pub async fn uninstall_mod(
+    paths: &Paths,
+    project: &Project,
+    component: &str,
+    key: &str,
+) -> AppResult<Value> {
+    guard(component, key)?;
+    let root = PathBuf::from(&project.path);
+    let mut removed: Vec<String> = Vec::new();
+    let manifest_dir = paths.manifest_dir(&project.id);
+    let mut manifest_used: Option<(PathBuf, Value)> = None;
+    let preferred_field = match component {
+        "server" => "serverKeys",
+        "patcher" => "patcherKeys",
+        _ => "clientKeys",
+    };
+    let mut fallback_manifest: Option<(PathBuf, Value)> = None;
+    if manifest_dir.exists() {
+        if let Ok(mut entries) = tokio::fs::read_dir(&manifest_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(manifest) = read_json_safe(entry.path()).await else { continue };
+                let has_in = |field: &str| {
+                    manifest
+                        .get(field)
+                        .and_then(|v| v.as_array())
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str())
+                                .any(|k| norm_key(k) == norm_key(key))
+                        })
+                        .unwrap_or(false)
+                };
+                if has_in(preferred_field) {
+                    manifest_used = Some((entry.path(), manifest));
+                    break;
+                }
+                if fallback_manifest.is_none()
+                    && ["serverKeys", "clientKeys", "patcherKeys"]
+                        .iter()
+                        .any(|field| has_in(field))
+                {
+                    fallback_manifest = Some((entry.path(), manifest));
+                }
+            }
+        }
+    }
+    if manifest_used.is_none() {
+        manifest_used = fallback_manifest;
+    }
+
+    match manifest_used {
+        Some((manifest_file, manifest)) => {
+            if let Some(files) = manifest.get("files").and_then(|v| v.as_array()) {
+                for file in files {
+                    let Some(rel) = file.as_str() else { continue };
+                    let target = assert_inside(&root, &root.join(rel))?;
+                    if tokio::fs::remove_file(&target).await.is_ok() {
+                        removed.push(rel.to_string());
+                    }
+                    remove_empty_parents_up_to(&target, &root).await;
+                }
+            }
+            let base = server_base_name(&root).await;
+            let mut disabled_dirs = server_disabled_rels(&base);
+            disabled_dirs.push(PLUGINS_DISABLED_REL.to_string());
+            disabled_dirs.push(PATCHERS_DISABLED_REL.to_string());
+            for rel in disabled_dirs {
+                let candidate = root.join(&rel).join(key);
+                if candidate.exists() {
+                    let safe = assert_inside(&root, &candidate)?;
+                    rmrf(&safe).await;
+                    removed.push(format!("{rel}\\{key}"));
+                }
+            }
+            // 压缩包自带的空目录递归清理（只删空目录）
+            let mut top_dirs: Vec<PathBuf> = Vec::new();
+            for field in ["serverKeys", "clientKeys", "patcherKeys"] {
+                let Some(list) = manifest.get(field).and_then(|v| v.as_array()) else { continue };
+                for item in list.iter().filter_map(|v| v.as_str()) {
+                    match field {
+                        "serverKeys" => {
+                            top_dirs.push(root.join(server_mods_rel(&base)).join(item));
+                            for rel in server_disabled_rels(&base) {
+                                top_dirs.push(root.join(rel).join(item));
+                            }
+                        }
+                        "clientKeys" => {
+                            top_dirs.push(root.join(PLUGINS_REL).join(item));
+                            top_dirs.push(root.join(PLUGINS_DISABLED_REL).join(item));
+                        }
+                        _ => {
+                            top_dirs.push(root.join(PATCHERS_REL).join(item));
+                            top_dirs.push(root.join(PATCHERS_DISABLED_REL).join(item));
+                        }
+                    }
+                }
+            }
+            for dir in top_dirs {
+                prune_empty_dirs(&dir).await;
+            }
+            let _ = tokio::fs::remove_file(&manifest_file).await;
+        }
+        None => {
+            for enabled in [true, false] {
+                let candidate = location_of(&root, component, enabled).await.join(key);
+                if candidate.exists() {
+                    let safe = assert_inside(&root, &candidate)?;
+                    rmrf(&safe).await;
+                    removed.push(relative_string(&root, &safe));
+                }
+            }
+            if removed.is_empty() {
+                return Err(AppError::new("未找到要删除的模组文件"));
+            }
+        }
+    }
+    Ok(json!({ "removed": removed }))
+}
+
+/// 读取某个端的安装清单（供模组列表与兼容版本编辑使用）。
+pub async fn read_manifests(paths: &Paths, project_id: &str) -> Vec<Value> {
+    let dir = paths.manifest_dir(project_id);
+    let mut out = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { return out };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        if let Some(value) = read_json_safe(entry.path()).await {
+            out.push(value);
+        }
+    }
+    out
+}
+
+pub async fn find_manifest_for_key(
+    paths: &Paths,
+    project: &Project,
+    component: Option<&str>,
+    key: &str,
+) -> Option<(PathBuf, Value)> {
+    let dir = paths.manifest_dir(&project.id);
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { return None };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Some(manifest) = read_json_safe(entry.path()).await else { continue };
+        if !manifest_matches_project(&manifest, Path::new(&project.path)) { continue; }
+        if let Some(component) = component {
+            let field = format!("{component}Keys");
+            let matches = manifest.get(&field).and_then(Value::as_array).is_some_and(|keys| {
+                keys.iter().filter_map(Value::as_str).any(|k| k.to_lowercase() == key.to_lowercase())
+            });
+            if matches { return Some((entry.path(), manifest)); }
+            continue;
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for field in ["serverKeys", "clientKeys", "patcherKeys"] {
+            if let Some(list) = manifest.get(field).and_then(|v| v.as_array()) {
+                keys.extend(list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())));
+            }
+        }
+        if keys.iter().any(|k| norm_key(k) == norm_key(key)) {
+            return Some((entry.path(), manifest));
+        }
+    }
+    None
+}
+
+pub fn manifest_files_exist(root: &str, manifest: &Value) -> usize {
+    manifest
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| f.as_str())
+                .filter(|rel| Path::new(root).join(rel).exists())
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// 把已安装在另一端的单个模组组件（服务端 / 客户端 / 预补丁）复制到目标端并登记清单。
+pub async fn copy_mod_between_projects(
+    paths: &Paths,
+    from: &Project,
+    to: &Project,
+    component: &str,
+    key: &str,
+) -> AppResult<Value> {
+    guard(component, key)?;
+    let from_root = PathBuf::from(&from.path);
+    let to_root = PathBuf::from(&to.path);
+    let src_enabled = assert_inside(&from_root, &location_of(&from_root, component, true).await.join(key))?;
+    let src_disabled = assert_inside(&from_root, &location_of(&from_root, component, false).await.join(key))?;
+    let src = if src_enabled.exists() {
+        src_enabled
+    } else if src_disabled.exists() {
+        src_disabled
+    } else {
+        return Err(AppError::new(format!("在{}中未找到该模组: {key}", from.name)));
+    };
+    let dst_dir = location_of(&to_root, component, true).await;
+    let dst = assert_inside(&to_root, &dst_dir.join(key))?;
+    let dst_disabled = assert_inside(&to_root, &location_of(&to_root, component, false).await.join(key))?;
+    if dst_disabled.exists() && !dst.exists() {
+        // 目标端已存在禁用版本时直接启用，不重复覆盖
+        let moved = toggle_mod(to, component, key, true).await?;
+        return Ok(json!({ "ok": true, "reusedDisabled": true, "to": moved.get("to") }));
+    }
+    tokio::fs::create_dir_all(&dst_dir).await?;
+    let meta = tokio::fs::metadata(&src).await?;
+    let mut written = Vec::new();
+    if meta.is_dir() {
+        copy_tree(&src, &dst, &to_root, &mut written).await?;
+    } else {
+        copy_file_retry_dxgi(&src, &dst).await?;
+        written.push(relative_string(&to_root, &dst));
+    }
+    // 写入独立清单以便卸载与历史追踪（继承源端清单的元信息）
+    let src_manifest = find_manifest_for_key(paths, from, Some(component), key).await.map(|(_, m)| m);
+    let manifest_id = uid();
+    let (server_keys, client_keys, patcher_keys) = match component {
+        "server" => (vec![key.to_string()], Vec::new(), Vec::new()),
+        "patcher" => (Vec::new(), Vec::new(), vec![key.to_string()]),
+        _ => (Vec::new(), vec![key.to_string()], Vec::new()),
+    };
+    let manifest = json!({
+        "id": manifest_id,
+        "name": src_manifest.as_ref().and_then(|m| m.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(key),
+        "version": src_manifest.as_ref().and_then(|m| m.get("version")).cloned().unwrap_or(json!("")),
+        "author": src_manifest.as_ref().and_then(|m| m.get("author")).cloned().unwrap_or(json!("")),
+        "archive": src_manifest.as_ref().and_then(|m| m.get("archive")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| format!("从{}复制", from.name)),
+        "installedAt": now_iso(),
+        "compat": src_manifest.as_ref().and_then(|m| m.get("compat")).cloned().unwrap_or(Value::Null),
+        "serverKeys": server_keys,
+        "clientKeys": client_keys,
+        "patcherKeys": patcher_keys,
+        "files": written,
+        "projectPath": crate::util::normalize_path(&to_root).to_string_lossy(),
+    });
+    let manifest_dir = paths.manifest_dir(&to.id);
+    tokio::fs::create_dir_all(&manifest_dir).await?;
+    write_json(manifest_dir.join(format!("{manifest_id}.json")), &manifest).await?;
+    Ok(json!({
+        "ok": true,
+        "filesWritten": written.len(),
+        "to": relative_string(&to_root, &dst),
+    }))
+}
+
+pub fn has_manifest_dir(paths: &Paths, project_id: &str) -> bool {
+    path_exists(&paths.manifest_dir(project_id))
+}
+
+#[cfg(all(test, windows))]
+mod component_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn scoped_uninstall_keeps_siblings_and_untracked_files() -> AppResult<()> {
+        let root = std::env::temp_dir().join(format!("spt-components-{}", uid()));
+        let paths = Paths::new(root.clone(), root.join("data"));
+        let project = Project {
+            id: "main".into(), path: root.to_string_lossy().into(),
+            name: "test".into(), kind: "main".into(),
+        };
+        let dir = paths.manifest_dir("main");
+        tokio::fs::create_dir_all(&dir).await?;
+        let file = dir.join("bundle.json");
+        let server = r"SPT_Runtime\user\mods\Demo\main.dll";
+        let client = r"BepInEx\plugins\Demo\part.dll";
+        let sibling = r"BepInEx\plugins\DemoExtra\other.dll";
+        let patcher = r"BepInEx\patchers\Demo.dll";
+        let custom = r"BepInEx\plugins\Demo\custom.ini";
+        for rel in [server, client, sibling, patcher, custom] {
+            let path = root.join(rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            tokio::fs::write(path, b"test").await?;
+        }
+        write_json(&file, &json!({
+            "serverKeys":["Demo"], "clientKeys":["Demo","DemoExtra"], "patcherKeys":["Demo.dll"],
+            "files":[server,client,sibling,patcher]
+        })).await?;
+        toggle_mod(&project, "client", "Demo", false).await?;
+        assert!(uninstall_component(&paths, &project, "client", "Demo", true, true).await.is_err());
+        assert!(uninstall_component(&paths, &project, "client", r"..\patchers", true, false).await.is_err());
+        assert!(uninstall_component(&paths, &project, "patcher", "spt-prepatch.dll", true, false).await.is_err());
+        let result = uninstall_component(&paths, &project, "client", "Demo", false, true).await?;
+        assert_eq!(result["remaining"], true);
+        assert!(!root.join(r"BepInEx\plugins_disabled\Demo\part.dll").exists());
+        assert!(root.join(r"BepInEx\plugins_disabled\Demo\custom.ini").exists());
+        let manifest = read_json_safe(&file).await.unwrap();
+        assert_eq!(manifest["clientKeys"], json!(["DemoExtra"]));
+        assert_eq!(manifest["files"], json!([server,sibling,patcher]));
+        uninstall_component(&paths, &project, "patcher", "Demo.dll", true, true).await?;
+        assert!(!root.join(patcher).exists());
+        assert!(root.join(server).exists() && root.join(sibling).exists());
+        uninstall_component(&paths, &project, "server", "Demo", true, true).await?;
+        assert!(!root.join(server).exists() && root.join(sibling).exists());
+        uninstall_component(&paths, &project, "client", "DemoExtra", true, true).await?;
+        assert!(!file.exists());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+}

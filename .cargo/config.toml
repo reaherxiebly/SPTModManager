@@ -1,0 +1,19 @@
+# 国内网络下 crates.io 官方源较慢，项目默认使用 rsproxy 稀疏镜像。
+# 如需恢复官方源，删除本文件即可（或把 replace-with 指向 crates-io）。
+[source.crates-io]
+replace-with = 'rsproxy-sparse'
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy]
+index = "sparse+https://rsproxy.cn/index/"
+
+[net]
+retry = 10
+git-fetch-with-cli = true
+
+[http]
+low-speed-limit = 0
+timeout = 900
+multiplexing = false

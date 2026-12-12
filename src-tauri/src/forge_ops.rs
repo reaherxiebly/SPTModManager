@@ -1,0 +1,462 @@
+//! Forge 安装编排与本地状态汇总。
+
+use crate::archive::{
+    analysis_summary, extract_and_analyze, installed_status, install_to_project, root_parts_of,
+    StatusKeys,
+};
+use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
+use crate::config::{list_projects, Config, Project};
+use crate::detect::detect_project;
+use crate::download::{DownloadMode, DownloadRequest};
+use crate::error::{AppError, AppResult};
+use crate::forge::Forge;
+use crate::library::Library;
+use crate::mods::read_manifests;
+use crate::paths::Paths;
+use crate::util::rmrf;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Forge 版本下载任务键（前端据此显示进度、取消与重试）。
+pub fn forge_task_key(id: &str, version: &str) -> String {
+    format!("forge-{id}-{version}")
+}
+
+/// 用共享下载引擎下载 Forge 版本（重试、续传、代理、格式校验）。
+pub async fn download_forge_version(
+    forge: &Forge,
+    dest_dir: &Path,
+    id: &str,
+    version: &str,
+    found: &Value,
+) -> AppResult<PathBuf> {
+    let link = found
+        .get("link")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| AppError::new("该版本没有可用下载地址"))?;
+    let name = forge.mod_name(id).await;
+    let label = match &name {
+        Some(name) => format!("{name} v{version}"),
+        None => format!("Forge 模组 #{id} v{version}"),
+    };
+    let fallback = match &name {
+        Some(name) => format!("{name}-{version}"),
+        None => forge_task_key(id, version),
+    };
+    forge
+        .net()
+        .download(DownloadRequest {
+            key: forge_task_key(id, version),
+            label,
+            url: link.to_string(),
+            page_url: link.to_string(),
+            dest_dir: dest_dir.to_path_buf(),
+            fallback_name: fallback,
+            exact_name: None,
+            mode: DownloadMode::ArchiveOrDll,
+            log: None,
+        })
+        .await
+}
+
+/// 下载（或复用本地包）并安装指定 Forge 版本到各目标端。
+#[allow(clippy::too_many_arguments)]
+pub async fn perform_forge_install(
+    paths: &Paths,
+    config: &Config,
+    forge: &Arc<Forge>,
+    library: &Library,
+    id: &str,
+    version: &str,
+    targets: &[Project],
+    force: bool,
+    extra: &Value,
+) -> AppResult<Value> {
+    let versions = forge.versions(id).await?;
+    let found = versions
+        .iter()
+        .find(|v| v.get("version").and_then(|x| x.as_str()) == Some(version))
+        .cloned()
+        .ok_or_else(|| AppError::new(format!("未找到该版本: {version}")))?;
+
+    let dl_dir = std::path::PathBuf::from(&config.archive_dir);
+    tokio::fs::create_dir_all(&dl_dir).await?;
+    let (dest, reused) = match library.downloaded(&config.archive_dir, id, version).await {
+        Some(record) => (
+            std::path::PathBuf::from(record.get("path").and_then(|v| v.as_str()).unwrap_or("")),
+            true,
+        ),
+        None => {
+            let file = download_forge_version(forge, &dl_dir, id, version, &found).await?;
+            let _ = library.remember(&config.archive_dir, id, version, &file).await;
+            (file, false)
+        }
+    };
+    let file_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let (tmp_id, _ex_dir, mut analysis) = extract_and_analyze(paths, &dest, &file_name).await?;
+    let outcome = async {
+        if let Some(constraint) = found.get("spt_version_constraint").and_then(|v| v.as_str()) {
+            if let Some(mut parsed) = parse_spt_range(constraint) {
+                parsed.source = Some("Forge 官方".to_string());
+                analysis.compat = Some(parsed);
+            }
+        }
+        let mut cache = std::collections::HashMap::new();
+        let root_parts = root_parts_of(&analysis).await;
+        let installed = installed_status(
+            config,
+            &analysis.server_keys,
+            &analysis.client_keys,
+            &analysis.patcher_keys,
+            &[],
+            &root_parts,
+            &mut cache,
+        )
+        .await;
+        let mut summary = analysis_summary(&analysis);
+        let root_keys: Vec<String> = installed
+            .as_object()
+            .map(|states| {
+                states
+                    .values()
+                    .filter_map(|st| st.get("root").and_then(|r| r.as_object()))
+                    .flat_map(|r| r.keys().cloned())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        summary["rootKeys"] = json!(root_keys);
+        let _ = library
+            .analysis(
+                &dest,
+                Some(json!({
+                    "name": file_name,
+                    "analysis": summary,
+                    "installed": installed,
+                    "forge": {
+                        "id": id.parse::<u64>().unwrap_or(0),
+                        "name": extra.get("forgeName").and_then(|v| v.as_str()).unwrap_or(&analysis.name),
+                        "latestVersion": version,
+                    },
+                })),
+            )
+            .await;
+
+        let mut mismatches: Vec<String> = Vec::new();
+        if !force {
+            if let Some(compat) = analysis.compat.as_ref() {
+                for project in targets {
+                    let detected = detect_project(&project.path).await;
+                    let family = project_family(&detected.spt_version);
+                    // 同系列视为可用，只拦截跨系列
+                    if compat_level(Some(compat), family.as_ref()) == Some(CompatLevel::Other) {
+                        mismatches.push(project.id.clone());
+                    }
+                }
+            }
+        }
+        if !mismatches.is_empty() {
+            return Ok(json!({
+                "ok": false,
+                "compatMismatch": true,
+                "file": file_name,
+                "modCompat": compat_label(analysis.compat.as_ref()),
+                "targets": mismatches,
+                "version": version,
+            }));
+        }
+        let mut per = Vec::new();
+        let mut install_extra = extra.clone();
+        if let Some(obj) = install_extra.as_object_mut() {
+            obj.insert("forgeId".to_string(), json!(id));
+            obj.insert("forgeVersion".to_string(), json!(version));
+        }
+        for project in targets {
+            let result = install_to_project(
+                paths,
+                &analysis,
+                project,
+                &analysis.name,
+                &file_name,
+                &install_extra,
+            )
+            .await?;
+            per.push(json!({ "project": project.id, "filesWritten": result.files_written }));
+        }
+        Ok(json!({
+            "ok": true,
+            "reused": reused,
+            "file": file_name,
+            "version": version,
+            "modName": analysis.name,
+            "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
+            "serverKeys": analysis.server_keys,
+            "clientKeys": analysis.client_keys,
+            "installed": per,
+        }))
+    }
+    .await;
+    rmrf(paths.temp_root.join(&tmp_id)).await;
+    outcome
+}
+
+/// 本地下载/安装状态汇总（对应 forgeLocalState）。
+pub async fn forge_local_state(
+    paths: &Paths,
+    config: &Config,
+    library: &Library,
+) -> AppResult<Value> {
+    let mut out: Map<String, Value> = Map::new();
+    let mut cache: std::collections::HashMap<String, (Vec<crate::detect::ModRow>, Vec<crate::detect::ModRow>)> =
+        std::collections::HashMap::new();
+
+    let entry = |out: &mut Map<String, Value>, id: &str| {
+        if !out.contains_key(id) {
+            out.insert(id.to_string(), json!({ "downloads": [], "installations": [] }));
+        }
+    };
+
+    for record in library.downloads(&config.archive_dir).await {
+        let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        entry(&mut out, &id);
+        let version = record.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        let name = record.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(list) = out
+            .get_mut(&id)
+            .and_then(|v| v.get_mut("downloads"))
+            .and_then(|v| v.as_array_mut())
+        {
+            list.push(json!({ "version": version, "file": name }));
+        }
+        let path = record.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(cached) = library.analysis(Path::new(path), None).await {
+            if let Some(analysis) = cached.get("analysis") {
+                let keys = StatusKeys {
+                    server_keys: string_list(analysis, "serverKeys"),
+                    client_keys: string_list(analysis, "clientKeys"),
+                    patcher_keys: string_list(analysis, "patcherKeys"),
+                    root_keys: string_list(analysis, "rootKeys"),
+                };
+                let states = installed_status(
+                    config,
+                    &keys.server_keys,
+                    &keys.client_keys,
+                    &keys.patcher_keys,
+                    &keys.root_keys,
+                    &[],
+                    &mut cache,
+                )
+                .await;
+                if let Some(map) = states.as_object() {
+                    for (project, status) in map {
+                        let values: Vec<&Value> = status
+                            .as_object()
+                            .map(|o| o.values().flat_map(|v| v.as_object().map(|x| x.values().collect::<Vec<_>>()).unwrap_or_default()).collect())
+                            .unwrap_or_default();
+                        let present: Vec<&&Value> = values.iter().filter(|v| !v.is_null()).collect();
+                        let state = if values.is_empty() {
+                            "unknown"
+                        } else if present.is_empty() {
+                            "absent"
+                        } else if present.len() < values.len() {
+                            "partial"
+                        } else if present.iter().any(|v| v.as_str() == Some("禁用")) {
+                            "disabled"
+                        } else {
+                            "installed"
+                        };
+                        push_installation(&mut out, &id, project, "", state);
+                    }
+                }
+            }
+        }
+    }
+
+    for project in list_projects(config) {
+        let manifests = read_manifests(paths, &project.id).await;
+        for manifest in manifests {
+            let Some(forge_id) = manifest.get("forgeId").and_then(|v| v.as_u64()) else { continue };
+            let project_path = manifest.get("projectPath").and_then(|v| v.as_str()).unwrap_or("");
+            if !project_path.is_empty()
+                && crate::util::normalize_path(Path::new(project_path))
+                    != crate::util::normalize_path(Path::new(&project.path))
+            {
+                continue;
+            }
+            let keys = StatusKeys {
+                server_keys: string_list(&manifest, "serverKeys"),
+                client_keys: string_list(&manifest, "clientKeys"),
+                patcher_keys: string_list(&manifest, "patcherKeys"),
+                root_keys: manifest
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .map(|files| {
+                        files
+                            .iter()
+                            .filter_map(|f| f.as_str())
+                            .filter(|f| {
+                                let lower = f.to_lowercase();
+                                !(lower.starts_with("spt\\") || lower.starts_with("spt_runtime\\") || lower.starts_with("bepinex\\"))
+                            })
+                            .map(|f| f.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
+            let states = installed_status(
+                config,
+                &keys.server_keys,
+                &keys.client_keys,
+                &keys.patcher_keys,
+                &keys.root_keys,
+                &[],
+                &mut cache,
+            )
+            .await;
+            let status = states.get(&project.id).cloned().unwrap_or(Value::Null);
+            let values: Vec<Value> = status
+                .as_object()
+                .map(|o| {
+                    o.values()
+                        .flat_map(|v| v.as_object().map(|x| x.values().cloned().collect::<Vec<_>>()).unwrap_or_default())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let present: Vec<&Value> = values.iter().filter(|v| !v.is_null()).collect();
+            let state = if values.is_empty() {
+                "unknown"
+            } else if present.is_empty() {
+                "absent"
+            } else if present.len() < values.len() {
+                "partial"
+            } else if present.iter().any(|v| v.as_str() == Some("禁用")) {
+                "disabled"
+            } else {
+                "installed"
+            };
+            let version = manifest
+                .get("forgeVersion")
+                .or_else(|| manifest.get("version"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            entry(&mut out, &forge_id.to_string());
+            if let Some(list) = out
+                .get_mut(&forge_id.to_string())
+                .and_then(|v| v.get_mut("installations"))
+                .and_then(|v| v.as_array_mut())
+            {
+                list.retain(|item| {
+                    !(item.get("project").and_then(|v| v.as_str()) == Some(&project.id)
+                        && item.get("version").and_then(|v| v.as_str()).unwrap_or("").is_empty())
+                });
+                if !list.iter().any(|item| {
+                    item.get("project").and_then(|v| v.as_str()) == Some(&project.id)
+                        && item.get("version").and_then(|v| v.as_str()) == Some(&version)
+                }) {
+                    list.push(json!({
+                        "project": project.id,
+                        "version": version,
+                        "state": state,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+fn push_installation(out: &mut Map<String, Value>, id: &str, project: &str, version: &str, state: &str) {
+    entry(out, id);
+    if let Some(list) = out
+        .get_mut(id)
+        .and_then(|v| v.get_mut("installations"))
+        .and_then(|v| v.as_array_mut())
+    {
+        list.push(json!({ "project": project, "version": version, "state": state }));
+    }
+}
+
+fn entry(out: &mut Map<String, Value>, id: &str) {
+    if !out.contains_key(id) {
+        out.insert(id.to_string(), json!({ "downloads": [], "installations": [] }));
+    }
+}
+
+fn string_list(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// 已安装模组的 Forge 兼容性检查。
+pub async fn forge_compat_check(
+    config: &Config,
+    forge: &Arc<Forge>,
+) -> AppResult<Value> {
+    let projects = list_projects(config);
+    if projects.is_empty() {
+        return Err(AppError::new("尚未设置项目"));
+    }
+    let mut out = Vec::new();
+    for project in projects {
+        let detected = detect_project(&project.path).await;
+        let family = project_family(&detected.spt_version);
+        let mut mods = crate::detect::scan_server_mods(&project.path).await;
+        mods.extend(crate::detect::scan_client_mods(&project.path).await);
+        for row in mods {
+            if row.protected {
+                continue;
+            }
+            let found = forge.match_mod(&row.name, &row.key).await.unwrap_or(None);
+            let forge_value = match found {
+                Some(found) => {
+                    let parsed = found
+                        .get("constraint")
+                        .and_then(|v| v.as_str())
+                        .and_then(parse_spt_range);
+                    json!({
+                        "id": found.get("id"),
+                        "name": found.get("name"),
+                        "author": found.get("author"),
+                        "downloads": found.get("downloads"),
+                        "fika": found.get("fika"),
+                        "latestFika": found.get("latestFika"),
+                        "detailUrl": found.get("detailUrl"),
+                        "latestVersion": found.get("latestVersion"),
+                        "constraint": found.get("constraint"),
+                        "fits": compat_fits(parsed.as_ref(), family.as_ref()),
+                        // exact / series / other：前端按「同系列即可用」显示
+                        "level": compat_level(parsed.as_ref(), family.as_ref()).map(|l| l.as_str()),
+                        "endVersion": detected.spt_version.clone(),
+                        "confidence": found.get("confidence"),
+                    })
+                }
+                None => Value::Null,
+            };
+            out.push(json!({
+                "end": project.id,
+                "endName": project.name,
+                "component": row.component,
+                "key": row.key,
+                "name": row.name,
+                "version": row.version,
+                "enabled": row.enabled,
+                "forge": forge_value,
+            }));
+        }
+    }
+    Ok(json!({ "results": out }))
+}

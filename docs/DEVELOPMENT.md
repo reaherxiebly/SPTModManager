@@ -1,0 +1,160 @@
+# 开发与构建
+
+## 技术架构
+
+| 层 | 实现 | 说明 |
+|---|---|---|
+| 界面 | `public/index.html` + `styles.css` + `shell.js` + `api.js` + `compat.js` + `workflows.js` | 单页应用，无框架、无构建步骤。`styles.css` 是全部样式（深色 / 浅色两套主题变量）；`shell.js` 负责界面外壳（主题、导航布局切换、页面头部、日志面板、错误提示、弹窗键盘操作、页内标签），不调用后端；`api.js` 把原来的 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理 |
+| 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
+| 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
+
+前端没有打包工具：`tauri.conf.json` 的 `frontendDist` 直接指向 `public/`，改完刷新即可看到效果。
+
+### Rust 模块
+
+| 文件 | 职责 |
+|---|---|
+| `main.rs` / `lib.rs` | 入口；注册插件、托盘、单实例和全部命令 |
+| `commands.rs` | 全部前端命令入口（对应旧 HTTP 路由） |
+| `state.rs` / `paths.rs` / `config.rs` | 全局状态；数据目录解析（便携优先）；配置读写 |
+| `detect.rs` | 目录探测、SPT 版本识别、模组扫描，服务端模组名称从日志富化 |
+| `archive.rs` | 解压（系统 tar → 内置 ZIP（GBK 文件名）→ 7-Zip）、结构识别（按程序集引用分拣 DLL、包中包、多组件合并）、安装状态、写入 |
+| `download.rs` | 下载器：断点续传、自动重试、并发抢连、代理与 GitHub 镜像、文件头识别、下载任务列表与连接测试 |
+| `mods.rs` | 启用、禁用、卸载、安装清单 |
+| `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
+| `forge.rs` / `forge_ops.rs` | Forge API、缓存、图标代理；依赖解析与下载安装 |
+| `library.rs` | 下载复用与分析缓存 |
+| `procs.rs` | 进程识别与停止（Win32 原生） |
+| `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
+| `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
+| `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
+| `headless.rs` | Headless 报错日志归因 |
+| `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
+| `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销 |
+| `installer.rs` | SPT 安装向导、官方包下载与 MD5 校验 |
+| `jobs.rs` | 长任务的日志与状态 |
+| `util.rs` / `error.rs` | 通用工具（含 `APP_VERSION`）；统一错误类型 |
+
+### 设计要点
+
+- **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换，用 View Transitions 做过渡；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏，错误另弹出提示。页内标签（「安装 SPT」的安装方式、「在线模组库」的搜索内容与汉化工具）写作 `[data-tabs="组"]` 内的 `[data-tab]` 按钮加 `[data-tab-panel="组:名"]` 面板（同名面板可以有多个），由 `shell.js` 切换，支持左右方向键；切换时在标签栏上派发 `tabchange` 事件（`detail: { group, name }`），页面脚本据此刷新内容。主题、布局、日志面板开关与高度、可折叠卡片、页内标签的状态保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`。
+- **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
+- **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
+- **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
+
+---
+
+## 目录结构
+
+```
+SPTModManager\
+├─ README.md                 本文：项目说明与开发文档
+├─ package.json              只用于调用 Tauri CLI（npm run dev / build）
+├─ .cargo\config.toml        crates.io 换用 rsproxy 国内镜像（不需要时可删除）
+├─ src-tauri\                Rust 后端与 Tauri 配置
+│  ├─ Cargo.toml
+│  ├─ tauri.conf.json        窗口 / 托盘 / NSIS 打包配置
+│  ├─ capabilities\          前端权限声明
+│  ├─ icons\                 应用图标
+│  ├─ gen\schemas\           Tauri 生成的权限 schema
+│  ├─ src\                   Rust 源码（见上表）
+│  └─ target\                编译缓存与输出（构建时生成，已在 .gitignore 中；删除后下次需完整重新编译）
+├─ public\                   前端页面（由 Tauri 直接打包）：index.html、styles.css、shell.js、api.js 等
+├─ scripts\                  端到端验证、截图、演示环境脚本（开发用，不打包）
+├─ packaging\portable\       便携版模板：使用说明.txt + data\ 空骨架
+├─ docs\                     功能说明、路线图、各版本更新说明与截图
+├─ dist\                     最终分发产物（安装包 / 便携版）
+├─ data\                     开发运行时数据（个人配置、缓存，不分发）
+└─ node_modules\             Tauri CLI
+```
+
+`.gitignore` 已排除 `target/`、`node_modules/`、`dist/`、`data/`、`*.log`。
+
+---
+
+## 开发环境与构建
+
+**前置条件**
+
+- Windows 10 / 11 x64
+- Rust stable（MSVC 工具链），`rust-version >= 1.77`；本机为 cargo 1.98
+- WebView2 运行时（Win11 和大部分 Win10 已内置）
+- Node.js：用于运行 Tauri CLI，以及（仅在升级组件库时）用 esbuild 打包 `@m3e/web`
+
+**常用命令**
+
+```powershell
+npm ci                             # 安装 @tauri-apps/cli、@m3e/web、esbuild
+npm run build:ui                   # 重新打包 public\vendor\m3e\（m3e.js + fallback-tokens.css，已随源码保存；只在升级 @m3e/web 或改默认主题色时需要）
+npm run dev                        # 开发模式（前端改动刷新即生效）
+npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
+npm run build                      # release 构建 + NSIS 安装包
+cargo test --manifest-path src-tauri\Cargo.toml --lib   # 后端单元测试
+```
+
+release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9.2 MB（2.14.0，含约 544 KB 的 `@m3e/web` 组件包）。首次完整编译较慢，增量编译很快。
+
+---
+
+## 打包发布
+
+**1. 改版本号**（以下 4 处必须一致）
+
+| 文件 | 字段 |
+|---|---|
+| `package.json` | `version` |
+| `src-tauri/Cargo.toml` | `version` |
+| `src-tauri/tauri.conf.json` | `version` |
+| `src-tauri/src/util.rs` | `APP_VERSION`（界面左上角显示的版本） |
+
+另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`。
+
+**2. 构建安装包**
+
+```powershell
+npm run build -- --bundles nsis
+```
+
+
+产出：
+- `src-tauri\target\release\spt-mod-manager.exe`
+- `src-tauri\target\release\bundle\nsis\SPT Mod Manager_X.Y.Z_x64-setup.exe`，复制到 `dist\SPT模组管理器-X.Y.Z-安装版-x64.exe`
+
+**3. 组装便携版**
+
+1. 新建 `dist\SPT模组管理器-X.Y.Z-便携版\`
+2. 复制 `packaging\portable\` 的全部内容进去
+3. 在 `data\` 下建空目录 `forge-cache`、`library`、`manifests`、`temp`
+4. 把 release exe 复制进去，并重命名为 `SPT模组管理器.exe`
+5. 把整个文件夹压缩为 `dist\SPT模组管理器-X.Y.Z-便携版.zip`（zip 内含顶层文件夹，路径用 `/` 分隔，保留 `data\` 下的空目录）
+
+> 用 Windows PowerShell 5.1 压缩时不要用 `Compress-Archive` 或 `[IO.Compression.ZipFile]::CreateFromDirectory`：它们在 .NET Framework 上会写出反斜杠路径（`…便携版\data\…`），不符合 zip 规范，部分解压工具会解成一层扁平文件。2.11.0 改为用 `ZipArchive.CreateEntry` 逐项写入，条目名统一用 `/`。
+
+## 测试环境
+
+运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+
+## 版本历史
+
+| 版本 | 日期 | 要点 |
+|---|---|---|
+| [v2.14.3](changelog/v2.14.3.md) | 2026-12-12 | Headless 启动与注册检查，过滤可恢复警告，限制批量禁用范围 |
+| [v2.14.2](changelog/v2.14.2.md) | 2026-12-12 | 四个独立目录标签、组件状态灯、逐项启停与卸载 |
+| [v2.14.1](changelog/v2.14.1.md) | 2026-12-12 | 自适应导航轨、启动进度与模组启用比例、搜索快捷键、弹窗焦点管理和动效优化 |
+| [v2.14.0](changelog/v2.14.0.md) | 2026-12-10 | 界面改用 Material Design 3 Expressive（`@m3e/web` 组件库离线打包、5 套动态主题色、对比度与动画效果）；复选框 / 下拉框 / 搜索框 / 筛选芯片按 M3 规范统一，模组管理勾选格改为「复选框 + 状态文字」；设置页按重要程度排列、主题只在「设置 → 外观」；最小窗口下模组管理表格不再横向滚动；只改前端 |
+| [v2.13.0](changelog/v2.13.0.md) | 2026-12-01 | 界面按使用流程重排（准备工作在前、安装 SPT 三步、语言与汉化并入在线模组库、模组管理一张总表且勾选即生效）；兼容按 SPT 系列判断，在线模组库默认当前系列，适配 SPT 5.0 测试版；SPT 版本来源可筛选（新增 4.0.14）；修复兼容性检查 / 查询 Forge / Headless 检查报错一直加载 |
+| [v2.12.0](changelog/v2.12.0.md) | 2026-11-30 | 模组管理合一 + 顶部标签与打勾分配槽位；安装 SPT 动态版本 / .NET 运行库 / 官方安装器、官方中文语言库、链接直下安装与社区工具（Fika / SuntionCore）均支持软件内直接下载并按目录结构安装 |
+| [v2.11.0](changelog/v2.11.0.md) | 2026-11-30 | 界面改版：跟随系统 / 浅色 / 深色主题；侧边栏可收起到顶部（平滑过渡）；页面头部运行状态；概览双栏；底部日志面板与错误提示 |
+| [v2.10.0](changelog/v2.10.0.md) | 2026-11-29 | 下载断点续传、自动重试、代理与 GitHub 镜像、下载面板；安装结构识别重写（DLL 按引用分拣、散装目录、包中包、多组件）；7-Zip 回退与 GBK 文件名；可拖入单个 DLL 或文件夹 |
+| [v2.9.0](changelog/v2.9.0.md) | 2026-09-11 | 安装页操作集中到顶部「安装/选中」栏；修复服务端模组统一显示为 `server`；Forge 图标不再报 403 |
+| [v2.8.0](changelog/v2.8.0.md) | 2026-09-07 ~ 09 | **迁移到 Tauri / Rust**；下载状态与复用；SPT 4.1.5 直链安装；汉化包导入；服务端闪退、压缩包分析回退、显示模式等修复 |
+| [v2.7.0](changelog/v2.7.0.md) | 2026-09-06 | 管理器内直接指定显示模式（全屏 / 无边框 / 窗口化） |
+| [v2.6.5](changelog/v2.6.5.md) | 2026-09-06 | 安全软件兼容性加固 |
+| [v2.6.4](changelog/v2.6.4.md) | 2026-09-06 | 修复画面快照恢复时机过早，新增 Headless 污染检测 |
+| [v2.6.3](changelog/v2.6.3.md) | 2026-09-06 | 画面设置快照（修复启动 Headless 后主端窗口化） |
+| [v2.6.2](changelog/v2.6.2.md) | 2026-09-06 | 删除压缩包；Headless 报错归因修复 |
+| [v2.6.1](changelog/v2.6.1.md) | 2026-09-06 | 版本筛选适配显示修复；实例卡片上移并自动折叠 |
+| [v2.6.0](changelog/v2.6.0.md) | 2026-09-06 | 拖拽入口置顶、兼容徽章悬停详情、前置依赖、进程界面调整 |
+| [v2.5.1](changelog/v2.5.1.md) | 2026-09-06 | Fika 服务端选择规则 |
+| [v2.5.0](changelog/v2.5.0.md) | 2026-09-06 | 进程控制与 Headless 自动清理 |
+| [v2.4.0](changelog/v2.4.0.md) | 2026-09-06 | 在线库、版本约束、解压与服务端启动修复 |
