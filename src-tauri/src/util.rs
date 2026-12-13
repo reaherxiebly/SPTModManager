@@ -188,19 +188,22 @@ pub async fn remove_empty_parents_up_to(file_or_dir: &Path, stop_dir: &Path) {
     }
 }
 
-/// 递归统计目录大小与文件数。
+/// 递归统计目录大小与文件数（跟随符号链接/交接点，限制深度防止成环）。
 pub async fn dir_size_and_count(dir: &Path) -> (u64, u64) {
     let mut size = 0u64;
     let mut count = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), 0u32)];
+    while let Some((current, depth)) = stack.pop() {
+        if depth > MAX_FOLLOW_DEPTH {
+            continue;
+        }
         let Ok(mut entries) = tokio::fs::read_dir(&current).await else { continue };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(kind) = entry.file_type().await else { continue };
+            let Some(kind) = entry_type(&entry).await else { continue };
             if kind.is_dir() {
-                stack.push(entry.path());
+                stack.push((entry.path(), depth + 1));
             } else if kind.is_file() {
-                if let Ok(meta) = entry.metadata().await {
+                if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
                     size += meta.len();
                     count += 1;
                 }
@@ -211,15 +214,48 @@ pub async fn dir_size_and_count(dir: &Path) -> (u64, u64) {
 }
 
 /// 递归复制目录，覆盖同名文件，把相对 root 的路径写入 written。
+/// 源目录里的符号链接/交接点会被跳过（用于解压出的压缩包等不可信来源）。
 pub async fn copy_tree(src: &Path, dst_base: &Path, root_base: &Path, written: &mut Vec<String>) -> AppResult<()> {
+    copy_tree_inner(src, dst_base, root_base, written, None).await
+}
+
+/// 同 `copy_tree`，但会跟随源目录里的符号链接/交接点，复制其指向的实际内容。
+/// 用于用户本地的游戏目录、模组目录（可能用链接共享 BepInEx/plugins 等）。
+pub async fn copy_tree_follow(src: &Path, dst_base: &Path, root_base: &Path, written: &mut Vec<String>) -> AppResult<()> {
+    copy_tree_inner(src, dst_base, root_base, written, Some(0)).await
+}
+
+/// 跟随链接时的最大目录深度，防止链接成环导致无限递归。
+const MAX_FOLLOW_DEPTH: u32 = 48;
+
+async fn copy_tree_inner(
+    src: &Path,
+    dst_base: &Path,
+    root_base: &Path,
+    written: &mut Vec<String>,
+    follow_depth: Option<u32>,
+) -> AppResult<()> {
+    if let Some(depth) = follow_depth {
+        if depth > MAX_FOLLOW_DEPTH {
+            return Err(AppError::new(format!("目录层级过深或链接成环: {}", src.display())));
+        }
+    }
     tokio::fs::create_dir_all(dst_base).await?;
     let mut entries = tokio::fs::read_dir(src).await?;
     while let Some(entry) = entries.next_entry().await? {
-        let kind = entry.file_type().await?;
+        let raw = entry.file_type().await?;
+        let kind = if raw.is_symlink() && follow_depth.is_some() {
+            match tokio::fs::metadata(entry.path()).await {
+                Ok(meta) => meta.file_type(),
+                Err(_) => continue, // 断开的链接
+            }
+        } else {
+            raw
+        };
         let from = entry.path();
         let to = dst_base.join(entry.file_name());
         if kind.is_dir() {
-            Box::pin(copy_tree(&from, &to, root_base, written)).await?;
+            Box::pin(copy_tree_inner(&from, &to, root_base, written, follow_depth.map(|d| d + 1))).await?;
         } else if kind.is_file() {
             if let Some(parent) = to.parent() {
                 tokio::fs::create_dir_all(parent).await?;
@@ -234,6 +270,8 @@ pub async fn copy_tree(src: &Path, dst_base: &Path, root_base: &Path, written: &
 /// 安全软件（360 等）可能短暂拦截 dxgi.dll 等 DLL 劫持注入点文件的创建/写入。
 /// 失败时按 300ms/600ms/1200ms 退避重试，之后把错误原样返回。
 pub async fn copy_file_retry_dxgi(from: &Path, to: &Path) -> AppResult<()> {
+    // 目标若是与其他目录共享的硬链接，先解除，避免把另一端一起改掉。
+    break_hard_link(to);
     let mut last_err: Option<std::io::Error> = None;
     let mut delay_ms = 300u64;
     for _ in 0..4 {
@@ -409,21 +447,159 @@ pub fn strip_json_comments(input: &str) -> String {
     out
 }
 
-/// 拒绝经过符号链接/交接点的路径。
+/// 拒绝本身是符号链接/交接点的路径。
+///
+/// 只检查路径自身：上级目录是链接属于用户的正常布局（例如把 Games、AppData
+/// 迁到其他磁盘后留下的交接点），由系统透明解析，不应拦截。
 pub async fn no_links(path: &Path) -> AppResult<()> {
-    let mut at = normalize_path(path);
-    loop {
-        if let Ok(meta) = tokio::fs::symlink_metadata(&at).await {
-            if meta.file_type().is_symlink() {
-                return Err(AppError::new(format!("安装路径不可经过符号链接或交接点: {}", at.display())));
-            }
-        }
-        match at.parent() {
-            Some(parent) if parent != at => at = parent.to_path_buf(),
-            _ => break,
+    let at = normalize_path(path);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&at).await {
+        if meta.file_type().is_symlink() {
+            return Err(AppError::new(format!(
+                "该路径本身是符号链接或交接点，请改选它指向的实际目录: {}",
+                at.display()
+            )));
         }
     }
     Ok(())
+}
+
+/// 目录项的实际类型：符号链接/交接点按其指向解析；断开的链接返回 None。
+pub async fn entry_type(entry: &tokio::fs::DirEntry) -> Option<std::fs::FileType> {
+    let kind = entry.file_type().await.ok()?;
+    if kind.is_symlink() {
+        tokio::fs::metadata(entry.path()).await.ok().map(|m| m.file_type())
+    } else {
+        Some(kind)
+    }
+}
+
+/// 同步版本的 `entry_type`。
+pub fn entry_type_sync(entry: &std::fs::DirEntry) -> Option<std::fs::FileType> {
+    let kind = entry.file_type().ok()?;
+    if kind.is_symlink() {
+        std::fs::metadata(entry.path()).ok().map(|m| m.file_type())
+    } else {
+        Some(kind)
+    }
+}
+
+/// 路径本身是否为符号链接或交接点（不跟随）。
+pub fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+/// 去掉 `canonicalize` 产生的 `\\?\` 前缀，得到普通 Win32 路径。
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+/// 解析符号链接/交接点后的真实路径；路径尚不存在时解析最深的已存在上级再拼回剩余部分。
+pub fn real_path(path: &Path) -> PathBuf {
+    let abs = normalize_path(path);
+    let mut existing = abs.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&existing) {
+            let mut out = strip_verbatim(real);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else { return abs };
+        rest.push(name);
+        if !existing.pop() {
+            return abs;
+        }
+    }
+}
+
+/// 两个路径是否指向同一位置（字面相同，或解析链接后相同）。
+pub fn same_location(a: &Path, b: &Path) -> bool {
+    let (ka, kb) = (win_key(&a.to_string_lossy()), win_key(&b.to_string_lossy()));
+    if ka.is_empty() || kb.is_empty() {
+        return false;
+    }
+    let (na, nb) = (normalize_path(a), normalize_path(b));
+    na == nb
+        || win_key(&na.to_string_lossy()) == win_key(&nb.to_string_lossy())
+        || win_key(&real_path(a).to_string_lossy()) == win_key(&real_path(b).to_string_lossy())
+}
+
+/// b 是否位于 a 之内或与 a 相同（同时按字面和解析链接后的真实路径判断）。
+pub fn contains_real(a: &Path, b: &Path) -> bool {
+    contains(a, b) || contains(&real_path(a), &real_path(b))
+}
+
+/// 文件的硬链接数（读取失败时返回 1）。
+pub fn hard_link_count(path: &Path) -> u32 {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let Ok(file) = std::fs::File::open(path) else { return 1 };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    match unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) } {
+        Ok(()) => info.nNumberOfLinks.max(1),
+        Err(_) => 1,
+    }
+}
+
+/// 目标文件若与其他目录共享硬链接，先删除本目录这一份链接再写入，
+/// 否则原地覆盖会同时改掉另一端（例如 Headless 实例与主端共享的根目录文件）。
+/// 返回是否解除了硬链接。
+pub fn break_hard_link(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.is_file() || hard_link_count(path) <= 1 {
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
+/// 只删除链接本身（交接点、目录/文件符号链接），不触碰它指向的内容。
+pub async fn remove_link(path: &Path) -> AppResult<()> {
+    if tokio::fs::remove_dir(path).await.is_ok() {
+        return Ok(());
+    }
+    tokio::fs::remove_file(path).await?;
+    Ok(())
+}
+
+/// 移动文件或目录；跨磁盘（例如目录经交接点指向另一块盘）时改为复制后删除。
+pub async fn move_path(src: &Path, dst: &Path) -> AppResult<()> {
+    const ERROR_NOT_SAME_DEVICE: i32 = 17;
+    match tokio::fs::rename(src, dst).await {
+        Ok(()) => Ok(()),
+        Err(err) if err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => {
+            if is_link(src) {
+                return Err(AppError::new(format!(
+                    "{} 是符号链接/交接点，且源与目标位于不同磁盘，无法移动；请手动处理该链接",
+                    src.display()
+                )));
+            }
+            let meta = tokio::fs::metadata(src).await?;
+            if meta.is_dir() {
+                let mut written = Vec::new();
+                if let Err(err) = copy_tree_follow(src, dst, dst, &mut written).await {
+                    let _ = tokio::fs::remove_dir_all(dst).await;
+                    return Err(err);
+                }
+                tokio::fs::remove_dir_all(src).await?;
+            } else {
+                copy_file_retry_dxgi(src, dst).await?;
+                tokio::fs::remove_file(src).await?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// 判断是否为 Windows 目录交接点/重解析点。
@@ -440,5 +616,83 @@ pub async fn dir_is_empty(path: &Path) -> bool {
     match tokio::fs::read_dir(path).await {
         Ok(mut entries) => matches!(entries.next_entry().await, Ok(None)),
         Err(_) => true,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod link_tests {
+    use super::*;
+    use crate::instances::create_junction;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("spt-links-{tag}-{}", uid()))
+    }
+
+    #[tokio::test]
+    async fn junction_ancestors_resolve_and_are_allowed() -> AppResult<()> {
+        let root = temp_root("anc");
+        let real = root.join("real");
+        let link = root.join("link");
+        tokio::fs::create_dir_all(real.join("SPT")).await?;
+        tokio::fs::create_dir_all(&link).await?;
+        create_junction(&real, &link)?;
+        // 上级是交接点：允许；路径自身是交接点：拒绝
+        assert!(no_links(&link.join("SPT")).await.is_ok());
+        assert!(no_links(&link).await.is_err());
+        assert!(is_link(&link) && !is_link(&real));
+        // 真实路径解析（含尚不存在的子路径）
+        let resolved = win_key(&real_path(&link.join("SPT").join("missing")).to_string_lossy());
+        assert_eq!(resolved, win_key(&real_path(&real).join("SPT").join("missing").to_string_lossy()));
+        assert!(!resolved.starts_with(r"\\?\"));
+        assert!(same_location(&link, &real));
+        assert!(!same_location(&link, &root));
+        assert!(contains_real(&real, &link.join("SPT")));
+        remove_link(&link).await?;
+        assert!(real.join("SPT").exists(), "删除交接点不能删到真实目录");
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_breaks_shared_hard_link() -> AppResult<()> {
+        let root = temp_root("hard");
+        tokio::fs::create_dir_all(&root).await?;
+        let main = root.join("main.ini");
+        let headless = root.join("headless.ini");
+        let incoming = root.join("incoming.ini");
+        tokio::fs::write(&main, b"main").await?;
+        std::fs::hard_link(&main, &headless)?;
+        tokio::fs::write(&incoming, b"new").await?;
+        assert_eq!(hard_link_count(&headless), 2);
+        copy_file_retry_dxgi(&incoming, &headless).await?;
+        assert_eq!(tokio::fs::read(&headless).await?, b"new");
+        assert_eq!(tokio::fs::read(&main).await?, b"main", "另一端的硬链接文件不应被改动");
+        assert_eq!(hard_link_count(&main), 1);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_tree_follow_copies_linked_dirs() -> AppResult<()> {
+        let root = temp_root("tree");
+        let shared = root.join("shared");
+        let src = root.join("src");
+        tokio::fs::create_dir_all(shared.join("Sub")).await?;
+        tokio::fs::write(shared.join("Sub").join("a.dll"), b"a").await?;
+        tokio::fs::create_dir_all(src.join("plugins")).await?;
+        create_junction(&shared, &src.join("plugins"))?;
+        let dst = root.join("dst");
+        let mut plain = Vec::new();
+        copy_tree(&src, &dst, &dst, &mut plain).await?;
+        assert!(plain.is_empty(), "copy_tree 不跟随链接（用于不可信的解压内容）");
+        let mut written = Vec::new();
+        copy_tree_follow(&src, &dst, &dst, &mut written).await?;
+        assert_eq!(written, vec![r"plugins\Sub\a.dll".to_string()]);
+        assert!(!is_link(&dst.join("plugins")), "复制结果应是实体目录");
+        let (size, count) = dir_size_and_count(&src).await;
+        assert_eq!((size, count), (1, 1));
+        remove_link(&src.join("plugins")).await?;
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 }

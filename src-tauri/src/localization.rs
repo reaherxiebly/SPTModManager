@@ -88,10 +88,8 @@ impl Localization {
         let Ok(mut entries) = tokio::fs::read_dir(at).await else { return };
         let mut dirs = Vec::new();
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(kind) = entry.file_type().await else { continue };
-            if kind.is_symlink() {
-                continue;
-            }
+            // 模组目录可能是用户用于共享的链接，按其指向的实际类型扫描（深度有限）。
+            let Some(kind) = crate::util::entry_type(&entry).await else { continue };
             let full = entry.path();
             if kind.is_dir() {
                 dirs.push(full);

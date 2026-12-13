@@ -107,8 +107,8 @@ impl CommunityLocalization {
                 add("BepInEx/plugins/zh-cn".to_string(), "F12 / CNupdate 汉化文本");
             }
         }
+        // 只读扫描：plugins / user/mods 及其子目录可以是用户用于共享的链接，跟随即可（深度有限）。
         let plugins_root = Path::new(root).join("BepInEx").join("plugins");
-        no_links(&plugins_root).await?;
         let mut stack = vec![(plugins_root.clone(), 4i32)];
         while let Some((dir, depth)) = stack.pop() {
             if depth == 0 {
@@ -116,10 +116,7 @@ impl CommunityLocalization {
             }
             let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
             while let Ok(Some(entry)) = entries.next_entry().await {
-                let Ok(kind) = entry.file_type().await else { continue };
-                if kind.is_symlink() {
-                    continue;
-                }
+                let Some(kind) = crate::util::entry_type(&entry).await else { continue };
                 if kind.is_dir() {
                     stack.push((entry.path(), depth - 1));
                 } else if kind.is_file() && CONFIG_MANAGER.is_match(&entry.file_name().to_string_lossy()) {
@@ -132,12 +129,11 @@ impl CommunityLocalization {
         }
         for base in ["SPT_Runtime", "SPT"] {
             let mods = Path::new(root).join(base).join("user").join("mods");
-            no_links(&mods).await?;
             let Ok(mut entries) = tokio::fs::read_dir(&mods).await else { continue };
             while let Ok(Some(entry)) = entries.next_entry().await {
-                let Ok(kind) = entry.file_type().await else { continue };
+                let Some(kind) = crate::util::entry_type(&entry).await else { continue };
                 let name = entry.file_name().to_string_lossy().to_string();
-                if kind.is_dir() && !kind.is_symlink() && SIMPLE_TRANSLATOR.is_match(&name) {
+                if kind.is_dir() && SIMPLE_TRANSLATOR.is_match(&name) {
                     add(
                         format!("{base}/user/mods/{name}/db/locales/ch"),
                         "Simple Translator：物品 / 任务 / 商人",

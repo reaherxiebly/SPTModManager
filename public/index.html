@@ -383,10 +383,11 @@
           </div>
           <div class="dir-slot">
             <div class="dir-head"><span class="name">Fika / Headless 端</span><span class="badges" id="headlessBadges"></span></div>
-            <span class="dir-desc">可选。运行 Fika 服务端和 Headless 客户端的第二个目录，可在下方从主端创建。</span>
+            <span class="dir-desc">可选。运行 Fika 服务端和 Headless 客户端的第二个目录，可在下方从主端创建。只做模组管理、或 Fika 直接装在主端目录时，保持为空即可。</span>
             <div class="dir-path-row">
               <span class="path unset" id="headlessPath">未设置（可选）</span>
               <m3e-button variant="tonal" size="extra-small" data-browse="headlessPath">更改…</m3e-button>
+              <m3e-button variant="text" size="extra-small" id="btnClearHeadlessPath" hidden title="不使用 Fika / Headless 时清空此项，只管理主端">清除</m3e-button>
             </div>
           </div>
           <div class="dir-slot">
@@ -429,7 +430,7 @@
             </label>
             <m3e-button variant="tonal" size="extra-small" id="btnSavePrefs">立即保存快照</m3e-button>
           </div>
-          <p class="analysis">游戏退出时自动保存画质、音量、语言等设置的快照；启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动。显示模式在这里指定后立即生效，并优先于快照。</p>
+          <p class="analysis">游戏退出时自动保存画质、音量、语言等设置的快照；设置了 Fika / Headless 端时，启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动（未设置时不恢复）。显示模式在这里指定后立即生效，并优先于快照。</p>
         </div></m3e-card>
 
         <m3e-card variant="outlined" class="card" id="netCard"><div slot="content">
@@ -688,8 +689,8 @@
         <div class="seg mods-tabs" id="modsTabs" role="tablist" aria-label="模组目录" data-tabs="mods">
           <button type="button" role="tab" data-tab="main-server" aria-controls="modsPanel" class="active"><svg class="ic" aria-hidden="true"><use href="#i-server"/></svg>主端 · 服务端<span class="cnt" title="已开启 / 已安装"></span></button>
           <button type="button" role="tab" data-tab="main-client" aria-controls="modsPanel"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg>主端 · 客户端<span class="cnt" title="已开启 / 已安装"></span></button>
-          <button type="button" role="tab" data-tab="headless-server" aria-controls="modsPanel"><svg class="ic" aria-hidden="true"><use href="#i-server"/></svg>Fika · 服务端<span class="cnt" title="已开启 / 已安装"></span></button>
-          <button type="button" role="tab" data-tab="headless-client" aria-controls="modsPanel"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg>Fika · 客户端<span class="cnt" title="已开启 / 已安装"></span></button>
+          <button type="button" role="tab" class="htab" data-tab="headless-server" aria-controls="modsPanel"><svg class="ic" aria-hidden="true"><use href="#i-server"/></svg>Fika · 服务端<span class="cnt" title="已开启 / 已安装"></span></button>
+          <button type="button" role="tab" class="htab" data-tab="headless-client" aria-controls="modsPanel"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg>Fika · 客户端<span class="cnt" title="已开启 / 已安装"></span></button>
         </div>
         <div id="modsPanel" role="tabpanel">
           <div class="mods-location"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span id="modPath"></span><span id="modCount" class="result-count" role="status"></span></div>
@@ -1034,6 +1035,7 @@ document.addEventListener('keydown', e => {
 });
 
 // ---------------- 状态 / 设置 ----------------
+let instanceCardInited = false;
 async function loadState() {
   const previousHeadless = state?.headlessPath;
   state = await api('/api/state');
@@ -1067,8 +1069,10 @@ async function loadState() {
   $('#displayMode').value = state.displayMode || '';
   $('#prefsSnapState').textContent = state.prefsSnapshot ? '已保存快照（' + state.prefsSnapshot.keys + ' 项）' : '还没有快照';
   // Headless 实例通常只需创建一次: 已配置 Headless 端后自动折叠 (点击标题可展开重建)
-  $('#instanceCard').classList.toggle('collapsed', !!state.headlessPath);
-  $('#instanceToggleHint').textContent = state.headlessPath ? '已配置 Headless 端，展开可重新创建' : '';
+  // 不用 Fika 的用户也默认折叠（首次加载时），避免把可选功能摆在显眼位置
+  if (state.headlessPath || !instanceCardInited) $('#instanceCard').classList.toggle('collapsed', true);
+  instanceCardInited = true;
+  if ($('#instanceCard').classList.contains('collapsed')) $('#instanceToggleHint').textContent = state.headlessPath ? '已配置 Headless 端，展开可重新创建' : '可选：仅 Fika Headless 需要，点击展开';
   $('#healthCard').style.display = state.headlessEnabled && state.headlessPath ? '' : 'none';
   $('#btnLaunchHeadless').style.display = state.headlessEnabled ? '' : 'none';
   // 启动流程：没有 Fika / Headless 端时不显示 Headless 步骤；已关闭时标为「跳过」
@@ -1078,6 +1082,9 @@ async function loadState() {
   $('#stageHeadlessTag').textContent = state.headlessEnabled ? '' : '已跳过';
   $('#headlessOnGameExit').disabled = !state.headlessEnabled;
   document.querySelectorAll('.htab').forEach(b => b.style.display = state.headlessPath ? '' : 'none');
+  $('#btnClearHeadlessPath').hidden = !state.headlessPath;
+  // 清空 Fika / Headless 端后，若模组页停留在已隐藏的 Fika 标签上，切回主端
+  if (!state.headlessPath && /^headless-/.test($('#modsTabs [data-tab].active')?.dataset.tab || '')) $('#modsTabs [data-tab="main-server"]')?.click();
   renderServerTarget(state.serverTarget);
   renderLaunchSeq();
   $('#archiveDir').textContent = state.archiveDir || '未设置';
@@ -1111,6 +1118,10 @@ async function saveConfig(patch, okMsg) {
   catch (e) { log('保存失败: ' + e.message, 'err'); }
 }
 $('#headlessOnGameExit').addEventListener('change', e => saveConfig({ headlessOnGameExit: e.target.value }, '已更新 Headless 退出策略'));
+$('#btnClearHeadlessPath').addEventListener('click', () => {
+  if (!confirm('清空 Fika / Headless 端目录？\n只是不再管理该目录，不会删除任何文件。')) return;
+  saveConfig({ headlessPath: '', headlessEnabled: false }, '已清空 Fika / Headless 端目录，之后只管理主端');
+});
 $('#headlessEnabled').addEventListener('change', e => saveConfig({ headlessEnabled: e.target.checked }, e.target.checked ? '已启用 Headless 客户端' : '已停用 Headless 客户端，Fika 服务端选择不受影响'));
 
 // ---------------- 网络与下载 ----------------
@@ -1330,7 +1341,7 @@ function renderServerTarget(target) {
   $('#selectedServerName').textContent = target.label;
   $('#selectedServerName').title = target.path ? '服务端目录：' + target.path : '';
   // 服务端路线说明放进「启动与停止说明」；只有配置出错时才在面板里显示警告
-  $('#serverRouteNote').textContent = (target.isFika ? '检测到 Fika：服务端从 Fika 端启动，主端只运行启动器和游戏。' : '未检测到 Fika：使用主端自带的服务端。') + (target.path ? '服务端目录：' + target.path : '');
+  $('#serverRouteNote').textContent = (target.which === 'headless' ? '检测到 Fika：服务端从 Fika 端启动，主端只运行启动器和游戏。' : target.isFika ? '主端已安装 Fika 且未设置独立的 Fika 端：使用主端的服务端。' : '未检测到 Fika：使用主端自带的服务端。') + (target.path ? '服务端目录：' + target.path : '');
   $('#serverRouteHint').textContent = target.error || '';
   $('#serverRouteHint').hidden = !target.error;
   renderLaunchSeq();
@@ -1420,7 +1431,7 @@ async function launch(target, label) {
   try {
     const r = await api('/api/launch', { method: 'POST', body: JSON.stringify({ target }) });
     log((r.alreadyRunning ? '已在运行 ' : '已启动 ') + label, 'ok');
-    if (r.prefsRestored) log('已恢复画面设置快照 (撤销 Headless 端对全屏/分辨率的修改)', 'ok');
+    if (r.prefsRestored) log(state?.headlessPath ? '已恢复画面设置快照 (撤销 Headless 端对全屏/分辨率的修改)' : '已按设置应用主端显示模式', 'ok');
     await pollProcs(); return true;
   }
   catch (e) { log('启动 ' + label + ' 失败: ' + e.message, 'err'); return false; }
@@ -2311,7 +2322,7 @@ function modRowHtml(row) {
   const author = part ? part.author : mod.author;
   const archive = part?.archive || mod.archive?.name;
   const meta = [author, archive].filter(Boolean).join(' · ');
-  const risk = slotKey === 'headless-client' && mod.risky ? '<span class="badge warn">不建议装到 Fika</span>' : '';
+  const risk = slotKey === 'headless-client' && mod.risky && state?.headless?.detected?.isHeadless ? '<span class="badge warn">不建议装到 Fika</span>' : '';
   const chips = compatRange ? sptVersionChipsHtml(compatRange) : sptChipsFromConstraint(compatLabel);
   const levelTag = level === 'other' ? '<span class="badge off">✗ 跨系列</span>' : level === 'series' ? '<span class="badge series">≈ 同系列</span>' : '';
   const compat = levelTag + (chips || `<span class="dim">${esc(compatLabel || '未知')}</span>`);
@@ -2721,7 +2732,8 @@ function openInstallModal(archiveName, upload) {
 function updateInstallWarn(archiveName) {
   const a = pendingUpload?.analysis;
   const checked = [...$('#iTargets').querySelectorAll('input:checked')].map(c => c.value);
-  const headlessChecked = checked.includes('headless');
+  // 只有该目录确实是 Headless 客户端时才提示（仅有 Fika 服务端/客户端的第二目录不需要）
+  const headlessChecked = checked.includes('headless') && !!state?.headless?.detected?.isHeadless;
   const risky = HEADLESS_BAD.some(re => re.test(archiveName));
   const boxes = [];
   if (headlessChecked) boxes.push(`<div class="warnbox">⚠ 安装目标包含 <b>Headless 端</b>: 仅建议安装 AI 类/刷怪类/明确支持 Headless 的模组。${risky ? '<br><b>⛔ 该压缩包疑似性能/画质类模组, 强烈建议不要装到 Headless 端!</b>' : ''}</div>`);

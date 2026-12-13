@@ -5,6 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::util::win_key;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::Path;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, BOOL, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
@@ -228,15 +229,33 @@ pub fn classify(
     } else {
         win_key(server_target_path)
     };
-    if !main.is_empty() && main == head {
+    if !main.is_empty()
+        && !head.is_empty()
+        && crate::util::same_location(Path::new(main_path), Path::new(headless_path))
+    {
         return Err(AppError::new(
             "主端与 Headless 目录相同，无法安全区分进程，请先修正目录设置",
         ));
     }
+    // 目录经过符号链接/交接点时，Windows 报告的进程映像路径是解析后的真实路径，
+    // 因此同时登记“配置路径”和“真实路径”两种写法。
+    let real_key = |root: &str| -> String {
+        if root.is_empty() {
+            String::new()
+        } else {
+            win_key(&crate::util::real_path(Path::new(root)).to_string_lossy())
+        }
+    };
+    let main_real = real_key(main_path);
+    let head_real = real_key(headless_path);
     let mut allowed: HashMap<String, &'static str> = HashMap::new();
     let mut add = |root: &str, rel: &str, kind: &'static str| {
         if !root.is_empty() {
             allowed.insert(win_key(&format!("{root}\\{rel}")), kind);
+            let real = if root == main { &main_real } else { &head_real };
+            if !real.is_empty() && real != root {
+                allowed.entry(win_key(&format!("{real}\\{rel}"))).or_insert(kind);
+            }
         }
     };
     add(&main, "EscapeFromTarkov.exe", "game");
@@ -264,7 +283,10 @@ pub fn classify(
             start_ticks: row.start_ticks.clone(),
             suspended: row.suspended,
             kind: kind.to_string(),
-            side: if !head.is_empty() && key.starts_with(&(head.clone() + "\\")) {
+            side: if !head.is_empty()
+                && (key.starts_with(&(head.clone() + "\\"))
+                    || (!head_real.is_empty() && key.starts_with(&(head_real.clone() + "\\"))))
+            {
                 "headless".to_string()
             } else {
                 "main".to_string()

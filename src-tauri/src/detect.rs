@@ -238,7 +238,7 @@ pub async fn find_file_recursive(dir: &Path, pattern: &Regex, depth: i32) -> Opt
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return None };
     let mut dirs = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let Ok(kind) = entry.file_type().await else { continue };
+        let Some(kind) = crate::util::entry_type(&entry).await else { continue };
         if kind.is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
             if pattern.is_match(&name) {
@@ -265,12 +265,12 @@ pub async fn find_newest_file(dir: &Path, pattern: &Regex, depth: i32) -> Option
     let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
     let mut dirs = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let Ok(kind) = entry.file_type().await else { continue };
+        let Some(kind) = crate::util::entry_type(&entry).await else { continue };
         let path = entry.path();
         if kind.is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
             if pattern.is_match(&name) {
-                if let Ok(meta) = entry.metadata().await {
+                if let Ok(meta) = tokio::fs::metadata(&path).await {
                     if let Ok(modified) = meta.modified() {
                         if best.as_ref().map(|(_, m)| modified > *m).unwrap_or(true) {
                             best = Some((path, modified));
@@ -374,12 +374,12 @@ async fn collect_logs(dir: &Path, depth: i32, out: &mut Vec<(PathBuf, std::time:
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
     let mut dirs = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let Ok(kind) = entry.file_type().await else { continue };
+        let Some(kind) = crate::util::entry_type(&entry).await else { continue };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if kind.is_file() {
             if name.to_lowercase().ends_with(".log") {
-                if let Ok(meta) = entry.metadata().await {
+                if let Ok(meta) = tokio::fs::metadata(&path).await {
                     if let Ok(modified) = meta.modified() {
                         out.push((path, modified));
                     }
@@ -454,7 +454,7 @@ pub async fn scan_server_mods(root: &str) -> Vec<ModRow> {
         let dir = root_path.join(&rel);
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(kind) = entry.file_type().await else { continue };
+            let Some(kind) = crate::util::entry_type(&entry).await else { continue };
             let name = entry.file_name().to_string_lossy().to_string();
             let is_dll = kind.is_file() && name.to_lowercase().ends_with(".dll");
             if !kind.is_dir() && !is_dll {
@@ -470,7 +470,7 @@ pub async fn scan_server_mods(root: &str) -> Vec<ModRow> {
             let (size, files) = if kind.is_dir() {
                 dir_size_and_count(&path).await
             } else {
-                (entry.metadata().await.map(|m| m.len()).unwrap_or(0), 1)
+                (tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0), 1)
             };
             let pkg_str = |field: &str| {
                 pkg.as_ref()
@@ -563,7 +563,7 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
         let dir = root_path.join(rel);
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let Ok(file_type) = entry.file_type().await else { continue };
+            let Some(file_type) = crate::util::entry_type(&entry).await else { continue };
             let name = entry.file_name().to_string_lossy().to_string();
             let lower = name.to_lowercase();
             let path = entry.path();
@@ -589,7 +589,7 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                         size,
                     });
                 } else if file_type.is_file() {
-                    let size = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+                    let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
                     let stripped = strip_suffix_ci(&name, &[".dll", ".disabled"]);
                     out.push(ModRow {
                         key: name.clone(),
@@ -613,7 +613,7 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                 if !file_type.is_file() {
                     continue;
                 }
-                let size = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
+                let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
                 out.push(ModRow {
                     key: name.clone(),
                     component: "patcher".to_string(),
