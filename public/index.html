@@ -1089,10 +1089,10 @@ async function loadState() {
   // 预取 Forge SPT 版本列表, 用于各处「兼容版本」徽章的悬停详情
   loadSptVersions().then(() => { noteLocalSptVersions(); renderArchives(); }).catch(() => { });
 }
-/** 构建类型：BLEEDINGEDGE 为官方测试构建，DEBUG / LOCAL 为自行编译的开发构建 */
+/** 构建类型：BLEEDINGEDGE（含 BLEEDINGEDGEMODS、简写 BE）为官方测试构建，DEBUG / LOCAL 为自行编译的开发构建 */
 function buildTypeBadge(d) {
   const t = String(d?.buildType || '').toUpperCase();
-  if (t.startsWith('BLEEDINGEDGE')) return `<span class="badge test" title="官方测试构建（${esc(t)}），模组适配情况以测试社区说明为准">测试版</span>`;
+  if (/^(BLEEDINGEDGE|BE$|BETA|ALPHA|RC)/.test(t)) return `<span class="badge test" title="官方测试构建（${esc(t)}），模组适配情况以测试社区说明为准">测试版</span>`;
   if (t === 'DEBUG' || t === 'LOCAL') return `<span class="badge warn" title="开发构建（${esc(t)}）">开发版</span>`;
   if (!t && isTestSeries(seriesOf(d?.sptVersion))) return '<span class="badge test" title="该系列尚未正式发布">测试版</span>';
   return '';

@@ -107,10 +107,12 @@ async function refreshSetupRuntimes(channel) {
 
 // 各版本前置对照表（2026-12-01 核对）：客户端构建号、运行库最低版本与服务端目录取自官方安装器的版本清单
 // patcher.sp-tushonka.com/release.json，Fika 版本取自 project-fika 发布页；详见 docs/FEATURES.md「各版本前置要求」
-// 5.0 尚未发布：官方仓库 server-csharp 有 5.0x-dev 开发分支（SptVersion 5.0.0、目标框架 net10.0，2026-12-01 核对），
-// 官方安装器清单、GitHub 发布页与 Forge 都还没有 5.0
+// 5.0 尚未发布（2026-12-13 核对）：只有 Bleeding Edge（BE）测试构建，在官方 Discord 的 #be-testing 频道分发，
+// 不提供安装器和降级补丁；直接使用当前正式服 EFT 客户端（IL2CPP，每个 BE 包对应一个正式服构建号），
+// 客户端加载器为 BepInEx 6（IL2CPP），SPT 插件目录改名为 BepInEx\plugins\sptushonka。
+// 官方安装器清单、GitHub 发布页与 Forge 都还没有 5.0；Fika 只有 dev-5.0 开发分支，没有正式版
 const SPT_REQUIREMENTS = [
-  { family: '5.0.x', test: true, eft: '以测试版发布说明为准', runtime: '.NET 10（开发分支的目标框架为 net10.0，正式要求以发布说明为准）', fika: '以 Fika 测试版说明为准', note: '测试中，尚未正式发布；官方安装器、GitHub 发布页和 Forge 都还没有提供，测试版目前在官方测试社区与 oddba 社区分发' },
+  { family: '5.0.x', test: true, eft: '当前正式服客户端（不降级；每个测试包对应一个正式服构建号，正式服更新后旧包失效）', runtime: '.NET 10（正式要求以发布说明为准）', fika: '暂无官方版本（仅有开发分支）', note: '仅限测试者，官方不提供支持：只在官方 Discord 的 #be-testing 频道分发，没有安装器；4.x 存档与模组不保证可用。客户端改用 BepInEx 6，SPT 插件目录为 BepInEx\\plugins\\sptushonka' },
   { family: '4.1.x', eft: '0.16.9.5.40743（4.1.6）', runtime: '.NET 10 Desktop Runtime + ASP.NET Core 10 Runtime，均需 10.0.9 或更高', fika: 'Fika 2.4.x，Headless 1.5.x', note: '当前正式版本；服务端在 SPT_Runtime 文件夹' },
   { family: '4.0.x', eft: '0.16.9.0.40087（4.0.14）', runtime: '.NET 9 Desktop Runtime + ASP.NET Core 9 Runtime，均需 9.0.10 或更高', fika: 'Fika 2.0 – 2.3.x', note: '服务端在 SPT 文件夹' },
   { family: '3.11.x', eft: '0.16.1.3.35392（3.11.5）', runtime: '.NET 8 Runtime（8.0.0 或更高）', fika: 'Fika 插件 1.2.x', note: '旧版（Legacy）；服务端在游戏根目录，本管理器面向 SPT 4.x' },
@@ -212,7 +214,7 @@ function renderSptRelease() {
   if (!r) {
     // 测试版（如 5.0）不在官方安装器清单和 GitHub 发布页提供：说明去哪里获取、怎么安装
     $('#setupReleaseInfo').innerHTML = releaseSource() === 'test' && setupReleases.length
-      ? '目前没有公开发布的测试版。SPT 5.0 仍在测试中，测试版在官方测试社区与 oddba 社区分发；下载后切到「使用本地 SPT 包」，先「检查并预览」再安装。测试版的 EFT 客户端版本和运行库以测试版说明为准。'
+      ? '目前没有公开发布的测试版。SPT 5.0 仅有 Bleeding Edge 测试构建，只在官方 Discord 的 #be-testing 频道向测试者分发，官方不提供支持；它直接使用当前正式服 EFT 客户端，不走降级流程。按测试版说明装好后，在「已装好 SPT」中指定目录即可管理模组。'
       : setupReleases.length ? '这个来源没有可下载的版本，可以切换「版本来源」。' : '未找到官方下载信息，请点击「刷新版本列表」，或改用「使用本地 SPT 包」。';
     notesBtn.hidden = true; notesBox.hidden = true;
     syncSetupRequirements();
