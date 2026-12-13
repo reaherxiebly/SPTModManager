@@ -1,0 +1,92 @@
+# 云端打包发布
+# - 推送 v* 标签：测试 → 打包安装版和便携版 → 发布到 GitHub Release（标签须与版本号一致）
+# - 向 main 发 PR / 手动运行：只测试和打包，产物作为 Actions Artifact 供下载核对，不发布
+name: 打包发布
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # .cargo/config.toml 把 crates.io 换成国内 rsproxy 镜像，GitHub 云端直连官方源更快更稳
+      - name: 使用 crates.io 官方源
+        run: Remove-Item -LiteralPath .cargo/config.toml -Force -ErrorAction SilentlyContinue
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装 Node 依赖
+        run: npm ci
+
+      - name: 核对标签与版本号
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = (Get-Content -Raw -Encoding UTF8 src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "标签 ${{ github.ref_name }} 与 tauri.conf.json 的版本 $version 不一致"
+          }
+
+      - name: Rust 单元测试
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: 打包安装版与便携版
+        run: ./scripts/package-release.ps1 -OutDir dist
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: SPTModManager-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: 发布到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          # 发布说明：docs/release-notes/<标签>.md，第一行“# 标题”作为 Release 标题，其余为正文
+          $notesPath = "docs/release-notes/$tag.md"
+          if (-not (Test-Path $notesPath)) { $notesPath = "docs/changelog/$tag.md" }
+          if (-not (Test-Path $notesPath)) { throw "缺少发布说明：docs/release-notes/$tag.md" }
+          $lines = Get-Content -Encoding UTF8 $notesPath
+          $title = $lines[0] -replace '^#\s*', ''
+          $body = Join-Path $env:RUNNER_TEMP 'release-body.md'
+          [IO.File]::WriteAllText($body, (($lines | Select-Object -Skip 1) -join "`n").Trim() + "`n", (New-Object Text.UTF8Encoding($false)))
+          $files = @(Get-ChildItem dist -File | ForEach-Object FullName)
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # 重新运行时覆盖同名附件
+            gh release upload $tag @files --clobber
+            gh release edit $tag --title $title --notes-file $body
+          } else {
+            gh release create $tag @files --verify-tag --title $title --notes-file $body
+          }
+          if ($LASTEXITCODE -ne 0) { throw "发布失败" }

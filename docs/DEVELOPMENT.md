@@ -107,28 +107,40 @@ release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "
 | `src-tauri/tauri.conf.json` | `version` |
 | `src-tauri/src/util.rs` | `APP_VERSION`（界面左上角显示的版本） |
 
-另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`。
+另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`，在 `docs/release-notes/` 下新增 Release 页面说明 `vX.Y.Z.md`。
 
-**2. 构建安装包**
+**2. 本地打包**
 
 ```powershell
-npm run build -- --bundles nsis
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 ```
 
+脚本先核对上面 4 处版本号是否一致，再执行 `npm run build -- --bundles nsis`，然后在 `dist\` 生成与 GitHub Release 相同的 4 个文件：
 
-产出：
-- `src-tauri\target\release\spt-mod-manager.exe`
-- `src-tauri\target\release\bundle\nsis\SPT Mod Manager_X.Y.Z_x64-setup.exe`，复制到 `dist\SPT模组管理器-X.Y.Z-安装版-x64.exe`
+| 文件 | 说明 |
+|---|---|
+| `SPTModManager-X.Y.Z-windows-x64-setup.exe` | 安装版（NSIS） |
+| `SPTModManager-X.Y.Z-windows-x64-portable.zip` | 便携版：顶层文件夹 `SPT模组管理器-X.Y.Z-便携版/`，含 `packaging\portable\` 的内容、`data\` 下的空目录 `forge-cache`、`library`、`manifests`、`temp`，以及改名为 `SPT模组管理器.exe` 的主程序 |
+| `SHA256SUMS.txt` | 上面两个文件的 SHA-256 |
+| `QuickStart-zh-CN.txt` | 中文快速入门 |
 
-**3. 组装便携版**
+已经构建过、只想重新组装时加 `-SkipBuild`。设置了 `CARGO_TARGET_DIR` 时从该目录取构建产物。
 
-1. 新建 `dist\SPT模组管理器-X.Y.Z-便携版\`
-2. 复制 `packaging\portable\` 的全部内容进去
-3. 在 `data\` 下建空目录 `forge-cache`、`library`、`manifests`、`temp`
-4. 把 release exe 复制进去，并重命名为 `SPT模组管理器.exe`
-5. 把整个文件夹压缩为 `dist\SPT模组管理器-X.Y.Z-便携版.zip`（zip 内含顶层文件夹，路径用 `/` 分隔，保留 `data\` 下的空目录）
+> 便携版 ZIP 用 `ZipArchive.CreateEntry` 逐项写入，条目名统一用 `/`，并保留空目录。不要改用 `Compress-Archive` 或 `[IO.Compression.ZipFile]::CreateFromDirectory`：它们在 Windows PowerShell 5.1（.NET Framework）上会写出反斜杠路径，部分解压工具会解成一层扁平文件。
 
-> 用 Windows PowerShell 5.1 压缩时不要用 `Compress-Archive` 或 `[IO.Compression.ZipFile]::CreateFromDirectory`：它们在 .NET Framework 上会写出反斜杠路径（`…便携版\data\…`），不符合 zip 规范，部分解压工具会解成一层扁平文件。2.11.0 改为用 `ZipArchive.CreateEntry` 逐项写入，条目名统一用 `/`。
+**3. 云端发布（GitHub Actions）**
+
+`.github/workflows/release.yml` 与本地使用同一个打包脚本：
+
+- 向 `main` 发 PR 或手动运行：执行 Rust 单元测试并打包，产物作为 Actions Artifact 供下载核对，不发布。
+- 推送 `vX.Y.Z` 标签：核对标签与版本号一致 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
+
+```powershell
+git tag v2.15.0
+git push origin v2.15.0
+```
+
+云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
 
 ## 测试环境
 
@@ -138,6 +150,7 @@ npm run build -- --bundles nsis
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.15.0](changelog/v2.15.0.md) | 2026-12-13 | 适配 SPT 5.0 测试版；不用 Fika 也能顺畅使用；兼容交接点 / 符号链接 / 硬链接目录；修复软连接模式创建 Headless 实例失败；GitHub Actions 云端打包发布 |
 | [v2.14.3](changelog/v2.14.3.md) | 2026-12-12 | Headless 启动与注册检查，过滤可恢复警告，限制批量禁用范围 |
 | [v2.14.2](changelog/v2.14.2.md) | 2026-12-12 | 四个独立目录标签、组件状态灯、逐项启停与卸载 |
 | [v2.14.1](changelog/v2.14.1.md) | 2026-12-12 | 自适应导航轨、启动进度与模组启用比例、搜索快捷键、弹窗焦点管理和动效优化 |
