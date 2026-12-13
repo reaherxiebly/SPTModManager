@@ -5,7 +5,7 @@ use crate::download::{DownloadMode, DownloadRequest, Net};
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
 use crate::util::{
-    contains, md5_base64_file, no_links, normalize_path, path_exists, read_json_safe,
+    md5_base64_file, no_links, normalize_path, path_exists, read_json_safe,
     sha256_hex_file, token32, write_json,
 };
 use once_cell::sync::Lazy;
@@ -178,11 +178,11 @@ impl Installer {
             .flatten()
             .map(|p| normalize_path(Path::new(p)))
             .collect();
-        if contains(&target, &self.app_dir) || contains(&self.app_dir, &target) {
+        if crate::util::contains_real(&target, &self.app_dir) || crate::util::contains_real(&self.app_dir, &target) {
             return Err(AppError::new("安装目标不可与管理器目录重叠"));
         }
         for src in &inputs {
-            if contains(src, &target) || contains(&target, src) {
+            if crate::util::contains_real(src, &target) || crate::util::contains_real(&target, src) {
                 return Err(AppError::new("来源与目标目录不可重叠"));
             }
         }
@@ -193,7 +193,7 @@ impl Installer {
             ));
         }
         for src in &inputs {
-            no_links(src).await?;
+            // 来源只读取不写入，允许是链接或位于链接目录下（例如自建的共享游戏目录）。
             if !src.exists() {
                 return Err(AppError::new(format!(
                     "来源文件或目录不存在：{}",
@@ -220,7 +220,6 @@ impl Installer {
             let mut roots = Vec::new();
             for (index, input) in inputs.iter().enumerate() {
                 let mut root = input.clone();
-                no_links(&root).await?;
                 let meta = tokio::fs::metadata(&root).await?;
                 if meta.is_file() {
                     let lower = root.to_string_lossy().to_lowercase();
@@ -392,7 +391,6 @@ impl Installer {
                 for (rel, size, mtime) in &source.files {
                     let from = source.root.join(rel);
                     let to = staging.join(rel);
-                    no_links(&from).await?;
                     let meta = tokio::fs::metadata(&from).await?;
                     if meta.len() != *size || filetime_millis(&meta) != *mtime {
                         crate::util::rmrf(&staging).await;
@@ -1015,24 +1013,28 @@ async fn spt_base(root: &Path) -> Option<String> {
     None
 }
 
+/// 列出来源目录下的全部文件。来源里的交接点/符号链接（例如用软连接模式创建的
+/// Headless 实例共享的 EscapeFromTarkov_Data）会被跟随，安装结果是完整的实体副本。
 async fn files_under(root: &Path) -> AppResult<Vec<(String, u64, f64)>> {
+    const MAX_DEPTH: u32 = 48;
     let mut out = Vec::new();
-    no_links(root).await?;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0u32)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(AppError::new(format!("来源目录层级过深或链接成环: {}", dir.display())));
+        }
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { continue };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let kind = entry.file_type().await?;
-            if kind.is_symlink() {
+            let Some(kind) = crate::util::entry_type(&entry).await else {
                 return Err(AppError::new(format!(
-                    "源文件含链接，请使用完整实体副本: {}",
+                    "来源中有断开的链接，请修复或删除后重试: {}",
                     entry.path().display()
                 )));
-            }
+            };
             if kind.is_dir() {
-                stack.push(entry.path());
+                stack.push((entry.path(), depth + 1));
             } else if kind.is_file() {
-                let meta = entry.metadata().await?;
+                let meta = tokio::fs::metadata(entry.path()).await?;
                 out.push((
                     crate::util::relative_string(root, &entry.path()),
                     meta.len(),

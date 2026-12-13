@@ -314,27 +314,26 @@ pub async fn server_ready(sessions: &Sessions, root: &Path) -> Value {
     })
 }
 
-/// 服务端选择（Fika 优先）。
+/// 服务端选择：设置了独立 Fika 端且其中启用了 Fika 服务端模组时用 Fika 端，否则用主端。
+///
+/// 不使用 Fika / Headless 的用户、以及把 Fika 直接装在主端目录（单目录）的用户，
+/// 都直接启动主端服务端，不要求另设 Fika 目录。
 pub async fn resolve_server_target(config: &Config, detected: &HashMap<String, crate::detect::Detected>) -> Value {
     let main = detected.get("main");
     let fika = detected.get("headless");
-    let uses_fika = main.map(|d| d.is_fika).unwrap_or(false)
-        || fika.map(|d| d.is_fika).unwrap_or(false);
-    let which = if uses_fika { "headless" } else { "main" };
-    let root = if uses_fika { config.headless_path.clone() } else { config.main_path.clone() };
-    let detected_target = if uses_fika { fika } else { main };
-    let label = if uses_fika { "Fika 端服务端" } else { "主端服务端" };
+    let main_fika = main.map(|d| d.is_fika).unwrap_or(false);
+    let head_fika = fika.map(|d| d.is_fika).unwrap_or(false);
+    let use_head = !config.headless_path.is_empty()
+        && head_fika
+        && !crate::util::same_location(Path::new(&config.headless_path), Path::new(&config.main_path));
+    let uses_fika = if use_head { true } else { main_fika };
+    let which = if use_head { "headless" } else { "main" };
+    let root = if use_head { config.headless_path.clone() } else { config.main_path.clone() };
+    let detected_target = if use_head { fika } else { main };
+    let label = if use_head { "Fika 端服务端" } else { "主端服务端" };
     let mut error = String::new();
     if root.is_empty() {
-        error = if uses_fika {
-            "已检测到 Fika，请先设置独立的 Fika 服务端目录；不会启动主端服务端。".to_string()
-        } else {
-            "未设置主端目录".to_string()
-        };
-    } else if uses_fika && crate::util::win_key(&root) == crate::util::win_key(&config.main_path) {
-        error = "Fika 端与主端目录不能相同，请设置独立的 Fika 服务端目录。".to_string();
-    } else if uses_fika && !fika.map(|d| d.is_fika).unwrap_or(false) {
-        error = "配置的 Fika 端未检测到启用的 Fika 服务端模组；不会回退启动主端服务端。".to_string();
+        error = "未设置主端目录".to_string();
     } else if !detected_target.map(|d| d.has_server_exe).unwrap_or(false) {
         error = format!("{label}目录缺少 SPT.Server.exe");
     }
@@ -526,4 +525,38 @@ pub async fn headless_log_files(project: &Project) -> Vec<(String, PathBuf)> {
         logs.push((name, file));
     }
     logs
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    use crate::detect::Detected;
+
+    fn det(is_fika: bool) -> Detected {
+        Detected { valid: true, is_fika, has_server_exe: true, server_base: Some("SPT".into()), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn server_target_without_separate_fika_dir_uses_main() {
+        let mut config = Config::default();
+        config.main_path = r"C:\NoSuch\SPT".into();
+        // 纯 SPT 用户
+        let mut detected = HashMap::new();
+        detected.insert("main".to_string(), det(false));
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["which"].as_str(), t["error"].as_str(), t["isFika"].as_bool()), (Some("main"), Some(""), Some(false)));
+        // Fika 直接装在主端、未设置 Fika 端
+        detected.insert("main".to_string(), det(true));
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["which"].as_str(), t["error"].as_str(), t["isFika"].as_bool()), (Some("main"), Some(""), Some(true)));
+        // 独立 Fika 端已装 Fika 服务端：优先 Fika 端
+        config.headless_path = r"C:\NoSuch\Fika".into();
+        detected.insert("headless".to_string(), det(true));
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["which"].as_str(), t["error"].as_str()), (Some("headless"), Some("")));
+        // 第二目录只是 Headless 客户端（没有 Fika 服务端模组）：回到主端
+        detected.insert("headless".to_string(), det(false));
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["which"].as_str(), t["error"].as_str()), (Some("main"), Some("")));
+    }
 }

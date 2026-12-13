@@ -9,7 +9,7 @@ use crate::detect::{
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
 use crate::util::{
-    assert_inside, copy_file_retry_dxgi, copy_tree, norm_key, now_iso, path_exists,
+    assert_inside, copy_file_retry_dxgi, norm_key, now_iso, path_exists,
     prune_empty_dirs, read_json_safe, relative_string, remove_empty_parents_up_to, rmrf, uid,
     write_json,
 };
@@ -74,7 +74,8 @@ pub async fn toggle_mod(
         return Err(AppError::new(format!("目标位置已存在同名项: {}", dst.display())));
     }
     tokio::fs::create_dir_all(&to).await?;
-    tokio::fs::rename(&src, &dst).await?;
+    // plugins 等目录可能经交接点指向另一块盘，跨盘时 move_path 会回退为复制后删除。
+    crate::util::move_path(&src, &dst).await?;
     Ok(json!({ "moved": key, "to": relative_string(&root, &dst) }))
 }
 
@@ -115,11 +116,21 @@ pub async fn uninstall_component(
         return Err(AppError::new("组件状态已变化或存在同名副本，请检查目录并刷新列表"));
     }
     let target = assert_inside(&root, target)?;
-    let real_root = root.canonicalize()?;
-    let real_target = target.canonicalize()?;
-    if !crate::util::is_under(&real_root, &real_target) || target.is_symlink() {
-        return Err(AppError::new("组件路径指向其他目录，已停止卸载"));
-    }
+    // 组件本身是链接（用户用交接点/符号链接共享的模组）：只删除这个链接，不动它指向的共享内容。
+    let target_is_link = crate::util::is_link(&target);
+    // plugins / user/mods 等所在目录本身可以是链接（多个实例共享），
+    // 因此以组件所在目录的真实路径为边界，而不是游戏根目录。
+    let real_target = if target_is_link {
+        target.clone()
+    } else {
+        let parent = target.parent().ok_or_else(|| AppError::new("无效的组件路径"))?;
+        let real_parent = crate::util::real_path(parent);
+        let real_target = crate::util::real_path(&target);
+        if !crate::util::is_under(&real_parent, &real_target) {
+            return Err(AppError::new("组件路径指向其他目录，已停止卸载"));
+        }
+        real_target
+    };
 
     let prefix = crate::util::win_key(&relative_string(&root, &original));
     let subtree = format!("{prefix}\\");
@@ -161,11 +172,26 @@ pub async fn uninstall_component(
         return Err(AppError::new("安装清单与当前组件不一致，请刷新后重试"));
     }
     let mut removed = Vec::new();
-    if managed {
+    if target_is_link {
+        crate::util::remove_link(&target).await?;
+        removed.push(relative_string(&root, &target));
+        for (path, manifest) in updates {
+            let empty = ["files", "serverKeys", "clientKeys", "patcherKeys"].iter()
+                .all(|k| manifest.get(*k).and_then(Value::as_array).is_none_or(Vec::is_empty));
+            if empty {
+                tokio::fs::remove_file(path).await?;
+            } else {
+                crate::util::write_json_atomic(path, &manifest).await?;
+            }
+        }
+    } else if managed {
         for path in files {
             let path = assert_inside(&target, &path)?;
             if !path.try_exists()? { continue; }
-            assert_inside(&real_target, &path.canonicalize()?)?;
+            // 组件内部的单个文件若是链接，只删链接本身，不碰它指向的文件。
+            if !crate::util::is_link(&path) {
+                assert_inside(&real_target, &crate::util::real_path(&path))?;
+            }
             tokio::fs::remove_file(&path).await?;
             removed.push(relative_string(&root, &path));
         }
@@ -397,6 +423,9 @@ pub async fn copy_mod_between_projects(
     guard(component, key)?;
     let from_root = PathBuf::from(&from.path);
     let to_root = PathBuf::from(&to.path);
+    if crate::util::same_location(&from_root, &to_root) {
+        return Err(AppError::new("两端目录实际指向同一位置（可能经过符号链接/交接点），无需复制"));
+    }
     let src_enabled = assert_inside(&from_root, &location_of(&from_root, component, true).await.join(key))?;
     let src_disabled = assert_inside(&from_root, &location_of(&from_root, component, false).await.join(key))?;
     let src = if src_enabled.exists() {
@@ -417,8 +446,11 @@ pub async fn copy_mod_between_projects(
     tokio::fs::create_dir_all(&dst_dir).await?;
     let meta = tokio::fs::metadata(&src).await?;
     let mut written = Vec::new();
+    if crate::util::same_location(&src, &dst) {
+        return Err(AppError::new("目标端的模组目录与来源是同一个共享目录（符号链接/交接点），已存在该模组"));
+    }
     if meta.is_dir() {
-        copy_tree(&src, &dst, &to_root, &mut written).await?;
+        crate::util::copy_tree_follow(&src, &dst, &to_root, &mut written).await?;
     } else {
         copy_file_retry_dxgi(&src, &dst).await?;
         written.push(relative_string(&to_root, &dst));
@@ -506,6 +538,58 @@ mod component_tests {
         assert!(!root.join(server).exists() && root.join(sibling).exists());
         uninstall_component(&paths, &project, "client", "DemoExtra", true, true).await?;
         assert!(!file.exists());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod link_tests {
+    use super::*;
+    use crate::instances::create_junction;
+
+    #[tokio::test]
+    async fn linked_plugins_are_listed_toggled_and_unlinked_safely() -> AppResult<()> {
+        let root = std::env::temp_dir().join(format!("spt-modlinks-{}", uid()));
+        let game = root.join("game");
+        let shared = root.join("shared");
+        let paths = Paths::new(root.clone(), root.join("data"));
+        let project = Project {
+            id: "main".into(), path: game.to_string_lossy().into(),
+            name: "test".into(), kind: "main".into(),
+        };
+        // 共享的模组文件夹以交接点挂进 BepInEx/plugins
+        tokio::fs::create_dir_all(shared.join("SharedMod")).await?;
+        tokio::fs::write(shared.join("SharedMod").join("mod.dll"), b"x").await?;
+        tokio::fs::create_dir_all(game.join(PLUGINS_REL).join("SharedMod")).await?;
+        create_junction(&shared.join("SharedMod"), &game.join(PLUGINS_REL).join("SharedMod"))?;
+        // 整个 user/mods 目录本身是交接点（多实例共享服务端模组）
+        let shared_mods = root.join("shared-mods");
+        tokio::fs::create_dir_all(shared_mods.join("ServerMod")).await?;
+        tokio::fs::write(shared_mods.join("ServerMod").join("package.json"), br#"{"name":"ServerMod"}"#).await?;
+        tokio::fs::create_dir_all(game.join(r"SPT\user\mods")).await?;
+        create_junction(&shared_mods, &game.join(r"SPT\user\mods"))?;
+        tokio::fs::create_dir_all(game.join(r"SPT")).await?;
+        tokio::fs::write(game.join(r"SPT\SPT.Server.exe"), b"").await?;
+
+        let client = crate::detect::scan_client_mods(&project.path).await;
+        let row = client.iter().find(|r| r.key == "SharedMod").expect("交接点形式的插件目录应出现在列表中");
+        assert_eq!(row.files, 1);
+
+        toggle_mod(&project, "client", "SharedMod", false).await?;
+        assert!(game.join(PLUGINS_DISABLED_REL).join("SharedMod").join("mod.dll").exists());
+        toggle_mod(&project, "client", "SharedMod", true).await?;
+
+        // 卸载链接形式的组件：只删链接，共享内容保留
+        uninstall_component(&paths, &project, "client", "SharedMod", true, false).await?;
+        assert!(!game.join(PLUGINS_REL).join("SharedMod").exists());
+        assert!(shared.join("SharedMod").join("mod.dll").exists());
+
+        // user/mods 是交接点时，其中的普通模组仍可卸载（不再误报“指向其他目录”）
+        uninstall_component(&paths, &project, "server", "ServerMod", true, false).await?;
+        assert!(!shared_mods.join("ServerMod").exists());
+
+        crate::util::remove_link(&game.join(r"SPT\user\mods")).await?;
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
     }

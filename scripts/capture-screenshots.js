@@ -196,7 +196,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         <div style="font-size:52px;font-weight:700;letter-spacing:2px">SPT 模组管理器</div>
         <div style="font-size:22px;color:#93a196;margin-top:14px;letter-spacing:1px">SPT 4.1.x / 4.0.x · Fika · Headless · 双端模组与汉化</div>
         <div style="margin-top:26px;display:flex;gap:12px;flex-wrap:wrap">
-          <span style="border:1px solid #3f5747;background:#1c2720;border-radius:8px;padding:7px 16px;font-size:17px;color:#b8d9c0">v2.14.3 桌面版</span>
+          <span style="border:1px solid #3f5747;background:#1c2720;border-radius:8px;padding:7px 16px;font-size:17px;color:#b8d9c0">v2.15.0 桌面版</span>
           <span style="border:1px solid #3a3d44;border-radius:8px;padding:7px 16px;font-size:17px;color:#c9ccd2">Rust / Tauri 2</span>
           <span style="border:1px solid #3a3d44;border-radius:8px;padding:7px 16px;font-size:17px;color:#c9ccd2">Material Design 3</span>
           <span style="border:1px solid #3a3d44;border-radius:8px;padding:7px 16px;font-size:17px;color:#c9ccd2">免安装 Node</span>

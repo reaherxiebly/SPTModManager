@@ -26,7 +26,7 @@ use crate::server_probe::{
 };
 use crate::state::AppState;
 use crate::util::{
-    assert_inside, copy_tree, is_under, norm_key, now_iso, path_exists, read_json_safe, rmrf,
+    assert_inside, is_under, norm_key, now_iso, path_exists, read_json_safe, rmrf,
     sanitize_name, uid, write_json, APP_VERSION,
 };
 use serde_json::{json, Map, Value};
@@ -107,6 +107,14 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
             }
         }
         config.headless_path = if value.is_empty() { String::new() } else { path.to_string_lossy().to_string() };
+    }
+    if !config.main_path.is_empty()
+        && !config.headless_path.is_empty()
+        && crate::util::same_location(Path::new(&config.main_path), Path::new(&config.headless_path))
+    {
+        return Err(AppError::new(
+            "Fika / Headless 端不能与主端是同一个目录（含经符号链接/交接点指向同一目录）。只用一个目录时请保持该项为空。",
+        ));
     }
     if let Some(value) = body.get("headlessEnabled") {
         config.headless_enabled = value.as_bool().unwrap_or(false);
@@ -875,7 +883,8 @@ pub async fn upload_archive(state: tauri::State<'_, AppState>, path: String) -> 
     let prepared = if is_dir {
         let mut written = Vec::new();
         let dest = ex_dir.join(crate::util::sanitize_name(&file_name));
-        copy_tree(&source, &dest, &ex_dir, &mut written).await
+        // 用户本地的模组文件夹可能含链接，复制其实际内容。
+        crate::util::copy_tree_follow(&source, &dest, &ex_dir, &mut written).await
     } else {
         tar_extract(&state.paths, &source, &ex_dir).await
     };
@@ -2264,7 +2273,14 @@ pub async fn launch(state: tauri::State<'_, AppState>, body: Value) -> AppResult
             prefs_restored = true;
             state
                 .monitor
-                .notify("已恢复主端画面设置 (防止 Headless 端改成窗口化)", "ok")
+                .notify(
+                    if config.headless_path.is_empty() {
+                        "已按设置应用主端显示模式"
+                    } else {
+                        "已恢复主端画面设置 (防止 Headless 端改成窗口化)"
+                    },
+                    "ok",
+                )
                 .await;
         }
     }

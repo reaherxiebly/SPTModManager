@@ -199,8 +199,11 @@ pub fn set_fullscreen_mode(mode: u32) -> AppResult<usize> {
 }
 
 /// 恢复快照 + 按管理器选择覆盖显示模式。
+///
+/// 快照恢复只用于撤销 Headless 客户端对共享注册表画面设置的修改；
+/// 没有配置 Fika / Headless 端的用户不做恢复，以免覆盖他们在管理器外改过的画面设置。
 pub async fn apply_display_prefs(paths: &Paths, config: &Config) -> bool {
-    let restored = restore(paths).await;
+    let restored = if config.headless_path.is_empty() { false } else { restore(paths).await };
     let mode_applied = match display_mode_value(config) {
         Some(mode) => set_fullscreen_mode(mode).is_ok(),
         None => false,
@@ -242,6 +245,8 @@ async fn set_ini_fullscreen_mode(file: &Path, mode: u32) -> AppResult<()> {
     // 保留原有行尾风格：原文件若以 \r\n 结尾则沿用
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let final_text = out.replace('\n', nl);
+    // 只改主端：若该文件与其他实例共享硬链接，先解除，避免连带修改 Headless 端。
+    crate::util::break_hard_link(file);
     tokio::fs::write(file, final_text).await?;
     Ok(())
 }
