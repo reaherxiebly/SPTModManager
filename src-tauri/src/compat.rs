@@ -67,10 +67,12 @@ pub fn cmp_ver(a: [u32; 3], b: [u32; 3]) -> i64 {
 
 static DASH_RANGE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(\d+(?:\.\d+){0,2})\s+-\s+(\d+(?:\.\d+){0,2})").unwrap());
+/// 预发布 / 构建后缀（5.0.0-beta、5.0.0-BE1、>=5.0.0-0、+构建号）按同号正式版处理：已安装的测试构建也只识别到 x.y.z。
 static TOKEN: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"([~^]|>=|<=|>|<|=)?\s*[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?").unwrap()
+    Regex::new(r"([~^]|>=|<=|>|<|=)?\s*[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-(?:[A-Za-z][0-9A-Za-z-]*|0)(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?").unwrap()
 });
-static EXACT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d+)\.(\d+)\.(\d+)$").unwrap());
+static EXACT: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(\d+)\.(\d+)\.(\d+)(?:\s*-\s*[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]*)?$").unwrap());
 static FAMILY: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^(\d+)\.(\d+)\.x$").unwrap());
 static NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\d+$").unwrap());
 static WILD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[xX*]$").unwrap());
@@ -481,6 +483,20 @@ mod tests {
         assert_eq!(level("4.1.3", "4.0.x"), Some(CompatLevel::Other));
         assert_eq!(level("", "4.1.5"), None);
         assert_eq!(level("~4.1.0", "未知"), None);
+    }
+
+    #[test]
+    fn prerelease_constraints_and_versions() {
+        assert_eq!(level("~5.0.0-beta", "5.0.0"), Some(CompatLevel::Exact));
+        assert_eq!(level(">=5.0.0-0", "5.0.0"), Some(CompatLevel::Exact));
+        assert_eq!(level("5.0.0-BE1", "5.0.0"), Some(CompatLevel::Exact));
+        assert_eq!(level("^5.0.0-alpha.3+build.7", "5.0.0"), Some(CompatLevel::Exact));
+        assert_eq!(level("~5.0.0-beta", "4.1.6"), Some(CompatLevel::Other));
+        assert_eq!(level("5.0.0-BLEEDINGEDGEMODS", "5.0.0 - BE1"), Some(CompatLevel::Exact));
+        // 不带空格的连字符区间仍然无法解析，不能被当成预发布吞掉
+        assert!(parse_spt_range("4.0.0-4.0.14").is_none());
+        assert!(parse_spt_range("4.0.0 - 4.0.14").is_some());
+        assert_eq!(project_family("5.0.0-BLEEDINGEDGE").and_then(|f| f.version), Some([5, 0, 0]));
     }
 
     #[test]

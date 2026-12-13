@@ -13,8 +13,10 @@ pub const PLUGINS_DISABLED_REL: &str = "BepInEx\\plugins_disabled";
 pub const PATCHERS_REL: &str = "BepInEx\\patchers";
 pub const PATCHERS_DISABLED_REL: &str = "BepInEx\\patchers_disabled";
 
+/// SPT 自带的客户端插件目录：4.x 为 `BepInEx\plugins\spt`，5.0 起改名为 `BepInEx\plugins\sptushonka`
+/// （SPTushonka.Core.dll / SPTushonka.Custom.dll）。
 pub fn protected_plugins() -> &'static [&'static str] {
-    &["spt"]
+    &["spt", "sptushonka"]
 }
 pub fn protected_patchers() -> &'static [&'static str] {
     &["spt-prepatch.dll"]
@@ -51,10 +53,20 @@ pub struct Detected {
 }
 
 /// 从 deps.json 的库名（如 `SPT.Server/5.0.0-BLEEDINGEDGE+abc.123`）取出版本号与构建类型。
+/// 项目改名为 SPTushonka 后包名可能随之改为 `SPTushonka.Server/…`，两种都接受。
 pub fn parse_server_deps_name(name: &str) -> Option<(String, String)> {
-    static DEPS_VER: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"^SPT\.Server/(\d+\.\d+\.\d+)(?:-([A-Za-z]+))?").unwrap());
-    let caps = DEPS_VER.captures(name)?;
+    let rest = name
+        .strip_prefix("SPT.Server/")
+        .or_else(|| name.strip_prefix("SPTushonka.Server/"))?;
+    split_spt_version(rest)
+}
+
+/// 把带构建后缀的 SPT 版本拆成「x.y.z」与大写的构建类型：
+/// `5.0.0-BLEEDINGEDGEMODS+提交` / `5.0.0 - BE1` → (`5.0.0`, `BLEEDINGEDGEMODS` / `BE`)，`4.1.6` → (`4.1.6`, "")。
+pub fn split_spt_version(text: &str) -> Option<(String, String)> {
+    static VER: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"^\s*[vV]?(\d+\.\d+\.\d+)(?:\s*-\s*([A-Za-z]+))?").unwrap());
+    let caps = VER.captures(text)?;
     Some((
         caps[1].to_string(),
         caps.get(2).map(|m| m.as_str().to_uppercase()).unwrap_or_default(),
@@ -158,7 +170,8 @@ pub async fn detect_project(root: &str) -> Detected {
             }
             None => {
                 // 读不到 deps.json 时依次尝试 SPT.Server.exe 的文件版本（官方构建写入 FileVersion = SPT 版本号）
-                // 与 SPT_Data\configs\core.json；都没有才按目录结构猜系列（SPT_Runtime 也可能是 5.0）
+                // 与 SPT_Data\configs\core.json；都没有才按目录结构猜系列。
+                // 5.0 测试版的 sptVersion 带构建后缀（如 `5.0.0 - BE…`），要先拆开，否则会被当成读不到而误判为 4.1.x
                 let exe = root_path.join(&base).join("SPT.Server.exe");
                 let from_exe = if exe.is_file() {
                     crate::installer::file_version(&exe)
@@ -171,19 +184,27 @@ pub async fn detect_project(root: &str) -> Detected {
                 let from_core = if from_exe.is_none() {
                     read_json_safe(root_path.join(&base).join("SPT_Data").join("configs").join("core.json"))
                         .await
-                        .and_then(|core| core.get("sptVersion").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                        .filter(|v| crate::compat::project_family(v).and_then(|f| f.version).is_some())
+                        .and_then(|core| core.get("sptVersion").and_then(|v| v.as_str()).and_then(split_spt_version))
                 } else {
                     None
                 };
                 if let Some(version) = from_exe {
                     result.spt_version = version;
                     result.version_source = "SPT.Server.exe 文件版本".to_string();
-                } else if let Some(version) = from_core {
+                } else if let Some((version, build_type)) = from_core {
                     result.spt_version = version;
+                    result.build_type = build_type;
                     result.version_source = "SPT_Data/configs/core.json".to_string();
                 } else {
-                    result.spt_version = if base == "SPT_Runtime" { "4.1.x" } else { "4.0.x" }.to_string();
+                    // 5.0 与 4.1 的服务端都在 SPT_Runtime；客户端插件目录改名为 sptushonka 的是 5.0
+                    result.spt_version = if root_path.join(PLUGINS_REL).join("sptushonka").is_dir() {
+                        "5.0.x"
+                    } else if base == "SPT_Runtime" {
+                        "4.1.x"
+                    } else {
+                        "4.0.x"
+                    }
+                    .to_string();
                     result.version_source = "目录结构 (补丁版本未知)".to_string();
                 }
             }
@@ -772,5 +793,59 @@ mod tests {
         assert_eq!(parse_server_deps_name("SPT.Server/4.1.5"), Some(("4.1.5".to_string(), String::new())));
         assert_eq!(parse_server_deps_name("SPT.Server.Linux/4.1.5"), None);
         assert_eq!(parse_server_deps_name("Microsoft.Extensions.Logging/10.0.0"), None);
+        // 改名后的包名
+        assert_eq!(
+            parse_server_deps_name("SPTushonka.Server/5.0.0-BLEEDINGEDGEMODS+abc.1"),
+            Some(("5.0.0".to_string(), "BLEEDINGEDGEMODS".to_string()))
+        );
+        assert_eq!(parse_server_deps_name("SPTushonka.Server.Linux/5.0.0"), None);
+    }
+
+    #[test]
+    fn split_version_with_build_suffix() {
+        let s = |v: &str| split_spt_version(v);
+        assert_eq!(s("5.0.0 - BE1"), Some(("5.0.0".into(), "BE".into())));
+        assert_eq!(s("5.0.0-bleedingedgemods"), Some(("5.0.0".into(), "BLEEDINGEDGEMODS".into())));
+        assert_eq!(s("4.1.6"), Some(("4.1.6".into(), String::new())));
+        assert_eq!(s("4.1"), None);
+        assert_eq!(s("未知"), None);
+    }
+
+    async fn temp_project(files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("spt-detect-{}", crate::util::uid()));
+        for (rel, body) in files {
+            let path = root.join(rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+            tokio::fs::write(path, body).await.unwrap();
+        }
+        root
+    }
+
+    #[tokio::test]
+    async fn detects_5_0_test_build_from_core_json() {
+        let root = temp_project(&[
+            ("EscapeFromTarkov.exe", ""),
+            ("SPT_Runtime/SPT_Data/configs/core.json", r#"{"sptVersion":"5.0.0 - BLEEDINGEDGEMODS"}"#),
+            ("BepInEx/plugins/sptushonka/SPTushonka.Core.dll", "x"),
+            ("BepInEx/plugins/SAIN.dll", "x"),
+        ])
+        .await;
+        let d = detect_project(&root.to_string_lossy()).await;
+        assert_eq!(d.spt_version, "5.0.0");
+        assert_eq!(d.build_type, "BLEEDINGEDGEMODS");
+        // SPT 核心插件目录不能出现在可操作的模组列表里
+        let rows = scan_client_mods(&root.to_string_lossy()).await;
+        assert_eq!(rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec!["SAIN.dll"]);
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn structure_fallback_tells_5_0_from_4_1() {
+        let five = temp_project(&[("SPT_Runtime/user/mods/.keep", ""), ("BepInEx/plugins/sptushonka/a.dll", "")]).await;
+        let four = temp_project(&[("SPT_Runtime/user/mods/.keep", ""), ("BepInEx/plugins/spt/spt-core.dll", "")]).await;
+        assert_eq!(detect_project(&five.to_string_lossy()).await.spt_version, "5.0.x");
+        assert_eq!(detect_project(&four.to_string_lossy()).await.spt_version, "4.1.x");
+        tokio::fs::remove_dir_all(five).await.unwrap();
+        tokio::fs::remove_dir_all(four).await.unwrap();
     }
 }

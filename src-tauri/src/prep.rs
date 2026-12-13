@@ -907,6 +907,18 @@ async fn extract_archive_to_root(
 
 // ---------------------------------------------------------------- SPT 官方中文语言库一键下载更新
 
+/// 按探测到的 SPT 版本决定从 server-csharp 的哪些分支拉语言库（依次尝试）。
+/// 4.x 的旧系列可以退回 4.1；5.0 起只用本系列的开发分支（如 `5.0x-dev`），
+/// 退回 4.1 会用旧版文本覆盖新物品的翻译。
+fn locale_branches(spt_version: &str) -> Vec<String> {
+    let series = crate::compat::norm_ver(spt_version);
+    match series {
+        Some([major, minor, _]) if major >= 5 => vec![format!("{major}.{minor}x-dev")],
+        Some([4, 0, _]) => vec!["4.0x-dev".into(), "4.1x-dev".into(), "main".into()],
+        _ => vec!["4.1x-dev".into(), "main".into()],
+    }
+}
+
 /// 从 GitHub `SP-Tushonka/server-csharp` 直接拉取官方中文语言库，通过社区汉化机制备份并写入（支持一键撤销）。
 pub async fn install_official_zh_locales(
     paths: &Paths,
@@ -919,11 +931,8 @@ pub async fn install_official_zh_locales(
     let root = PathBuf::from(&project.path);
     let base = server_base_name(&root).await;
     let detected = detect_project(&project.path).await;
-    let branch = if detected.spt_version.starts_with("4.0.") {
-        "4.0x-dev"
-    } else {
-        "4.1x-dev"
-    };
+    let branches = locale_branches(&detected.spt_version);
+    let branch = branches[0].clone();
 
     let mut targets: Vec<(&str, String)> = vec![
         (
@@ -953,7 +962,7 @@ pub async fn install_official_zh_locales(
         for (repo_rel, game_rel) in &targets {
             let mut bytes_opt = None;
             let mut last_err = String::new();
-            for try_branch in [branch, "4.1x-dev", "main"] {
+            for try_branch in &branches {
                 let raw_url = format!(
                     "https://raw.githubusercontent.com/SP-Tushonka/server-csharp/{try_branch}/{repo_rel}"
                 );
@@ -968,10 +977,6 @@ pub async fn install_official_zh_locales(
                         }
                     }
                     Err(e) => last_err = e.error,
-                }
-                if try_branch == "4.1x-dev" && branch == "4.1x-dev" {
-                    // 避免重复请求同一分支
-                    break;
                 }
             }
             let Some(bytes) = bytes_opt else {
@@ -1394,6 +1399,15 @@ mod tests {
         let picked = pick_github_asset(&rel, "mod").unwrap();
         assert_eq!(picked.name, "Fika.Headless.Manager.1.5.1.zip");
         assert_eq!(picked.sha256.as_deref(), Some("abcd"));
+    }
+
+    #[test]
+    fn locale_branch_follows_series() {
+        assert_eq!(locale_branches("5.0.0"), vec!["5.0x-dev"]);
+        assert_eq!(locale_branches("5.0.x"), vec!["5.0x-dev"]);
+        assert_eq!(locale_branches("4.0.14"), vec!["4.0x-dev", "4.1x-dev", "main"]);
+        assert_eq!(locale_branches("4.1.6"), vec!["4.1x-dev", "main"]);
+        assert_eq!(locale_branches(""), vec!["4.1x-dev", "main"]);
     }
 
     #[test]

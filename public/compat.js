@@ -10,7 +10,8 @@
       const lower = (v, exclusive = false) => { const c = range.min ? cmpVer(v, range.min) : 1; if (c > 0) { range.min = v; range.minExclusive = exclusive; } else if (!c) range.minExclusive ||= exclusive; };
       const upper = (v, exclusive = false) => { const c = range.max ? cmpVer(v, range.max) : -1; if (c < 0) { range.max = v; range.maxExclusive = exclusive; } else if (!c) range.maxExclusive ||= exclusive; };
       branch = branch.trim().replace(/(\d+(?:\.\d+){0,2})\s+-\s+(\d+(?:\.\d+){0,2})/g, '>=$1 <=$2');
-      const token = /([~^]|>=|<=|>|<|=)?\s*[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?/g;
+      // 预发布 / 构建后缀（5.0.0-beta、5.0.0-BE1、>=5.0.0-0、+构建号）按同号正式版处理：已安装的测试构建也只识别到 x.y.z
+      const token = /([~^]|>=|<=|>|<|=)?\s*[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-(?:[A-Za-z][0-9A-Za-z-]*|0)(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z.-]+)?/g;
       let end = 0, count = 0, m;
       while ((m = token.exec(branch))) {
         if (branch.slice(end, m.index).replace(/[\s,]+/g, '')) return null;
@@ -37,7 +38,7 @@
     return { ...ranges[0], ranges, label };
   }
   function projectFamily(text) {
-    const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(text || '');
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:\s*-\s*[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]*)?$/.exec(text || '');
     if (m) return { version: m.slice(1).map(Number) };
     const family = /^(\d+)\.(\d+)\.x$/i.exec(text || '');
     return family ? { min: [+family[1], +family[2], 0], max: [+family[1], +family[2] + 1, 0] } : null;

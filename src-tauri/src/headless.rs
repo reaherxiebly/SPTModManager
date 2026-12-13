@@ -31,7 +31,7 @@ static PLUGIN: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)([^;,\r\n]+?)\s*,\s*GUID:\s*([\w.-]+)").unwrap());
 static CORE_LOAD: Lazy<Regex> = Lazy::new(|| {
     Regex::new(
-    r"(?i)(?:could not|failed to|cannot|unable to|skipping)\s+(?:load(?:ing)?\s+)?\[?(?:com\.)?(?:fika[. ](?:core|headless)|spt[. ](?:core|custom|aki|singleplayer))\b|(?:Fika\.Core|Fika\.Headless).{0,60}(?:missing dependenc|failed to (?:initialize|load)|is incompatible with)"
+    r"(?i)(?:could not|failed to|cannot|unable to|skipping)\s+(?:load(?:ing)?\s+)?\[?(?:com\.)?(?:fika[. ](?:core|headless)|(?:spt|sptushonka)[. ](?:core|custom|aki|singleplayer))\b|(?:Fika\.Core|Fika\.Headless).{0,60}(?:missing dependenc|failed to (?:initialize|load)|is incompatible with)"
 ).unwrap()
 });
 static FATAL: Lazy<Regex> = Lazy::new(|| {
@@ -72,6 +72,7 @@ fn protected(row: &ModRow) -> bool {
         || matches!(
             key.as_str(),
             "spt" | "sptcore" | "sptcustom" | "sptsingleplayer" | "bepinex"
+                | "sptushonka" | "sptushonkacore" | "sptushonkacustom"
         )
 }
 
@@ -268,9 +269,9 @@ async fn check_install(root: &Path, report: &mut Report) {
     .collect();
     // Fika.Headless 声明的两个硬依赖可以放在不同的插件子目录。
     static CORE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^fika\.core\.dll$").unwrap());
-    static CUSTOM: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^spt[-.]custom\.dll$").unwrap());
+    static CUSTOM: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^(?:spt|sptushonka)[-.]custom\.dll$").unwrap());
     let plugins = root.join("BepInEx/plugins");
-    for (pattern, name) in [(&*CORE, "Fika.Core.dll"), (&*CUSTOM, "spt-custom.dll")] {
+    for (pattern, name) in [(&*CORE, "Fika.Core.dll"), (&*CUSTOM, "spt-custom.dll（5.0 为 SPTushonka.Custom.dll）")] {
         if find_file_recursive(&plugins, pattern, 5).await.is_none() {
             missing.push(name);
         }
