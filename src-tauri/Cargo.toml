@@ -1,6 +1,6 @@
 [package]
 name = "spt-mod-manager"
-version = "2.15.2"
+version = "2.15.3"
 description = "SPT 模组管理器"
 authors = ["SPT Mod Manager"]
 edition = "2021"

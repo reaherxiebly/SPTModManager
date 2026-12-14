@@ -268,21 +268,21 @@ impl Installer {
                         .get("compatibleTarkovVersion")
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
+                        .trim()
                         .to_string();
                 }
             }
             let game_root = if last.join("EscapeFromTarkov.exe").exists() { last.clone() } else { roots[0].clone() };
-            let game_version = file_version(&game_root.join("EscapeFromTarkov.exe")).unwrap_or_default();
-            let exact = |v: &str| {
-                let parts: Vec<&str> = v.split('.').collect();
-                parts.len() >= 4 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-            };
-            let version_verified = exact(&required_game_version) && exact(&game_version);
-            if version_verified && required_game_version != game_version {
+            let game_version = pe_versions(&game_root.join("EscapeFromTarkov.exe"))
+                .map(|(file, product)| eft_version(file, product))
+                .unwrap_or_default();
+            let matched = eft_version_matches(&required_game_version, &game_version);
+            if matched == Some(false) {
                 return Err(AppError::new(format!(
                     "游戏构建不匹配：SPT 要求 EFT {required_game_version}，来源为 {game_version}。请使用官方安装器处理降级或提供匹配文件"
                 )));
             }
+            let version_verified = matched == Some(true);
             if require_verified && !version_verified {
                 return Err(AppError::new(
                     "无法核验 EFT 构建版本，未执行自动安装。请使用本地检查与预览，或通过官方安装器安装",
@@ -1065,8 +1065,39 @@ fn free_space(path: &Path) -> Option<u64> {
     Some(free)
 }
 
-/// 读取 PE 文件的 FileVersion（对应 [Diagnostics.FileVersionInfo]）。
+/// EFT 的 FileVersion 末段是构建号，ProductVersion 末段是修订号。
+/// 只有前三段一致且有独立的产品版本时，才能还原五段版本号。
+fn eft_version(file: [u32; 4], product: [u32; 4]) -> String {
+    let [major, minor, patch, build] = file;
+    if file[..3] == product[..3] && product != file {
+        format!("{major}.{minor}.{patch}.{}.{build}", product[3])
+    } else {
+        format!("{major}.{minor}.{patch}.{build}")
+    }
+}
+
+/// SPT 的 core.json 有四段和五段两种写法。前三段和构建号必须相同，
+/// 两边都有修订号时也必须相同。无法解析时保留“未核验”状态。
+fn eft_version_matches(required: &str, actual: &str) -> Option<bool> {
+    static EFT: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"^([0-9]+\.[0-9]+\.[0-9]+)(?:\.([0-9]+))?\.([0-9]+)$").unwrap()
+    });
+    let required = EFT.captures(required)?;
+    let actual = EFT.captures(actual)?;
+    let revision_matches = match (required.get(2), actual.get(2)) {
+        (Some(a), Some(b)) => a.as_str() == b.as_str(),
+        _ => true,
+    };
+    Some(required[1] == actual[1] && required[3] == actual[3] && revision_matches)
+}
+
+/// SPT.Server.exe 仍按原始四段 FileVersion 识别。
 pub fn file_version(path: &Path) -> AppResult<String> {
+    let ([major, minor, patch, build], _) = pe_versions(path)?;
+    Ok(format!("{major}.{minor}.{patch}.{build}"))
+}
+
+fn pe_versions(path: &Path) -> AppResult<([u32; 4], [u32; 4])> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{
@@ -1099,24 +1130,50 @@ pub fn file_version(path: &Path) -> AppResult<String> {
         .ok()
         .map_err(|e| AppError::new(e.to_string()))?;
     }
-    if pointer.is_null() || length == 0 {
+    if pointer.is_null() || (length as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
         return Err(AppError::new("无法读取文件版本信息"));
     }
-    let fixed = unsafe { &*(pointer as *const VS_FIXEDFILEINFO) };
-    let ms = fixed.dwFileVersionMS;
-    let ls = fixed.dwFileVersionLS;
-    Ok(format!(
-        "{}.{}.{}.{}",
-        ms >> 16,
-        ms & 0xffff,
-        ls >> 16,
-        ls & 0xffff
+    let fixed = unsafe { pointer.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    let parts = |ms: u32, ls: u32| [ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff];
+    Ok((
+        parts(fixed.dwFileVersionMS, fixed.dwFileVersionLS),
+        parts(fixed.dwProductVersionMS, fixed.dwProductVersionLS),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eft_matches_short_and_full_versions_across_spt_series() {
+        for (file, product, full, short) in [
+            ([0, 16, 9, 40087], [0, 16, 9, 0], "0.16.9.0.40087", "0.16.9.40087"),
+            ([0, 16, 9, 40743], [0, 16, 9, 5], "0.16.9.5.40743", "0.16.9.40743"),
+            ([1, 3, 5, 48982], [1, 3, 5, 1], "1.3.5.1.48982", "1.3.5.48982"),
+        ] {
+            assert_eq!(eft_version(file, product), full);
+            assert_eq!(eft_version(file, file), short);
+            assert_eq!(eft_version(file, [0; 4]), short);
+            for required in [short, full] {
+                for actual in [short, full] {
+                    assert_eq!(eft_version_matches(required, actual), Some(true));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eft_rejects_conflicting_versions_and_leaves_unknowns_unverified() {
+        let actual = "1.3.5.1.48982";
+        for required in ["1.3.5.48981", "1.3.5.1.48983", "1.3.4.48982", "1.3.5.2.48982"] {
+            assert_eq!(eft_version_matches(required, actual), Some(false));
+        }
+        for invalid in ["", "48982", "1.3.5", "1.3.5..48982", "1.3.5.x.48982", "1.3.5.1.2.48982"] {
+            assert_eq!(eft_version_matches(invalid, actual), None);
+            assert_eq!(eft_version_matches(actual, invalid), None);
+        }
+    }
 
     #[tokio::test]
     async fn preview_game_and_spt_archives_inside_temp_root() {
@@ -1141,10 +1198,17 @@ mod tests {
         ]);
         let installer = Installer::new(&paths);
         let target = root.join("target");
+        // 占位 EXE 没有版本资源，自动安装应停止，本地仍可手动预览。
+        let error = installer.prepare(
+            &game.to_string_lossy(), &target.to_string_lossy(), &spt.to_string_lossy(),
+            true, |_| {},
+        ).await.unwrap_err();
+        assert!(error.error.contains("无法核验 EFT 构建版本"));
         let preview = installer.prepare(
             &game.to_string_lossy(), &target.to_string_lossy(), &spt.to_string_lossy(),
             false, |_| {},
         ).await.unwrap();
+        assert_eq!(preview["versionVerified"], false);
         let plans = installer.plans.lock().await;
         let plan = &plans[preview["token"].as_str().unwrap()];
         assert_eq!(plan.temp.parent(), Some(paths.temp_root.as_path()));
