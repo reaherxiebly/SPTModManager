@@ -403,6 +403,98 @@ select option { background-color: var(--surface-dialog); color: var(--text); }
   color: var(--strong);
 }
 
+/* 新版 WebView2 可直接绘制原生菜单，旧版沿用上面的系统选择器。 */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:not(.sr-select, [multiple], [size]),
+  select:not(.sr-select, [multiple], [size])::picker(select) {
+    appearance: base-select;
+  }
+  select:not(.sr-select, [multiple], [size]) {
+    align-items: center;
+    gap: 12px;
+    padding-right: 14px;
+    background-image: none;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  select > button:first-child {
+    all: unset;
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  select::picker-icon {
+    content: "";
+    flex: none;
+    margin-inline-start: auto;
+    width: 10px;
+    height: 6px;
+    background: currentColor;
+    clip-path: polygon(0 0, 100% 0, 50% 100%);
+    transition: rotate var(--spring-fast), color var(--spring-effects);
+  }
+  select:open::picker-icon { rotate: 180deg; color: var(--md-sys-color-primary); }
+  select::picker(select) {
+    min-width: anchor-size(width);
+    max-width: min(640px, 94vw);
+    max-height: min(360px, 40vh);
+    margin-block: 4px;
+    padding: 6px;
+    border: 0;
+    border-radius: var(--md-shape-md);
+    background: var(--md-sys-color-surface-container);
+    color: var(--text);
+    box-shadow: var(--elev-2);
+    overscroll-behavior: contain;
+    opacity: 0;
+    transform: scale(.98, .94);
+    transition: opacity 100ms ease-out, transform 100ms ease-out,
+                display 100ms allow-discrete, overlay 100ms allow-discrete;
+  }
+  select:open::picker(select) {
+    opacity: 1;
+    transform: none;
+    transition: opacity var(--spring-effects), transform var(--md-sys-motion-spring-default-effects);
+  }
+  @starting-style {
+    select:open::picker(select) { opacity: 0; transform: scale(.98, .94); }
+  }
+  select option {
+    min-height: 40px;
+    padding: 8px 12px;
+    gap: 12px;
+    border-radius: var(--md-shape-sm);
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition: background-color var(--spring-effects), color var(--spring-effects);
+  }
+  select option::checkmark { content: ""; display: none; }
+  select option::before {
+    content: "";
+    flex: none;
+    width: 16px;
+    height: 16px;
+    background: currentColor;
+    clip-path: polygon(4% 51%, 14% 41%, 38% 65%, 86% 17%, 96% 27%, 38% 85%);
+    opacity: 0;
+  }
+  select option:checked {
+    background: var(--md-sys-color-secondary-container);
+    color: var(--md-sys-color-on-secondary-container);
+  }
+  select option:checked::before { opacity: 1; }
+  select option:enabled:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, currentColor 8%, transparent); }
+  select option:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+  select option:disabled { opacity: .38; cursor: not-allowed; }
+  @media (prefers-reduced-motion: reduce) {
+    select::picker-icon, select::picker(select), select:open::picker(select) { transition: none; }
+  }
+}
+
 /* 搜索栏：清空按钮随输入值显示，也适用于脚本填入的快捷关键词 */
 .search-bar {
   display: inline-flex;
@@ -469,12 +561,14 @@ input[type=checkbox]::before, input[type=radio]::before {
   background: var(--md-sys-color-on-surface);
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--spring-effects), background-color var(--spring-effects);
+  transform: scale(.7);
+  transition: opacity var(--spring-effects), background-color var(--spring-effects), transform var(--spring-effects);
 }
 input[type=checkbox]:is(:checked, :indeterminate)::before, input[type=radio]:checked::before { background: var(--md-sys-color-primary); }
 :is(input[type=checkbox], input[type=radio]):hover:not(:disabled)::before,
-label:hover > :is(input[type=checkbox], input[type=radio]):not(:disabled)::before { opacity: .08; }
-:is(input[type=checkbox], input[type=radio]):is(:focus-visible, :active:not(:disabled))::before { opacity: .12; }
+label:hover > :is(input[type=checkbox], input[type=radio]):not(:disabled)::before { opacity: .08; transform: scale(1); }
+label:active > :is(input[type=checkbox], input[type=radio]):enabled::before,
+:is(input[type=checkbox], input[type=radio]):enabled:is(:focus-visible, :active)::before { opacity: .12; transform: scale(1); }
 :is(input[type=checkbox], input[type=radio]):hover:not(:disabled):not(:checked):not(:indeterminate) { border-color: var(--md-sys-color-on-surface); }
 input[type=checkbox]::after {
   content: "";
@@ -483,15 +577,15 @@ input[type=checkbox]::after {
   background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.2 7.4 5.5 10.6 11.8 4.1' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='square'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.2 7.4 5.5 10.6 11.8 4.1' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='square'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
-  transform: scale(0);
-  transition: transform var(--spring-fast);
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 100ms ease-out;
 }
 input[type=checkbox]:is(:checked, :indeterminate) {
   border-color: var(--md-sys-color-primary);
   background: var(--md-sys-color-primary);
 }
-input[type=checkbox]:checked::after { transform: scale(1); }
-input[type=checkbox]:indeterminate::after { width: 10px; height: 2px; border-radius: 1px; -webkit-mask: none; mask: none; transform: scale(1); }
+input[type=checkbox]:checked::after { clip-path: inset(0); transition: clip-path 180ms cubic-bezier(.2, 0, 0, 1) 35ms; }
+input[type=checkbox]:indeterminate::after { clip-path: inset(6px 2px round 1px); mask: none; }
 input[type=radio] { width: 20px; height: 20px; border-radius: 50%; }
 input[type=radio]::after {
   content: "";
@@ -500,10 +594,10 @@ input[type=radio]::after {
   border-radius: 50%;
   background: var(--md-sys-color-primary);
   transform: scale(0);
-  transition: transform var(--spring-fast);
+  transition: transform var(--spring-effects);
 }
 input[type=radio]:checked { border-color: var(--md-sys-color-primary); }
-input[type=radio]:checked::after { transform: scale(1); }
+input[type=radio]:checked::after { transform: scale(1); transition: transform var(--spring-fast); }
 :is(input[type=checkbox], input[type=radio]):disabled { border-color: var(--md-sys-color-on-surface); }
 input[type=checkbox]:disabled:is(:checked, :indeterminate) { background: var(--md-sys-color-on-surface); border-color: transparent; color: var(--md-sys-color-surface); }
 input[type=radio]:disabled::after { background: var(--md-sys-color-on-surface); }
@@ -512,6 +606,13 @@ input[type=checkbox].is-error, .risky-on > input[type=checkbox] { border-color: 
 :is(input[type=checkbox].is-error, .risky-on > input[type=checkbox]):checked { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
 :is(input[type=checkbox].is-error, .risky-on > input[type=checkbox])::before { background: var(--md-sys-color-error); }
 input[type=file] { font: inherit; font-size: 12.5px; color: var(--muted); }
+@media (forced-colors: active) {
+  input:is([type=checkbox], [type=radio]) { appearance: auto; }
+  input:is([type=checkbox], [type=radio])::before,
+  input:is([type=checkbox], [type=radio])::after { content: none; }
+  select::picker-icon, select option::before { forced-color-adjust: none; background: CanvasText; }
+}
+
 input[type=file]::file-selector-button {
   font: inherit;
   font-size: 12px;
@@ -1530,8 +1631,20 @@ h3.step .step-no { display: grid; place-items: center; width: 22px; height: 22px
   border-color: transparent;
   color: var(--md-sys-color-on-secondary-container);
 }
-:is(.filter-chips button.fchip, .fika-pill) .ck { display: none; width: 16px; height: 16px; stroke-width: 2.2; }
-:is(.filter-chips button.fchip.active, .fika-pill:has(input:checked)) .ck { display: inline-block; animation: scaleIn var(--spring-fast); }
+:is(.filter-chips button.fchip, .fika-pill) .ck {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.2;
+  margin-inline-end: -22px;
+  opacity: 0;
+  transform: scale(.6);
+  transition: margin-inline-end var(--spring-effects), opacity var(--spring-effects), transform var(--spring-effects);
+}
+:is(.filter-chips button.fchip.active, .fika-pill:has(input:checked)) .ck {
+  margin-inline-end: 0;
+  opacity: 1;
+  transform: scale(1);
+}
 /* 芯片里的原生复选框只保留状态与键盘操作，视觉上用对勾图标表示 */
 .fika-pill { position: relative; }
 .fika-pill > input[type=checkbox] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; border-radius: inherit; background: none; opacity: 0; cursor: pointer; }
@@ -1623,7 +1736,9 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap
 th.num, td.num { text-align: right; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--row-hover); }
-th.chk-col, td.chk-col { width: 46px; padding-right: 0; }
+th.chk-col, td.chk-col { width: 46px; padding: 2px 3px; }
+.chk-col label { display: grid; place-items: center; min-height: 40px; cursor: pointer; }
+.archive-table tbody td { transition: background-color var(--spring-effects); }
 th.chk-col input, td.chk-col input { display: grid; }
 
 /* ================= M3 色调徽章 / 状态芯片 ================= */

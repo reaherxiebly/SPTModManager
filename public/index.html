@@ -1745,7 +1745,7 @@ function renderArchives() {
       : '<div class="empty">拖入模组压缩包，或从在线模组库下载<m3e-button variant="tonal" size="small" data-goto="forge">浏览在线模组库</m3e-button></div>';
     renderArchiveActions(); return;
   }
-  $('#archiveList').innerHTML = `<table class="archive-table"><thead><tr><th class="chk-col"><input type="checkbox" id="archiveCheckAll" aria-label="全选当前列表"></th><th>压缩包</th><th>分类</th><th>兼容版本</th><th>安装状态</th><th class="num">大小</th></tr></thead><tbody>` +
+  $('#archiveList').innerHTML = `<table class="archive-table"><thead><tr><th class="chk-col"><label><input type="checkbox" id="archiveCheckAll" aria-label="全选当前列表"></label></th><th>压缩包</th><th>分类</th><th>兼容版本</th><th>安装状态</th><th class="num">大小</th></tr></thead><tbody>` +
     filtered.map(f => {
       const a = analysisCache[f.name];
       const risky = HEADLESS_BAD.some(re => re.test(f.name));
@@ -1769,7 +1769,7 @@ function renderArchives() {
         status = installedStatusHtml(a);
       }
       return `<tr data-archive="${esc(f.name)}" class="${checked.has(f.name) ? 'is-checked' : ''}">
-        <td class="chk-col"><input type="checkbox" data-name="${esc(f.name)}" aria-label="选择 ${esc(f.name)}" ${checked.has(f.name) ? 'checked' : ''}></td>
+        <td class="chk-col"><label><input type="checkbox" data-name="${esc(f.name)}" aria-label="选择 ${esc(f.name)}" ${checked.has(f.name) ? 'checked' : ''}></label></td>
         <td><span class="arc-name">${esc(f.name)}</span>${risky ? ' <span class="badge warn" title="疑似画质 / 性能类模组，不建议装到 Headless 端">勿装 Headless</span>' : ''}${info}</td>
         <td>${catBadge}</td>
         <td>${compatBadgeFor(f.name)}</td>
@@ -3054,7 +3054,7 @@ function renderForgeVersions(versions) {
   const usable = (v, t) => { const lv = compatLevel(v.compat, targetFamily(t)); return lv === 'exact' || lv === 'series'; };
   versions = versions.filter(v => !onlyMatching || (checked.length > 0 && checked.every(t => usable(v, t)) && (!$('#forgeFika').checked || v.fika === 'compatible')));
   if (!versions.length) { $('#fVersions').innerHTML = '<div class="empty">没有适配所选目标所在系列的版本。可取消上方勾选查看全部历史版本及约束。</div>'; return; }
-  $('#fVersions').innerHTML = '<p class="analysis">关联旧下载：先选择本地包，再点击对应版本的“关联本地包”。版本由你确认，不会下载或安装文件。</p><select id="forgeLocalArchive"><option value="">选择已下载的本地压缩包</option>' + archives.map(f => '<option value="'+esc(f.name)+'">'+esc(f.name)+'</option>').join('') + '</select>' + `<table><thead><tr><th>版本</th><th>SPT 版本约束</th><th>适配目标</th><th>Fika</th><th>大小</th><th>发布时间</th><th></th></tr></thead><tbody>` +
+  $('#fVersions').innerHTML = '<p class="analysis">关联旧下载：先选择本地包，再点击对应版本的“关联本地包”。版本由你确认，不会下载或安装文件。</p><select id="forgeLocalArchive" aria-label="已下载的本地压缩包"><option value="">选择已下载的本地压缩包</option>' + archives.map(f => '<option value="'+esc(f.name)+'">'+esc(f.name)+'</option>').join('') + '</select>' + `<table><thead><tr><th>版本</th><th>SPT 版本约束</th><th>适配目标</th><th>Fika</th><th>大小</th><th>发布时间</th><th></th></tr></thead><tbody>` +
     versions.map((v, i) => {
       let fit = '';
       if (!v.compat) fit = '<span class="badge">未知</span>';

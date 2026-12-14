@@ -136,8 +136,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 - 推送 `vX.Y.Z` 标签：核对标签与版本号一致 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
 
 ```powershell
-git tag v2.15.1
-git push origin v2.15.1
+git tag v2.15.2
+git push origin v2.15.2
 ```
 
 云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
@@ -150,6 +150,7 @@ git push origin v2.15.1
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.15.2](changelog/v2.15.2.md) | 2026-12-14 | 优化 Material 3 单选、多选、复选框与下拉菜单的交互和动效 |
 | [v2.15.1](changelog/v2.15.1.md) | 2026-12-14 | 修复本地安装预览误报路径越界 |
 | [v2.15.0](changelog/v2.15.0.md) | 2026-12-13 | 适配 SPT 5.0 测试版；不用 Fika 也能顺畅使用；兼容交接点 / 符号链接 / 硬链接目录；修复软连接模式创建 Headless 实例失败；GitHub Actions 云端打包发布 |
 | [v2.14.3](changelog/v2.14.3.md) | 2026-12-12 | Headless 启动与注册检查，过滤可恢复警告，限制批量禁用范围 |

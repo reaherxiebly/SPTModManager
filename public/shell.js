@@ -558,9 +558,32 @@
     }).observe(mask, { attributes: true, attributeFilter: ['class'] });
   });
 
+  // 原生 selectedcontent 自动跟随选项，给长文件名留出可截断的文本容器。
+  if ('HTMLSelectedContentElement' in window && CSS.supports('appearance: base-select')) {
+    function syncSelectLabel(select) {
+      if (!select || select.firstElementChild?.matches('button')) return;
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.append(document.createElement('selectedcontent'));
+      select.prepend(label);
+    }
+    // 列表刷新会整体替换 options，Forge 弹窗还会重建 select 本身。
+    const optionsObserver = new MutationObserver(records => {
+      for (const { target } of records) syncSelectLabel(target);
+    });
+    qa('select:not(.sr-select, [multiple], [size])').forEach(select => {
+      syncSelectLabel(select);
+      optionsObserver.observe(select, { childList: true });
+    });
+    new MutationObserver(() => syncSelectLabel(q('#forgeLocalArchive')))
+      .observe(q('#fVersions'), { childList: true });
+  }
+
   // ---------------- 快捷键 ----------------
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.isComposing) return;
+    // 先由原生下拉菜单处理 Escape，保留其所在的对话框。
+    if (e.key === 'Escape' && CSS.supports('selector(select:open)') && document.querySelector('select:open')) return;
     if (modalStack.length) {
       if (e.key === 'Escape') { closeModal(modalStack.at(-1).mask); e.preventDefault(); }
       return;
