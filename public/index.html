@@ -1972,6 +1972,7 @@ function renderArchiveActions() {
       const r = await api('/api/mods/uninstall', { method: 'POST', body: JSON.stringify({ project, component, key }) });
       log(`✔ 已从${sideLabel(project)}卸载 ${key} (删除 ${r.removed.length} 项)`, 'ok');
       if (r.skippedShared?.length) log(`${r.skippedShared.length} 个文件位于链接的共享目录中，为避免影响另一端已保留：${r.skippedShared.slice(0, 5).join('、')}${r.skippedShared.length > 5 ? ' 等' : ''}`, 'warn');
+      if (r.keptForOthers?.length) log(`${r.keptForOthers.length} 个文件其他模组也在用，已保留：${r.keptForOthers.slice(0, 5).join('、')}${r.keptForOthers.length > 5 ? ' 等' : ''}`, 'info');
       modsCache = { main: null, headless: null };
       await renderSummary();
       await loadArchives();
