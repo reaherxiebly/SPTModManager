@@ -81,7 +81,7 @@ SPTModManager\
 **前置条件**
 
 - Windows 10 / 11 x64
-- Rust stable（MSVC 工具链），`rust-version >= 1.77`；本机为 cargo 1.98
+- Rust stable（MSVC 工具链），`rust-version >= 1.88`（Cargo.lock 里锁定的依赖最低要求 1.88）；本机为 cargo 1.98
 - WebView2 运行时（Win11 和大部分 Win10 已内置）
 - Node.js：用于运行 Tauri CLI，以及（仅在升级组件库时）用 esbuild 打包 `@m3e/web`
 
@@ -94,6 +94,7 @@ npm run dev                        # 开发模式（前端改动刷新即生效�
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包
 cargo test --manifest-path src-tauri\Cargo.toml --lib   # 后端单元测试
+cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings   # 代码检查，PR 检查也会跑
 ```
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9.2 MB（2.14.0，含约 544 KB 的 `@m3e/web` 组件包）。首次完整编译较慢，增量编译很快。
@@ -138,9 +139,11 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 
 | 时机 | 云端做什么 | 工作流 |
 |---|---|---|
-| PR 有新提交 | 自动检查：版本号、界面脚本语法、Rust 单元测试。不打包 | `check.yml` |
+| PR 有新提交 | 自动检查：版本号、界面脚本语法、clippy 代码检查（有警告即失败）、Rust 单元测试。不打包 | `check.yml` |
 | 合并到 `main`，版本号是新的 | 测试 → 打包 → 建立 `vX.Y.Z` 标签并发布 GitHub Release，上传 4 个文件 | `release.yml` |
 | 合并到 `main`，版本号没变 | 看到对应标签已经存在，直接跳过，不编译 | `release.yml` |
+
+Dependabot（`.github/dependabot.yml`）每月检查一次 Rust、npm 和 GitHub Actions 依赖，有新版本时自动开 PR；小版本和补丁合成一个 PR，大版本单独开。这些 PR 不改版本号，合并后不会发布，跟着下一次发版带给用户。
 
 所以每个版本只编译一次。**合并带新版本号的 PR 就会自动公开发布**，不需要也不要手动推送标签（标签已存在时会被当成已经发布过）。发布失败时，修好后重新运行失败的任务，或再合并一个 PR，都会继续发布同一个版本。
 

@@ -37,7 +37,7 @@ pub async fn server_log_files(root: &Path) -> Vec<LogFile> {
     let base = server_base_name(root).await;
     let mut files = Vec::new();
     collect(&root.join(&base).join("user").join("logs"), 3, &mut files).await;
-    files.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    files.sort_by_key(|f| std::cmp::Reverse(f.mtime));
     files
 }
 
@@ -249,15 +249,14 @@ pub async fn server_address_candidates(
 /// TCP 探测。
 pub async fn probe_tcp(host: &str, port: u32, timeout_ms: u64) -> bool {
     let target = if host == "::1" { format!("[::1]:{port}") } else { format!("{host}:{port}") };
-    match tokio::time::timeout(
-        std::time::Duration::from_millis(timeout_ms),
-        tokio::net::TcpStream::connect(&target),
+    matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms),
+            tokio::net::TcpStream::connect(&target),
+        )
+        .await,
+        Ok(Ok(_))
     )
-    .await
-    {
-        Ok(Ok(_)) => true,
-        _ => false,
-    }
 }
 
 pub async fn server_ready(sessions: &Sessions, root: &Path) -> Value {
@@ -538,8 +537,7 @@ mod target_tests {
 
     #[tokio::test]
     async fn server_target_without_separate_fika_dir_uses_main() {
-        let mut config = Config::default();
-        config.main_path = r"C:\NoSuch\SPT".into();
+        let mut config = Config { main_path: r"C:\NoSuch\SPT".into(), ..Default::default() };
         // 纯 SPT 用户
         let mut detected = HashMap::new();
         detected.insert("main".to_string(), det(false));

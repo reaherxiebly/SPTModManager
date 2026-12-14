@@ -198,7 +198,7 @@ mod tests {
         let deep = root.join("Work").join("a").join("b");
         touch(&deep.join("EscapeFromTarkov.exe"));
         touch(&deep.join("SPT_Runtime").join("SPT.Server.exe"));
-        let found: Vec<PathBuf> = scan(&[root.clone()]).into_iter().map(|(p, _)| p).collect();
+        let found: Vec<PathBuf> = scan(std::slice::from_ref(&root)).into_iter().map(|(p, _)| p).collect();
         assert!(found.contains(&direct), "{found:?}");
         assert!(found.contains(&nested), "{found:?}");
         assert!(!found.contains(&deep), "{found:?}");

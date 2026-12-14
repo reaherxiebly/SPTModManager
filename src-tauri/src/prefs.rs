@@ -217,10 +217,8 @@ pub async fn apply_display_prefs(paths: &Paths, config: &Config) -> bool {
         if !root.is_empty() {
             for base in ["SPT_Runtime", "SPT"] {
                 let file = Path::new(root).join(base).join(GRAPHICS_INI_REL);
-                if file.exists() {
-                    if set_ini_fullscreen_mode(&file, ini_mode).await.is_ok() {
-                        ini_applied = true;
-                    }
+                if file.exists() && set_ini_fullscreen_mode(&file, ini_mode).await.is_ok() {
+                    ini_applied = true;
                 }
             }
         }

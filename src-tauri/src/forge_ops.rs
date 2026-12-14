@@ -69,7 +69,7 @@ pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) 
     };
     let (Some(id), Some(version)) = (text("id"), text("version")) else { return json!({}) };
     let mut out = json!({ "forgeId": id, "forgeVersion": version });
-    let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || v.to_string() == id);
+    let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || matches!(v, Value::Number(n) if n.to_string() == id));
     if let Some(name) = hint.filter(|_| same).and_then(|h| h.get("name")).and_then(Value::as_str) {
         out["forgeName"] = json!(name);
     }

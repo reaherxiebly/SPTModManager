@@ -401,7 +401,7 @@ pub async fn server_mod_log_info(root: &Path) -> HashMap<String, LogMod> {
     let logs_dir = root.join(&base).join("user").join("logs");
     let mut candidates: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
     collect_logs(&logs_dir, 3, &mut candidates).await;
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.1));
 
     static MOD_LINE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(
@@ -839,9 +839,8 @@ mod tests {
     fn lookup_does_not_confuse_generic_names() {
         let map = index_log_mods(&real_log_entries());
         // "Haavk.Server" 独立于 Fika 的 "server", 必须命中自己的条目或留空, 不能张冠李戴
-        match lookup_mod_log(&map, "Haavk.Server") {
-            Some(m) => assert_eq!(m.author, "Leo3306", "Haavk.Server 命中了错误的日志条目"),
-            None => {}
+        if let Some(m) = lookup_mod_log(&map, "Haavk.Server") {
+            assert_eq!(m.author, "Leo3306", "Haavk.Server 命中了错误的日志条目");
         }
         assert!(lookup_mod_log(&map, "完全不存在的模组").is_none());
     }
