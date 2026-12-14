@@ -280,42 +280,52 @@ fn extract_zip(archive: &Path, dest: &Path) -> AppResult<()> {
     let file = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(file)?;
     for index in 0..zip.len() {
-        let mut entry = zip.by_index(index)?;
-        let rel = match zip_entry_path(entry.name_raw()) {
-            Ok(Some(rel)) => rel,
-            Ok(None) => continue,
-            Err(()) => {
-                return Err(AppError::new(format!(
-                    "压缩包路径越界: {}",
-                    String::from_utf8_lossy(entry.name_raw())
-                )))
-            }
+        let (rel, is_dir) = {
+            let entry = zip.by_index(index)?;
+            let rel = match zip_entry_path(entry.name_raw()) {
+                Ok(Some(rel)) => rel,
+                Ok(None) => continue,
+                Err(()) => {
+                    return Err(AppError::new(format!(
+                        "压缩包路径越界: {}",
+                        String::from_utf8_lossy(entry.name_raw())
+                    )))
+                }
+            };
+            (rel, entry.is_dir())
         };
         let target = assert_inside(dest, &dest.join(rel))?;
-        if entry.is_dir() {
+        if is_dir {
             std::fs::create_dir_all(&target)?;
         } else {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             // 安全软件可能拦截 dxgi.dll 等文件创建，退避重试。
+            // 每次重试都重新打开条目：上一次可能已经读走了一部分数据，接着读只会写出缺了开头的文件。
             let mut last_err: Option<std::io::Error> = None;
             let mut delay = std::time::Duration::from_millis(300);
             let mut written = false;
-            for _ in 0..4 {
-                match extract_zip_entry_to_file(&mut entry, &target) {
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                let result = zip
+                    .by_index(index)
+                    .map_err(std::io::Error::other)
+                    .and_then(|mut entry| extract_zip_entry_to_file(&mut entry, &target));
+                match result {
                     Ok(()) => {
                         written = true;
                         break;
                     }
-                    Err(err) => {
-                        last_err = Some(err);
-                        std::thread::sleep(delay);
-                        delay *= 2;
-                    }
+                    Err(err) => last_err = Some(err),
                 }
             }
             if !written {
+                // 不留下写了一半的文件，免得后面的结构识别把它当成完整文件
+                let _ = std::fs::remove_file(&target);
                 return Err(AppError::new(format!(
                     "解压写入失败 {}: {}",
                     target.display(),
@@ -1981,6 +1991,38 @@ mod tests {
         assert_eq!(strip_version_suffix("Realism Mod v1.4.2 (SPT 4.0)"), "Realism Mod");
         assert_eq!(strip_version_suffix("Waypoints"), "Waypoints");
         assert_eq!(strip_version_suffix("v1.2.3"), "v1.2.3");
+    }
+
+    #[test]
+    fn builtin_zip_extracts_full_contents() {
+        use std::io::Write;
+        let paths = test_paths();
+        let dir = layout(&paths, &[]);
+        let archive = dir.join("Demo-1.0.zip");
+        // 足够大的内容，让解压分多次读写，任何截断都会体现在长度和内容上
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        {
+            let file = std::fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.add_directory("BepInEx/config/", opts).unwrap();
+            zip.start_file("BepInEx/plugins/Demo/Demo.dll", opts).unwrap();
+            zip.write_all(&big).unwrap();
+            zip.start_file("BepInEx/plugins/Demo/说明.txt", opts).unwrap();
+            zip.write_all("中文".as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let dest = dir.join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+        let result = extract_zip(&archive, &dest);
+        let dll = std::fs::read(dest.join("BepInEx/plugins/Demo/Demo.dll"));
+        let txt = std::fs::read_to_string(dest.join("BepInEx/plugins/Demo/说明.txt"));
+        let config_dir = dest.join("BepInEx/config").is_dir();
+        let _ = std::fs::remove_dir_all(&paths.app_dir);
+        result.unwrap();
+        assert_eq!(dll.unwrap(), big);
+        assert_eq!(txt.unwrap(), "中文");
+        assert!(config_dir);
     }
 
     #[tokio::test]
