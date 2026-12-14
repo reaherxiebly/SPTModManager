@@ -17,7 +17,7 @@ use crate::library::Library;
 use crate::paths::Paths;
 use crate::server_probe::spawn_detached;
 use crate::util::{
-    assert_inside, copy_file_retry_dxgi, copy_tree, no_links, normalize_path, now_iso,
+    assert_inside, copy_file_retry_dxgi, copy_tree, normalize_path, now_iso,
     read_json_safe, rmrf, sanitize_name, sha256_hex_file, sha512_hex_file, token32, uid,
     write_json,
 };
@@ -80,7 +80,7 @@ pub const CATALOG: &[CatalogDef] = &[
         repo: "project-fika/Fika-Headless",
         kind: "mod",
         default_target: "headless",
-        description: "无头客户端插件，用于分担 AI 与战局运算（安装到 Headless 端）",
+        description: "无头客户端插件，用于分担 AI 与战局运算（安装到 Fika 端）",
         fallback_url: None,
     },
     CatalogDef {
@@ -90,7 +90,7 @@ pub const CATALOG: &[CatalogDef] = &[
         repo: "project-fika/Fika-Headless-Manager",
         kind: "root-zip",
         default_target: "headless",
-        description: "FikaHeadlessManager.exe 守护进程（自动解压到 Headless 端根目录）",
+        description: "FikaHeadlessManager.exe 守护进程（自动解压到 Fika 端根目录）",
         fallback_url: None,
     },
     CatalogDef {
@@ -543,8 +543,17 @@ pub async fn catalog_status(
                     if p.is_file() { "已下载到本地工具目录" } else { "未下载" }.to_string()
                 }
                 "fika-installer" => {
-                    let p = tools_dir.join("Fika-Installer.exe");
-                    if p.is_file() { "已下载到本地工具目录" } else { "未下载" }.to_string()
+                    // 前端把 Fika-Installer 下载到 Fika 端（没有时为主端）目录，旧版本下载到工具目录
+                    let in_dir = |dir: &str| !dir.is_empty() && Path::new(dir).join("Fika-Installer.exe").is_file();
+                    if in_dir(&config.headless_path) {
+                        "已下载到 Fika 端目录".to_string()
+                    } else if in_dir(&config.main_path) {
+                        "已下载到主端目录".to_string()
+                    } else if tools_dir.join("Fika-Installer.exe").is_file() {
+                        "已下载到本地工具目录".to_string()
+                    } else {
+                        "未下载".to_string()
+                    }
                 }
                 "fika-server" => {
                     let mut sides = Vec::new();
@@ -648,8 +657,8 @@ pub async fn install_catalog_item(
     if def.kind == "exe" {
         let dest_dir = match target_dir.map(|s| s.trim()).filter(|s| !s.is_empty()) {
             Some(dir) => {
-                let p = normalize_path(Path::new(dir));
-                no_links(&p).await?;
+                // Fika 端可以是交接点 / 符号链接目录（软连接实例、迁移到其他盘），按它指向的真实目录写入
+                let p = crate::util::real_path(&normalize_path(Path::new(dir)));
                 tokio::fs::create_dir_all(&p).await?;
                 p
             }
@@ -810,6 +819,7 @@ pub async fn install_catalog_item(
                 "project": project.id,
                 "projectName": project.name,
                 "filesWritten": res.files_written,
+                "skippedServer": res.skipped_server,
             }));
         }
         let root_parts = root_parts_of(&analysis).await;
@@ -1318,6 +1328,7 @@ async fn finish_mod_archive_install(
                 "project": project.id,
                 "projectName": project.name,
                 "filesWritten": res.files_written,
+                "skippedServer": res.skipped_server,
             }));
         }
         let root_parts = root_parts_of(&analysis).await;

@@ -87,10 +87,8 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         }
         if !value.is_empty() {
             let detected = detect_project(&path.to_string_lossy()).await;
-            if !detected.valid {
-                return Err(AppError::new(
-                    "该目录不像 SPT/EFT 目录 (未找到 EscapeFromTarkov.exe / SPT_Runtime / BepInEx)",
-                ));
+            if let Some(problem) = crate::detect::game_dir_problem(&detected, "主端") {
+                return Err(AppError::new(problem));
             }
         }
         config.main_path = if value.is_empty() { String::new() } else { path.to_string_lossy().to_string() };
@@ -102,8 +100,8 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         }
         if !value.is_empty() {
             let detected = detect_project(&path.to_string_lossy()).await;
-            if !detected.valid {
-                return Err(AppError::new("该目录不像 SPT/EFT 目录"));
+            if let Some(problem) = crate::detect::game_dir_problem(&detected, "Fika 端") {
+                return Err(AppError::new(problem));
             }
         }
         config.headless_path = if value.is_empty() { String::new() } else { path.to_string_lossy().to_string() };
@@ -113,7 +111,7 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         && crate::util::same_location(Path::new(&config.main_path), Path::new(&config.headless_path))
     {
         return Err(AppError::new(
-            "Fika / Headless 端不能与主端是同一个目录（含经符号链接/交接点指向同一目录）。只用一个目录时请保持该项为空。",
+            "Fika 端不能与主端是同一个目录（含经符号链接 / 交接点指向同一目录）。只用一个目录时请保持该项为空。",
         ));
     }
     if let Some(value) = body.get("headlessEnabled") {
@@ -815,6 +813,7 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
                             Ok(result) => per.push(json!({
                                 "project": project.id,
                                 "filesWritten": result.files_written,
+                                "skippedServer": result.skipped_server,
                             })),
                             Err(err) => {
                                 return json!({ "name": name, "ok": false, "error": err.error });
@@ -993,6 +992,7 @@ pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> A
             "project": project.name,
             "projectId": project.id,
             "filesWritten": result.files_written,
+            "skippedServer": result.skipped_server,
             "manifestId": result.manifest_id,
         }));
     }
@@ -1882,20 +1882,100 @@ pub async fn spt_prepare(state: tauri::State<'_, AppState>, body: Value) -> AppR
     Ok(json!({ "jobId": job_id }))
 }
 
+/// SPT 安装完成后把安装目录设为主端，并写回安装结果（`mainSet`、`previousMain`）。
+///
+/// 以前安装流程只在日志里写「已设为主端」，配置里的主端目录并没有更新，
+/// 「设置 → 目录」仍显示未设置，概览、模组管理等也都读不到新装的 SPT。
+pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &mut Value) -> AppResult<()> {
+    let target = summary.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if target.is_empty() {
+        return Ok(());
+    }
+    let detected = detect_project(&target).await;
+    if !detected.valid || !detected.has_server_exe {
+        summary["mainSet"] = json!(false);
+        return Ok(());
+    }
+    let mut config = load_config(paths).await;
+    let previous = config.main_path.clone();
+    let changed = previous.is_empty() || !crate::util::same_location(Path::new(&previous), Path::new(&target));
+    config.main_path = crate::util::normalize_path(Path::new(&target)).to_string_lossy().to_string();
+    // 新主端与原 Fika / Headless 端是同一目录时（例如把旧 Headless 目录清空后重装），清掉第二端避免冲突
+    if !config.headless_path.is_empty()
+        && crate::util::same_location(Path::new(&config.main_path), Path::new(&config.headless_path))
+    {
+        config.headless_path.clear();
+        config.headless_enabled = false;
+    }
+    save_config(paths, &config).await?;
+    summary["mainSet"] = json!(true);
+    summary["previousMain"] = json!(if changed { previous } else { String::new() });
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let installer = state.installer.clone();
+    let paths = state.paths.clone();
     let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
-        installer
-            .install(&token, move |message| {
+        let mut summary = installer
+            .install(&token, {
                 let job = job.clone();
-                tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+                move |message| {
+                    let job = job.clone();
+                    tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+                }
             })
-            .await
+            .await?;
+        adopt_installed_main(&paths, &mut summary).await?;
+        crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
+        Ok(summary)
     })
     .await;
     Ok(json!({ "jobId": job_id }))
+}
+
+fn main_adopted_message(summary: &Value) -> String {
+    let target = summary.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    if summary.get("mainSet").and_then(|v| v.as_bool()) != Some(true) {
+        return format!("文件已安装到 {target}，但没有识别到 SPT 服务端，未设为主端。请在「设置 → 目录」中检查。");
+    }
+    match summary.get("previousMain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        Some(previous) => format!("已把主端从 {previous} 切换为 {target}。原目录的文件保持不变。"),
+        None => format!("已设为主端：{target}"),
+    }
+}
+
+/// 查找本机已安装的 SPT（官方安装器装完后，或用户不记得装在哪里时使用）。
+#[tauri::command]
+pub async fn spt_find_installs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let found = tokio::task::spawn_blocking(|| crate::discover::scan(&crate::discover::default_roots()))
+        .await
+        .map_err(|e| AppError::new(format!("查找失败：{e}")))?;
+    let mut items = Vec::new();
+    for (dir, kind) in found {
+        let text = dir.to_string_lossy().to_string();
+        let detected = detect_project(&text).await;
+        let is_main = !config.main_path.is_empty() && crate::util::same_location(&dir, Path::new(&config.main_path));
+        let is_headless =
+            !config.headless_path.is_empty() && crate::util::same_location(&dir, Path::new(&config.headless_path));
+        items.push(json!({
+            "path": text,
+            "legacy": kind == crate::discover::InstallKind::Legacy,
+            "sptVersion": detected.spt_version,
+            "buildType": detected.build_type,
+            "isFika": detected.is_fika,
+            "isHeadless": detected.is_headless,
+            "createdMs": crate::discover::created_ms(&dir),
+            "isMain": is_main,
+            "isHeadlessSide": is_headless,
+        }));
+    }
+    // 最近创建的排在前面（刚用官方安装器装好的通常就是第一个）
+    items.sort_by_key(|v| -v.get("createdMs").and_then(|x| x.as_i64()).unwrap_or(0));
+    Ok(json!({ "items": items }))
 }
 
 #[tauri::command]
@@ -1914,6 +1994,7 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
     let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let net = state.net.clone();
+    let paths = state.paths.clone();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         let log = {
             let job = job.clone();
@@ -1945,7 +2026,10 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
             })
             .await;
         installer.discard(&token).await;
-        result
+        let mut summary = result?;
+        adopt_installed_main(&paths, &mut summary).await?;
+        crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
+        Ok(summary)
     })
     .await;
     Ok(json!({ "jobId": job_id }))
@@ -2393,4 +2477,58 @@ pub fn dummy_path() -> PathBuf {
 
 pub fn dummy_exists(path: &Path) -> bool {
     path_exists(path)
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    use super::*;
+
+    fn fake_spt(dir: &Path) {
+        std::fs::create_dir_all(dir.join("BepInEx/plugins")).unwrap();
+        std::fs::create_dir_all(dir.join("SPT_Runtime")).unwrap();
+        std::fs::write(dir.join("EscapeFromTarkov.exe"), b"").unwrap();
+        std::fs::write(dir.join("SPT_Runtime/SPT.Server.exe"), b"").unwrap();
+    }
+
+    /// 安装 SPT 完成后写入主端（v2.15 及以前只提示「已设为主端」却没有写配置）
+    #[tokio::test]
+    async fn installed_spt_becomes_main() {
+        let base = std::env::temp_dir().join(format!("spt-mm-adopt-{}", crate::util::uid()));
+        let paths = crate::paths::Paths::new(base.clone(), base.join("data"));
+        let first = base.join("SPT-A");
+        let second = base.join("SPT-B");
+        fake_spt(&first);
+        fake_spt(&second);
+
+        // 没有主端 → 设为主端
+        let mut summary = json!({ "target": first.to_string_lossy() });
+        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        assert_eq!(summary["mainSet"], json!(true));
+        assert_eq!(summary["previousMain"], json!(""));
+        let config = load_config(&paths).await;
+        assert!(crate::util::same_location(Path::new(&config.main_path), &first));
+        assert!(main_adopted_message(&summary).starts_with("已设为主端"));
+
+        // 已有主端、Fika 端恰好是新目录 → 切换主端并带回原目录，清掉冲突的 Fika 端
+        let mut config = load_config(&paths).await;
+        config.headless_path = second.to_string_lossy().to_string();
+        save_config(&paths, &config).await.unwrap();
+        let mut summary = json!({ "target": second.to_string_lossy() });
+        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        assert!(summary["previousMain"].as_str().unwrap().ends_with("SPT-A"));
+        let config = load_config(&paths).await;
+        assert!(crate::util::same_location(Path::new(&config.main_path), &second));
+        assert!(config.headless_path.is_empty());
+        assert!(main_adopted_message(&summary).starts_with("已把主端从"));
+
+        // 识别不到服务端 → 不改配置，如实说明
+        let bare = base.join("NoServer");
+        std::fs::create_dir_all(&bare).unwrap();
+        let mut summary = json!({ "target": bare.to_string_lossy() });
+        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        assert_eq!(summary["mainSet"], json!(false));
+        assert!(crate::util::same_location(Path::new(&load_config(&paths).await.main_path), &second));
+        assert!(main_adopted_message(&summary).contains("未设为主端"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

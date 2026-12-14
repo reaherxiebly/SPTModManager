@@ -43,9 +43,11 @@
     const family = /^(\d+)\.(\d+)\.x$/i.exec(text || '');
     return family ? { min: [+family[1], +family[2], 0], max: [+family[1], +family[2] + 1, 0] } : null;
   }
+  // 与 compat.rs 一致：ranges 缺失或为空数组时回退到 min / max 本身
+  const rangesOf = compat => (Array.isArray(compat.ranges) && compat.ranges.length ? compat.ranges : [compat]);
   function compatFits(compat, target) {
     if (!compat || !target) return null;
-    const ranges = compat.ranges || [compat];
+    const ranges = rangesOf(compat);
     if (!target.version) {
       // Knowing only the series cannot prove that the installed patch is supported.
       const possible = ranges.some(r => (!r.max || cmpVer(r.max, target.min) > 0 || (!r.maxExclusive && !cmpVer(r.max, target.min))) && (!r.min || cmpVer(r.min, target.max) < 0));
@@ -58,7 +60,7 @@
   // 'other' = 跨系列（如 4.0 / 5.0 的模组装到 4.1），null = 约束或目标未知
   function compatLevel(compat, target) {
     if (!compat || !target) return null;
-    const ranges = compat.ranges || [compat];
+    const ranges = rangesOf(compat);
     if (target.version && compatFits(compat, target) === true) return 'exact';
     const lo = target.version ? [target.version[0], target.version[1], 0] : target.min;
     const hi = target.version ? [target.version[0], target.version[1] + 1, 0] : target.max;
@@ -66,9 +68,9 @@
     const hit = ranges.some(r => (!r.max || cmpVer(r.max, lo) > 0 || (!r.maxExclusive && !cmpVer(r.max, lo))) && (!r.min || cmpVer(r.min, hi) < 0));
     return hit ? 'series' : 'other';
   }
-  // "4.1.5" / "4.1.x" → "4.1.x"
+  // "4.1.5" / "4.1.x" / "v4.1.5" / "SPT 4.1.5" → "4.1.x"（与 compat.rs 的 series_label / norm_ver 一致，不要求从开头匹配）
   function seriesOf(text) {
-    const m = /^(\d+)\.(\d+)(?:\.(\d+|x))?/i.exec(String(text || ''));
+    const m = /(\d+)\.(\d+)/.exec(String(text || ''));
     return m ? `${m[1]}.${m[2]}.x` : '';
   }
   const api = { cmpVer, parseSptRange, projectFamily, compatFits, compatLevel, seriesOf };

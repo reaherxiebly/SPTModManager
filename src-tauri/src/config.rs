@@ -131,7 +131,7 @@ pub fn project_from_config(config: &Config, which: &str) -> Option<Project> {
     if which == "headless" && !config.headless_path.is_empty() {
         return Some(Project {
             id: "headless".to_string(),
-            name: "Fika / Headless 端".to_string(),
+            name: "Fika 端".to_string(),
             path: config.headless_path.clone(),
             kind: "headless".to_string(),
         });

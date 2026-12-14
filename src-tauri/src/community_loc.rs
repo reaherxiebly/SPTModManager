@@ -127,7 +127,12 @@ impl CommunityLocalization {
                 }
             }
         }
-        for base in ["SPT_Runtime", "SPT"] {
+        // 只列服务端实际加载的那个目录（含 SPT.Server.exe 的 SPT_Runtime 或 SPT），装错位置的模组不会生效
+        let bases: Vec<&str> = match crate::detect::server_exe_base(Path::new(root)) {
+            Some(base) => vec![base],
+            None => crate::detect::SERVER_BASES.to_vec(),
+        };
+        for base in bases {
             let mods = Path::new(root).join(base).join("user").join("mods");
             let Ok(mut entries) = tokio::fs::read_dir(&mods).await else { continue };
             while let Ok(Some(entry)) = entries.next_entry().await {
@@ -223,13 +228,8 @@ impl CommunityLocalization {
                 }
             }
 
-            let mut base = String::new();
-            for candidate in ["SPT_Runtime", "SPT"] {
-                if Path::new(root).join(candidate).join("SPT.Server.exe").exists() {
-                    base = candidate.to_string();
-                    break;
-                }
-            }
+            // 与 detect::server_base_name 一致：以含 SPT.Server.exe 的目录为准
+            let base = crate::detect::server_exe_base(Path::new(root)).unwrap_or("").to_string();
 
             let mut files: Vec<FilePlan> = Vec::new();
             let mut ignored: Vec<String> = Vec::new();

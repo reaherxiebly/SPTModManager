@@ -51,6 +51,9 @@ pub struct InstallResult {
     pub client_keys: Vec<String>,
     #[serde(rename = "patcherKeys")]
     pub patcher_keys: Vec<String>,
+    /// 目标目录没有 SPT 服务端（纯客户端的 Fika 端），整体安装时只写入了客户端部分
+    #[serde(rename = "skippedServer")]
+    pub skipped_server: bool,
 }
 
 // ---------------------------------------------------------------- 解压
@@ -181,13 +184,13 @@ fn friendly_extract_error(detail: &str, has_7z: bool) -> String {
     let lower = detail.to_lowercase();
     let short: String = detail.chars().take(500).collect();
     if lower.contains("password") || lower.contains("passphrase") || lower.contains("encrypt") {
-        return "压缩包已加密（需要密码），无法自动解压。请用解压软件输入密码解压后，把解压出的文件夹拖入「安装」页。"
+        return "压缩包已加密（需要密码），无法自动解压。请用解压软件输入密码解压后，把解压出的文件夹拖进管理器窗口（任意页面）。"
             .to_string();
     }
     let hint_7z = if has_7z { "" } else { "安装 7-Zip（www.7-zip.org）后管理器会自动调用它重试；" };
     if lower.contains("unsupported") || lower.contains("not supported") || lower.contains("unknown compression") {
         return format!(
-            "系统自带的解压组件不支持该压缩包的格式或压缩算法。{hint_7z}也可以手动解压后把文件夹拖入「安装」页。（{short}）"
+            "系统自带的解压组件不支持该压缩包的格式或压缩算法。{hint_7z}也可以手动解压后把文件夹拖进管理器窗口（任意页面）。（{short}）"
         );
     }
     if lower.contains("unrecognized archive")
@@ -203,7 +206,7 @@ fn friendly_extract_error(detail: &str, has_7z: bool) -> String {
             "压缩包无法识别或已损坏（可能下载不完整）。请删除后重新下载；{hint_7z}仍失败可手动解压后把文件夹拖入。（{short}）"
         );
     }
-    format!("解压失败：{short}。{hint_7z}也可以手动解压后把文件夹拖入「安装」页。")
+    format!("解压失败：{short}。{hint_7z}也可以手动解压后把文件夹拖进管理器窗口（任意页面）。")
 }
 
 fn is_unsafe_archive_path(name: &str) -> bool {
@@ -539,10 +542,21 @@ fn useful_hint(hint: &Option<String>) -> Option<String> {
 
 fn dll_role_of_bytes(bytes: &[u8]) -> DllRole {
     static MANAGED: Lazy<regex::bytes::Regex> = Lazy::new(|| regex::bytes::Regex::new(r"BSJB").unwrap());
-    static SERVER: Lazy<regex::bytes::Regex> =
-        Lazy::new(|| regex::bytes::Regex::new(r"SPTarkov\.Server\.Core|SPTarkov\.DI\b").unwrap());
+    // 服务端程序集：4.x 引用 SPTarkov.*，5.0 起项目改名后引用 SPTushonka.*
+    static SERVER: Lazy<regex::bytes::Regex> = Lazy::new(|| {
+        regex::bytes::Regex::new(r"(?:SPTarkov|SPTushonka)\.(?:Server\.Core|DI\b)").unwrap()
+    });
+    // BepInEx 5 补丁：静态 TargetDLLs + Mono.Cecil
     static TARGETS: Lazy<regex::bytes::Regex> = Lazy::new(|| regex::bytes::Regex::new(r"TargetDLLs").unwrap());
     static CECIL: Lazy<regex::bytes::Regex> = Lazy::new(|| regex::bytes::Regex::new(r"Mono\.Cecil").unwrap());
+    // BepInEx 6 补丁（5.0 IL2CPP）：引用 BepInEx.Preloader.Core，类继承 BasePatcher，
+    // 用 [PatcherPluginInfo] 与 [TargetAssembly] / [TargetType] 声明
+    static PRELOADER6: Lazy<regex::bytes::Regex> =
+        Lazy::new(|| regex::bytes::Regex::new(r"BepInEx\.Preloader\.Core").unwrap());
+    static PATCHER6: Lazy<regex::bytes::Regex> = Lazy::new(|| {
+        regex::bytes::Regex::new(r"BasePatcher|PatcherPluginInfoAttribute|TargetAssemblyAttribute|TargetTypeAttribute")
+            .unwrap()
+    });
     static CLIENT: Lazy<regex::bytes::Regex> =
         Lazy::new(|| regex::bytes::Regex::new(r"BepInEx|UnityEngine|Assembly-CSharp").unwrap());
     if !MANAGED.is_match(bytes) {
@@ -551,7 +565,7 @@ fn dll_role_of_bytes(bytes: &[u8]) -> DllRole {
     if SERVER.is_match(bytes) {
         return DllRole::Server;
     }
-    if TARGETS.is_match(bytes) && CECIL.is_match(bytes) {
+    if (TARGETS.is_match(bytes) && CECIL.is_match(bytes)) || (PRELOADER6.is_match(bytes) && PATCHER6.is_match(bytes)) {
         return DllRole::Patcher;
     }
     if CLIENT.is_match(bytes) {
@@ -591,9 +605,10 @@ async fn collect_plugins(dir: &Path, out: &mut Collect) {
     }
 }
 
+/// 补丁可以是单个 DLL，也可以是文件夹（如 `WTT-ContentBackportPatcher\`），与插件一样整项记录。
 async fn collect_patchers(dir: &Path, out: &mut Collect) {
     for e in list_entries(dir).await {
-        if !e.is_dir && !is_doc(&e) {
+        if !is_doc(&e) {
             out.patcher_keys.push(e.name);
         }
     }
@@ -884,7 +899,7 @@ async fn classify(
                         if let Some(previous) = owner.get(&normalized) {
                             if previous != &d.name {
                                 return Err(AppError::new(format!(
-                                    "压缩包内包含多个可选版本（「{previous}」与「{}」都含有 {key}），无法判断该装哪一个。请先解压，按作者说明选择需要的文件夹，再把它拖入「安装」页。",
+                                    "压缩包内包含多个可选版本（「{previous}」与「{}」都含有 {key}），无法判断该装哪一个。请先解压，按作者说明选择需要的文件夹，再把它拖进管理器窗口（任意页面）。",
                                     d.name
                                 )));
                             }
@@ -1176,6 +1191,19 @@ pub fn part_side(rel_base: &str) -> &'static str {
     }
 }
 
+/// 目标目录必须有 SPT 服务端（`SPT_Runtime\SPT.Server.exe` 或 `SPT\SPT.Server.exe`）才能安装服务端组件。
+pub fn require_server_dir(root: &Path, side_name: &str) -> AppResult<()> {
+    if crate::detect::server_exe_base(root).is_some() {
+        return Ok(());
+    }
+    let side = if side_name.is_empty() { "目标目录" } else { side_name };
+    Err(AppError::new(format!(
+        "{side}（{}）没有 SPT 服务端（未找到 SPT_Runtime\\SPT.Server.exe 或 SPT\\SPT.Server.exe），不能安装服务端组件。\
+         只用于联机的客户端目录请只安装客户端部分，服务端模组装到有服务端的那一端。",
+        root.display()
+    )))
+}
+
 /// 安装分析结果到指定端，写入安装清单。
 pub async fn install_to_project(
     paths: &Paths,
@@ -1198,11 +1226,23 @@ pub async fn install_to_project_filtered(
     extra: &Value,
     component_filter: Option<&str>,
 ) -> AppResult<InstallResult> {
-    let filter = match component_filter {
+    let mut filter = match component_filter {
         Some("server") => Some("server"),
         Some("client") => Some("client"),
         _ => None,
     };
+    let root = PathBuf::from(&project.path);
+    // 整体安装到没有服务端的目录（只用于联机的 Fika 客户端）时，自动只装客户端部分，
+    // 避免多端安装时主端写完、Fika 端报错留下半装状态。
+    let mut skipped_server = false;
+    if filter.is_none()
+        && crate::detect::server_exe_base(&root).is_none()
+        && analysis.parts.iter().any(|part| part_side(&part.rel_base) == "server")
+        && analysis.parts.iter().any(|part| part_side(&part.rel_base) == "client")
+    {
+        filter = Some("client");
+        skipped_server = true;
+    }
     let selected_parts: Vec<&Part> = analysis
         .parts
         .iter()
@@ -1218,7 +1258,10 @@ pub async fn install_to_project_filtered(
             _ => "压缩包没有可安装的组件",
         }));
     }
-    let root = PathBuf::from(&project.path);
+    // 服务端组件只能装进已有服务端的目录；否则会凭空建出没人读取的 SPT_Runtime\user\mods，之后版本也会被误判
+    if selected_parts.iter().any(|part| part_side(&part.rel_base) == "server") {
+        require_server_dir(&root, &project.name)?;
+    }
     let base = server_base_name(&root).await;
     let mut written: Vec<String> = Vec::new();
     for part in selected_parts {
@@ -1355,7 +1398,7 @@ pub async fn install_to_project_filtered(
     if filter.is_none() && manifest.get("forgeId").and_then(|v| v.as_u64()).is_some() {
         let forge_id = manifest["forgeId"].clone();
         let Ok(mut entries) = tokio::fs::read_dir(&manifest_dir).await else {
-            return Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys));
+            return Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys, skipped_server));
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -1391,7 +1434,7 @@ pub async fn install_to_project_filtered(
             let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
-    Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys))
+    Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys, skipped_server))
 }
 
 fn result_from_keys(
@@ -1400,6 +1443,7 @@ fn result_from_keys(
     server_keys: Vec<String>,
     client_keys: Vec<String>,
     patcher_keys: Vec<String>,
+    skipped_server: bool,
 ) -> InstallResult {
     InstallResult {
         files_written: written.len(),
@@ -1407,6 +1451,7 @@ fn result_from_keys(
         server_keys,
         client_keys,
         patcher_keys,
+        skipped_server,
     }
 }
 
@@ -1697,6 +1742,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&paths.app_dir);
         assert_eq!(a.client_keys, vec!["Inner.dll"]);
         assert!(a.notes.iter().any(|n| n.contains("Inner-1.0.zip")));
+    }
+
+    #[test]
+    fn dll_roles_for_spt_5_and_bepinex_6() {
+        // 5.0 改名后的服务端引用
+        assert_eq!(dll_role_of_bytes(b"MZ..BSJB..SPTushonka.Server.Core\0..."), DllRole::Server);
+        assert_eq!(dll_role_of_bytes(b"MZ..BSJB..SPTushonka.DI\0..."), DllRole::Server);
+        // 5.0 客户端插件引用 SPTushonka.Core / Custom，仍是插件
+        assert_eq!(dll_role_of_bytes(b"MZ..BSJB..SPTushonka.Core\0BepInEx\0UnityEngine"), DllRole::Client);
+        // BepInEx 6 补丁
+        assert_eq!(
+            dll_role_of_bytes(b"MZ..BSJB..BepInEx.Preloader.Core\0BasePatcher\0TargetAssemblyAttribute\0BepInEx.Core"),
+            DllRole::Patcher
+        );
+        // BepInEx 6 插件（不引用 Preloader.Core）不能当成补丁
+        assert_eq!(dll_role_of_bytes(b"MZ..BSJB..BepInEx.Unity.IL2CPP\0BasePlugin\0UnityEngine"), DllRole::Client);
+        assert_eq!(dll_role_of_bytes(PATCHER), DllRole::Patcher);
+        assert_eq!(dll_role_of_bytes(SERVER), DllRole::Server);
+    }
+
+    #[tokio::test]
+    async fn patcher_folders_are_collected() {
+        let a = run(
+            &[
+                ("BepInEx/patchers/WTT-ContentBackportPatcher/WTT.Patcher.dll", PATCHER),
+                ("BepInEx/patchers/Single.dll", PATCHER),
+                ("BepInEx/plugins/WTT.dll", CLIENT),
+            ],
+            "WTT",
+        )
+        .await
+        .unwrap();
+        assert_eq!(a.patcher_keys, vec!["Single.dll", "WTT-ContentBackportPatcher"]);
+        assert_eq!(a.client_keys, vec!["WTT.dll"]);
+    }
+
+    #[tokio::test]
+    async fn server_parts_need_a_server_dir() {
+        let paths = test_paths();
+        let dir = layout(&paths, &[("SPT/user/mods/Foo/Foo.dll", SERVER), ("BepInEx/plugins/Foo.Client.dll", CLIENT)]);
+        let analysis = analyze_extract(&paths, &dir, "Foo").await.unwrap();
+        let target = paths.app_dir.join("game");
+        std::fs::create_dir_all(target.join("BepInEx")).unwrap();
+        let project = Project {
+            id: "headless".into(),
+            path: target.to_string_lossy().into(),
+            name: "Fika 端".into(),
+            kind: "headless".into(),
+        };
+        // 明确只装服务端：拒绝
+        let err = install_to_project_filtered(&paths, &analysis, &project, "", "Foo.zip", &json!({}), Some("server")).await.unwrap_err();
+        assert!(err.error.contains("没有 SPT 服务端"), "{}", err.error);
+        assert!(!target.join("SPT_Runtime").exists(), "不能凭空创建 SPT_Runtime");
+        // 整包安装：自动只装客户端部分，并在结果里标记
+        let res = install_to_project(&paths, &analysis, &project, "", "Foo.zip", &json!({})).await.unwrap();
+        assert!(res.skipped_server);
+        assert!(target.join("BepInEx/plugins/Foo.Client.dll").exists());
+        assert!(!target.join("SPT_Runtime").exists() && !target.join("SPT").exists());
+        // 有服务端后可以整包安装，服务端模组进 SPT\user\mods
+        std::fs::create_dir_all(target.join("SPT")).unwrap();
+        std::fs::write(target.join("SPT/SPT.Server.exe"), b"").unwrap();
+        install_to_project(&paths, &analysis, &project, "", "Foo.zip", &json!({})).await.unwrap();
+        assert!(target.join("SPT/user/mods/Foo/Foo.dll").exists());
+        assert!(!target.join("SPT_Runtime").exists());
+        let _ = std::fs::remove_dir_all(&paths.app_dir);
     }
 
     #[test]

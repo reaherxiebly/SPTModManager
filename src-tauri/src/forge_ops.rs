@@ -188,7 +188,7 @@ pub async fn perform_forge_install(
                 &install_extra,
             )
             .await?;
-            per.push(json!({ "project": project.id, "filesWritten": result.files_written }));
+            per.push(json!({ "project": project.id, "filesWritten": result.files_written, "skippedServer": result.skipped_server }));
         }
         Ok(json!({
             "ok": true,

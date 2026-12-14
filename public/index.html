@@ -32,7 +32,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/vendor/m3e/fallback-tokens.css">
-<link rel="stylesheet" href="/styles.css?v=3.2.0">
+<link rel="stylesheet" href="/styles.css?v=2.16.0">
 <script type="module" src="/vendor/m3e/m3e.js"></script>
 </head>
 <body>
@@ -75,20 +75,23 @@
       </span>
       <div class="brand-copy">
         <h1 class="brand-text">SPT 模组管理器</h1>
-        <span class="brand-ver" id="brandVer">v2.14+</span>
+        <span class="brand-ver" id="brandVer"></span>
       </div>
     </div>
     <nav id="nav" aria-label="页面导航">
-      <!-- 顺序即使用流程：先完成准备工作，再安装模组、管理模组 -->
-      <div class="nav-label">准备工作</div>
-      <button data-page="setup"><svg class="ni"><use href="#i-download"/></svg><span class="nl">安装 SPT</span></button>
-      <button data-page="settings"><svg class="ni"><use href="#i-gear"/></svg><span class="nl">设置</span></button>
-      <div class="nav-label nav-divider">游戏与模组</div>
+      <!-- 概览在最上；环境（安装 SPT、Fika）→ 模组 → 设置 -->
       <button data-page="overview" class="active"><svg class="ni"><use href="#i-dash"/></svg><span class="nl">概览 / 启动</span></button>
+      <div class="nav-label nav-divider">环境</div>
+      <button data-page="setup"><svg class="ni"><use href="#i-download"/></svg><span class="nl">安装 SPT</span></button>
+      <button data-page="fika"><svg class="ni"><use href="#i-users"/></svg><span class="nl">Fika 联机</span></button>
+      <div class="nav-label nav-divider">模组</div>
       <button data-page="install"><svg class="ni"><use href="#i-package"/></svg><span class="nl">模组安装</span></button>
       <button data-page="mods" id="navModsBtn"><svg class="ni"><use href="#i-layers"/></svg><span class="nl">模组管理</span><span class="cnt" id="cntModsTotal"></span></button>
       <button data-page="forge"><svg class="ni"><use href="#i-globe"/></svg><span class="nl">在线模组库</span></button>
+      <button data-page="lang"><svg class="ni"><use href="#i-lang"/></svg><span class="nl">汉化</span></button>
       <button data-page="history"><svg class="ni"><use href="#i-clock"/></svg><span class="nl">安装记录</span></button>
+      <div class="nav-label nav-divider"></div>
+      <button data-page="settings"><svg class="ni"><use href="#i-gear"/></svg><span class="nl">设置</span></button>
     </nav>
     <div class="shell-foot">
       <div class="sub">SPT 4.x · 5.0 测试 · Fika · <span id="appVer"></span></div>
@@ -183,12 +186,10 @@
         </div>
 
         <div class="tab-panel setup-method-panel" data-tab-panel="setupMethod:installer">
-          <p class="analysis">官方安装器会从本机的正版 EFT 复制游戏、下载降级补丁，并安装匹配版本的 SPT。运行后在安装器里选择一个新的空文件夹（官方推荐 C:\Games\SPT）；安装器本身由管理器下载到工具目录，不会放进游戏目录。</p>
+          <p class="analysis">官方安装器会从本机的正版 EFT 复制游戏、下载降级补丁，并安装匹配版本的 SPT。运行后在安装器里选择一个新的空文件夹（官方推荐 C:\Games\SPT）；安装器本身由管理器下载到工具目录，不会放进游戏目录。装好后回到本窗口，管理器会在下方自动找到新装的 SPT 并设为主端。</p>
           <div class="row-flex actions-row">
             <m3e-button variant="filled" size="small" id="setupRunInstaller">下载并运行官方安装器</m3e-button>
             <m3e-button variant="tonal" size="small" id="setupDlInstaller">仅下载 SPTInstaller.exe</m3e-button>
-            <m3e-divider vertical aria-hidden="true"></m3e-divider>
-            <m3e-button variant="outlined" size="small" data-browse="mainPath">安装完成后，选择 SPT 目录…</m3e-button>
           </div>
         </div>
 
@@ -211,7 +212,7 @@
                 <option value="github">GitHub 发布页</option>
                 <option value="test">测试版</option>
               </select>
-              <select id="setupRelease" aria-label="官方 SPT 版本" style="min-width:220px"><option value="">正在读取官方版本…</option></select>
+              <select id="setupRelease" class="w-min220" aria-label="官方 SPT 版本"><option value="">正在读取官方版本…</option></select>
               <m3e-button variant="outlined" size="small" id="setupReleaseRefresh">刷新版本列表</m3e-button>
               <m3e-button variant="text" size="extra-small" id="setupReleaseNotesBtn" hidden>查看版本说明 ▾</m3e-button>
             </div>
@@ -226,8 +227,20 @@
         </div>
 
         <div class="tab-panel setup-method-panel" data-tab-panel="setupMethod:existing" hidden>
-          <p class="analysis">游戏目录里已经有 SPT（含 SPT_Runtime 或 SPT 文件夹与 BepInEx）时，直接选择该目录即可，不需要重新安装。</p>
-          <div class="row-flex actions-row"><m3e-button variant="filled" size="small" data-browse="mainPath">选择现有 SPT 目录…</m3e-button></div>
+          <p class="analysis">游戏目录里已经有 SPT（含 SPT_Runtime 或 SPT 文件夹与 BepInEx）时不需要重新安装：在下方的查找结果里点「设为主端」，没找到时点「手动选择目录…」。</p>
+        </div>
+
+        <!-- 本机已安装的 SPT：官方安装器装完后自动查找，「已装好 SPT」也用这里设为主端 -->
+        <div class="setup-found" id="setupFoundBox">
+          <div class="setup-found-head">
+            <b>本机已安装的 SPT</b>
+            <span class="analysis" id="setupFoundState" role="status"></span>
+            <span class="setup-found-actions">
+              <m3e-button variant="tonal" size="extra-small" id="setupFindBtn">查找</m3e-button>
+              <m3e-button variant="outlined" size="extra-small" data-browse="mainPath">手动选择目录…</m3e-button>
+            </span>
+          </div>
+          <div id="setupFoundList" class="prep-list"></div>
         </div>
 
         <div class="setup-status">
@@ -237,35 +250,103 @@
         <p class="ref-links">参考：<a href="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide" target="_blank" rel="noopener">官方安装指南 ↗</a><a href="https://github.com/SP-Tushonka/build/releases" target="_blank" rel="noopener">GitHub 发布页 ↗</a></p>
       </div></m3e-card>
 
-      <!-- ③ 可选组件：原「社区工具」，勾选后统一下载安装 -->
-      <m3e-card variant="outlined" class="card setup-step" id="setupExtrasCard"><div slot="content">
+      <!-- ③ SPT 官方工具与核心库（Fika 套件在「Fika 联机」页，官方中文语言库在「汉化」页） -->
+      <m3e-card variant="outlined" class="card setup-step prep-card" id="setupExtrasCard"><div slot="content">
         <div class="card-head">
-          <h2 class="step-title"><span class="step-no">3</span>可选组件<small>按需勾选，以后也可以回来添加</small></h2>
-          <m3e-button variant="outlined" size="extra-small" id="btnPrepRefresh">检查最新版本</m3e-button>
+          <h2 class="step-title"><span class="step-no">3</span>SPT 官方工具与核心库<small>可选，以后也可以回来添加</small></h2>
+          <m3e-button variant="outlined" size="extra-small" data-prep-refresh>检查最新版本</m3e-button>
         </div>
-        <div class="extras-grid">
-          <div class="extras-group">
-            <h3 class="group-title">Project Fika 联机与 Headless 套件</h3>
-            <div id="prepFikaList" class="prep-list"><div class="analysis">正在读取 GitHub 最新版本…</div></div>
-          </div>
-          <div class="extras-group">
-            <h3 class="group-title">SPT 官方工具与核心库</h3>
-            <div id="prepCoreList" class="prep-list"><div class="analysis">正在读取 GitHub 最新版本…</div></div>
-          </div>
-        </div>
+        <div id="prepCoreList" class="prep-list"><div class="analysis">正在读取 GitHub 最新版本…</div></div>
         <!-- 选择结果与「安装到」放在同一条操作栏里，和「模组安装」页的操作栏一致 -->
         <div class="extras-bar">
-          <span id="prepSelCount">勾选需要的组件后统一下载安装</span>
+          <span class="prep-sel-count">勾选需要的组件后统一下载安装</span>
           <span class="tgt-group"><span class="tb-label">安装到</span>
-            <label class="chk"><input type="checkbox" id="prepTgtMain" checked>主端</label>
-            <label class="chk htab"><input type="checkbox" id="prepTgtHeadless">Fika / Headless 端</label>
+            <label class="chk"><input type="checkbox" data-target-side="main" checked>主端</label>
+            <label class="chk htab"><input type="checkbox" data-target-side="headless">Fika 端</label>
           </span>
           <m3e-divider vertical aria-hidden="true"></m3e-divider>
-          <m3e-button variant="tonal" size="small" id="prepDownloadSel" disabled>仅下载所选</m3e-button>
-          <m3e-button variant="filled" size="small" id="prepInstallSel" disabled>安装所选组件</m3e-button>
+          <m3e-button variant="tonal" size="small" data-prep-run="download" disabled>仅下载所选</m3e-button>
+          <m3e-button variant="filled" size="small" data-prep-run="install" disabled>安装所选组件</m3e-button>
         </div>
-        <details class="more"><summary>下载与安装说明</summary><p class="analysis">组件从官方 GitHub Release 下载，支持代理、镜像和断点续传，并按目录结构安装到操作栏里勾选的端。Headless 插件和 Headless 管理器只会装到 Fika / Headless 端，其余组件装到勾选的端；Fika 官方安装器下载后会直接运行。</p><p class="ref-links">参考：<a href="https://wiki.project-fika.com/" target="_blank" rel="noopener">Fika 官方文档 ↗</a></p></details>
-        <pre id="prepProgress" class="progress-log" aria-live="polite"></pre>
+        <details class="more"><summary>下载与安装说明</summary><p class="analysis">组件从官方 GitHub Release 下载，支持代理、镜像和断点续传，并按目录结构安装到操作栏里勾选的端。</p></details>
+        <pre class="progress-log prep-progress" aria-live="polite"></pre>
+      </div></m3e-card>
+    </section>
+
+    <!-- ========== Fika 联机（Fika 端目录 → 组件 → Headless 运行方式 → 健康检查） ========== -->
+    <section class="page narrow" id="page-fika">
+      <div class="pageTitle">Fika 联机 <span>可选：联机或运行 Headless 无头客户端时才需要</span></div>
+      <m3e-card variant="outlined" class="card" id="fikaDirCard"><div slot="content">
+        <div class="card-head">
+          <h2 class="step-title"><span class="step-no">1</span>Fika 端目录</h2>
+          <span class="badges" id="fikaDirBadges"></span>
+        </div>
+        <p class="analysis">Fika 端是运行 Fika 服务端和 Headless 客户端的第二个游戏目录，可以用下方「从主端创建 Fika 端」复制出来。只用 Fika 客户端加入别人的服务器、或 Fika 服务端直接装在主端目录时，不需要设置。</p>
+        <div class="dir-path-row">
+          <span class="path unset" id="fikaDirPath">未设置（可选）</span>
+          <m3e-button variant="tonal" size="extra-small" data-browse="headlessPath">选择现有目录…</m3e-button>
+          <m3e-button variant="text" size="extra-small" data-clear-headless hidden title="不使用 Fika 端时清空此项，只管理主端">清除</m3e-button>
+        </div>
+      </div></m3e-card>
+
+      <m3e-card variant="outlined" class="card collapsible" id="instanceCard">
+          <button type="button" class="card-toggle" id="instanceCardToggle" aria-expanded="true"><span class="h2">从主端创建 Fika 端</span><span class="card-sum" id="instanceToggleHint"></span><svg class="chev"><use href="#i-chev"/></svg></button>
+          <div class="card-body"><div class="cb-clip"><div class="card-body-inner" id="instanceBody">
+            <p class="analysis">从主端复制出第二个游戏目录作为 Fika 端（Headless 实例）。目标文件夹必须为空，创建完成后会询问是否设为 Fika 端。</p>
+            <div class="row-flex">
+              <input type="text" id="instTarget" class="grow-input" placeholder="目标文件夹（必须为空）">
+              <m3e-button variant="outlined" size="small" data-browse="instTarget">选择目录…</m3e-button>
+            </div>
+            <div class="choice-list" role="radiogroup" aria-label="复制方式">
+              <label class="choice"><input type="radio" name="instMode" value="symlink" checked><span><b>软连接共享（推荐）</b><small>游戏数据（约 50 GB）与主端共享，不占额外空间；BepInEx 和 SPT_Runtime（4.0 为 SPT）单独复制，两端的模组和配置互不影响。</small></span></label>
+              <label class="choice"><input type="radio" name="instMode" value="copy"><span><b>完整复制</b><small>整体复制一份，最稳妥，但会占用完整的磁盘空间。</small></span></label>
+            </div>
+            <div class="row-flex actions-row"><m3e-button variant="filled" size="small" id="btnCreateInstance">创建实例</m3e-button></div>
+            <div id="instProgress" class="analysis scroll-box"></div>
+          </div></div></div>
+      </m3e-card>
+
+      <m3e-card variant="outlined" class="card prep-card" id="fikaExtrasCard"><div slot="content">
+        <div class="card-head">
+          <h2 class="step-title"><span class="step-no">2</span>Fika 组件<small>Project Fika 联机与 Headless 套件</small></h2>
+          <m3e-button variant="outlined" size="extra-small" data-prep-refresh>检查最新版本</m3e-button>
+        </div>
+        <div id="prepFikaList" class="prep-list"><div class="analysis">正在读取 GitHub 最新版本…</div></div>
+        <div class="extras-bar">
+          <span class="prep-sel-count">勾选需要的组件后统一下载安装</span>
+          <span class="tgt-group"><span class="tb-label">安装到</span>
+            <label class="chk"><input type="checkbox" data-target-side="main" checked>主端</label>
+            <label class="chk htab"><input type="checkbox" data-target-side="headless">Fika 端</label>
+          </span>
+          <m3e-divider vertical aria-hidden="true"></m3e-divider>
+          <m3e-button variant="tonal" size="small" data-prep-run="download" disabled>仅下载所选</m3e-button>
+          <m3e-button variant="filled" size="small" data-prep-run="install" disabled>安装所选组件</m3e-button>
+        </div>
+        <details class="more"><summary>下载与安装说明</summary><p class="analysis">组件从官方 GitHub Release 下载，支持代理、镜像和断点续传，并按目录结构安装到操作栏里勾选的端。Headless 插件和 Headless 管理器只会装到 Fika 端；Fika 官方安装器下载到 Fika 端（没有 Fika 端时为主端）目录后直接运行。</p><p class="ref-links">参考：<a href="https://wiki.project-fika.com/" target="_blank" rel="noopener">Fika 官方文档 ↗</a></p></details>
+        <pre class="progress-log prep-progress" aria-live="polite"></pre>
+      </div></m3e-card>
+
+      <m3e-card variant="outlined" class="card" id="headlessRunCard"><div slot="content">
+        <h2 class="step-title"><span class="step-no">3</span>Headless 运行方式</h2>
+        <p class="analysis" id="headlessRunHint" hidden>先在第 1 步设置 Fika 端，才能启用 Headless 客户端。</p>
+        <div class="setting-list" id="headlessOpts">
+          <div class="setting-row">
+            <div class="setting-text"><b>启用 Headless 客户端</b><span>开启后，一键启动会在服务端就绪后启动 Headless，也可以在「概览 / 启动」里单独启动；本页第 4 步显示健康检查。关闭只停用 Headless 客户端，不影响 Fika 服务端的选择和 Fika 端的模组管理。</span></div>
+            <m3e-switch id="headlessEnabled" icons="selected" aria-label="启用 Headless 客户端"></m3e-switch>
+          </div>
+          <div class="setting-row">
+            <div class="setting-text"><b>游戏退出后</b><span>主端游戏退出约 5 秒后处理 Headless 管理器和客户端；当前服务端保持运行。</span></div>
+            <select id="headlessOnGameExit" aria-label="游戏退出后"><option value="stop">自动停止 Headless</option><option value="none">保持 Headless 运行</option></select>
+          </div>
+        </div>
+      </div></m3e-card>
+
+      <m3e-card variant="outlined" class="card" id="healthCard"><div slot="content">
+        <div class="card-head">
+          <div><div class="row-flex" style="gap:8px"><h2 class="step-title"><span class="step-no">4</span>Headless 健康检查</h2><span id="healthLastBadge"></span></div><p class="analysis">检查 Fika 启动文件、配置和最近一次连接记录。只显示影响启动或托管的问题。</p></div>
+          <m3e-button variant="tonal" size="small" id="btnCheckIssues">检查启动</m3e-button>
+        </div>
+        <div id="issuesArea" aria-live="polite"></div>
       </div></m3e-card>
     </section>
 
@@ -274,9 +355,9 @@
       <div class="pageTitle">概览 / 启动</div>
       <m3e-callout variant="primary" id="ovSetupCta" hidden>
         <div class="banner-inner">
-          <div class="banner-text"><b>先选择 SPT 目录</b><span>选好已安装 SPT 的游戏目录，就能启动游戏和管理模组。</span></div>
-          <m3e-button variant="filled" size="small" data-browse="mainPath">选择 SPT 目录…</m3e-button>
-          <m3e-button variant="outlined" size="small" data-goto="setup">还没安装 SPT</m3e-button>
+          <div class="banner-text"><b>还没有设置主端</b><span>设置好装有 SPT 的游戏目录，就能启动游戏和管理模组。</span></div>
+          <m3e-button variant="filled" size="small" data-goto="setup-existing">查找已安装的 SPT</m3e-button>
+          <m3e-button variant="outlined" size="small" data-goto="setup">安装 SPT</m3e-button>
         </div>
       </m3e-callout>
 
@@ -336,41 +417,28 @@
         </div>
         <div class="warnbox" id="serverRouteHint" hidden></div>
         <div class="launch-foot">
-          <div class="launch-opts" id="headlessOpts">
-            <label class="chk"><m3e-switch id="headlessEnabled" icons="selected"></m3e-switch> 一键启动时包含 Headless</label>
-            <label class="chk">游戏退出后
-              <select id="headlessOnGameExit"><option value="stop">自动停止 Headless</option><option value="none">保持 Headless 运行</option></select>
-            </label>
-          </div>
           <details class="more"><summary>启动与停止说明</summary>
             <ul class="footnotes">
               <li id="serverRouteNote">服务端从哪一端启动取决于是否检测到 Fika。</li>
               <li>停止时先请求进程正常退出，没有响应的会被强制结束；对局中停止可能丢失未结算的进度。</li>
-              <li>「游戏退出后」只处理 Headless 管理器和客户端，当前服务端会保持运行。</li>
+              <li>是否启动 Headless、游戏退出后是否自动停止它，在「<button type="button" class="link-btn" data-goto="fika">Fika 联机</button>」页设置；当前服务端始终保持运行。</li>
             </ul>
           </details>
         </div>
       </div></m3e-card>
 
       <m3e-card variant="outlined" class="card"><div slot="content">
-        <div class="card-head"><h2>两端模组</h2><m3e-button variant="outlined" size="extra-small" data-goto="settings">更改目录</m3e-button></div>
+        <div class="card-head"><h2>模组概况</h2><m3e-button variant="outlined" size="extra-small" data-goto="settings">更改目录</m3e-button></div>
         <div class="ends" id="summaryGrid"><div class="empty"><m3e-loading-indicator></m3e-loading-indicator><span>加载中…</span></div></div>
       </div></m3e-card>
 
-      <m3e-card variant="outlined" class="card" id="healthCard"><div slot="content">
-        <div class="card-head">
-          <div><div class="row-flex" style="gap:8px"><h2>Headless 健康检查</h2><span id="healthLastBadge"></span></div><p class="analysis">检查 Fika 启动文件、配置和最近一次连接记录。只显示影响启动或托管的问题。</p></div>
-          <m3e-button variant="tonal" size="small" id="btnCheckIssues">检查启动</m3e-button>
-        </div>
-        <div id="issuesArea" aria-live="polite"></div>
-      </div></m3e-card>
     </section>
 
     <!-- ========== 设置 ========== -->
     <section class="page narrow" id="page-settings">
-      <div class="pageTitle">设置 <span>目录、Headless 实例、画面、网络与外观</span></div>
+      <div class="pageTitle">设置 <span>目录、画面、网络与外观</span></div>
       <div class="settings-stack">
-        <!-- 顺序即重要程度：目录（必填）→ 从主端创建 Headless 端 → 画面 → 网络 → 外观（个人偏好） -->
+        <!-- 顺序即重要程度：目录（必填）→ 画面 → 网络 → 外观（个人偏好）；创建 Fika 端在「Fika 联机」页 -->
         <m3e-card variant="outlined" class="card" id="dirCard"><div slot="content">
           <h2>目录</h2>
           <div class="dir-slot">
@@ -382,12 +450,12 @@
             </div>
           </div>
           <div class="dir-slot">
-            <div class="dir-head"><span class="name">Fika / Headless 端</span><span class="badges" id="headlessBadges"></span></div>
-            <span class="dir-desc">可选。运行 Fika 服务端和 Headless 客户端的第二个目录，可在下方从主端创建。只做模组管理、或 Fika 直接装在主端目录时，保持为空即可。</span>
+            <div class="dir-head"><span class="name">Fika 端</span><span class="badges" id="headlessBadges"></span></div>
+            <span class="dir-desc">可选。运行 Fika 服务端和 Headless 客户端的第二个游戏目录，可在「<button type="button" class="link-btn" data-goto="fika">Fika 联机</button>」页从主端创建。不用 Fika、或 Fika 服务端直接装在主端目录时，保持为空即可。</span>
             <div class="dir-path-row">
               <span class="path unset" id="headlessPath">未设置（可选）</span>
               <m3e-button variant="tonal" size="extra-small" data-browse="headlessPath">更改…</m3e-button>
-              <m3e-button variant="text" size="extra-small" id="btnClearHeadlessPath" hidden title="不使用 Fika / Headless 时清空此项，只管理主端">清除</m3e-button>
+              <m3e-button variant="text" size="extra-small" id="btnClearHeadlessPath" data-clear-headless hidden title="不使用 Fika 端时清空此项，只管理主端">清除</m3e-button>
             </div>
           </div>
           <div class="dir-slot">
@@ -400,22 +468,6 @@
           </div>
         </div></m3e-card>
 
-        <m3e-card variant="outlined" class="card collapsible" id="instanceCard">
-          <button type="button" class="card-toggle" id="instanceCardToggle" aria-expanded="true"><span class="h2">创建 Headless 实例</span><span class="card-sum" id="instanceToggleHint"></span><svg class="chev"><use href="#i-chev"/></svg></button>
-          <div class="card-body"><div class="cb-clip"><div class="card-body-inner" id="instanceBody">
-            <p class="analysis">从主端复制出一个 Fika / Headless 端。目标文件夹必须为空。</p>
-            <div class="row-flex">
-              <input type="text" id="instTarget" placeholder="目标文件夹（必须为空）" style="flex:1;min-width:200px">
-              <m3e-button variant="outlined" size="small" data-browse="instTarget">选择目录…</m3e-button>
-            </div>
-            <div class="choice-list" role="radiogroup" aria-label="复制方式">
-              <label class="choice"><input type="radio" name="instMode" value="symlink" checked><span><b>软连接共享（推荐）</b><small>游戏数据（约 50 GB）与主端共享，不占额外空间；BepInEx 和 SPT_Runtime 单独复制，两端的模组和配置互不影响。</small></span></label>
-              <label class="choice"><input type="radio" name="instMode" value="copy"><span><b>完整复制</b><small>整体复制一份，最稳妥，但会占用完整的磁盘空间。</small></span></label>
-            </div>
-            <div class="row-flex actions-row"><m3e-button variant="filled" size="small" id="btnCreateInstance">创建实例</m3e-button></div>
-            <div id="instProgress" class="analysis scroll-box"></div>
-          </div></div></div>
-        </m3e-card>
 
         <m3e-card variant="outlined" class="card" id="prefsCard"><div slot="content">
           <div class="card-head"><h2>画面设置</h2><span class="analysis" id="prefsSnapState"></span></div>
@@ -430,7 +482,7 @@
             </label>
             <m3e-button variant="tonal" size="extra-small" id="btnSavePrefs">立即保存快照</m3e-button>
           </div>
-          <p class="analysis">游戏退出时自动保存画质、音量、语言等设置的快照；设置了 Fika / Headless 端时，启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动（未设置时不恢复）。显示模式在这里指定后立即生效，并优先于快照。</p>
+          <p class="analysis">游戏退出时自动保存画质、音量、语言等设置的快照；设置了 Fika 端时，启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动（未设置时不恢复）。显示模式在这里指定后立即生效，并优先于快照。</p>
         </div></m3e-card>
 
         <m3e-card variant="outlined" class="card" id="netCard"><div slot="content">
@@ -539,7 +591,7 @@
         <div id="archiveActionBar">
           <div class="row-flex">
             <span id="archiveSelCount" role="status">未选择压缩包</span>
-            <span class="tgt-group"><span class="tb-label">安装到</span><label class="chk"><input type="checkbox" id="tgtMain" checked>主端</label><label class="chk" id="tgtHeadlessWrap"><input type="checkbox" id="tgtHeadless">Fika / Headless 端</label></span>
+            <span class="tgt-group"><span class="tb-label">安装到</span><label class="chk"><input type="checkbox" id="tgtMain" data-target-side="main" checked>主端</label><label class="chk htab" id="tgtHeadlessWrap"><input type="checkbox" id="tgtHeadless" data-target-side="headless">Fika 端</label></span>
             <span class="bar-actions">
               <button class="primary" id="btnInstallChecked">安装选中</button>
               <m3e-divider vertical aria-hidden="true"></m3e-divider>
@@ -561,10 +613,6 @@
         <div class="seg seg-tabs" role="tablist" data-tabs="forgeMode" aria-label="搜索内容">
           <button type="button" role="tab" data-tab="mods" class="active" aria-selected="true"><svg class="ic"><use href="#i-layers"/></svg>模组</button>
           <button type="button" role="tab" data-tab="lang" aria-selected="false"><svg class="ic"><use href="#i-lang"/></svg>语言与汉化</button>
-        </div>
-        <div class="tb-right tab-panel" data-tab-panel="forgeMode:lang" hidden>
-          <label class="chk tb-field">汉化安装到 <select id="languageProject" aria-label="汉化安装目标"><option value="main">主端</option><option value="headless">Fika / Headless 端</option></select></label>
-          <m3e-button variant="outlined" size="extra-small" id="languageRefresh">重新扫描</m3e-button>
         </div>
       </div>
       <m3e-card variant="outlined" class="card"><div slot="content">
@@ -604,7 +652,7 @@
               <m3e-assist-chip data-lang-kw="Suntion">Suntion</m3e-assist-chip>
             </m3e-chip-set>
           </div>
-          <p class="analysis">搜索汉化模组和汉化前置，在结果里选择版本安装。SPT 本体的官方中文语言库与 SuntionCore 核心库在<button type="button" class="link-btn" data-goto="setup-extras">安装 SPT → 可选组件</button>中安装。</p>
+          <p class="analysis">搜索汉化模组和汉化前置，在结果里选择版本安装。官方中文语言库、汉化文本包导入与恢复在「<button type="button" class="link-btn" data-goto="lang">汉化</button>」页。</p>
         </div>
         <div class="pager-row">
           <span class="analysis" id="forgePageInfo" role="status"></span>
@@ -619,16 +667,30 @@
         <div id="forgeResults" aria-busy="false"><div class="empty">输入关键词搜索，或直接浏览（默认按下载量排序）</div></div>
       </div></m3e-card>
 
-      <m3e-card variant="outlined" class="card collapsible collapsed tab-panel" data-collapsible="compat" data-collapsed-default="1" data-tab-panel="forgeMode:mods">
-        <button type="button" class="card-toggle" aria-expanded="false"><span class="h2">已安装模组兼容性检查</span><span class="card-sum">对照 Forge 数据，检查两端已安装的模组是否适配当前 SPT 与 Fika</span><svg class="chev"><use href="#i-chev"/></svg></button>
-        <div class="card-body"><div class="cb-clip"><div class="card-body-inner">
-          <m3e-button variant="tonal" size="small" id="btnCompatCheck">开始检查</m3e-button>
-          <div id="compatResults"></div>
-        </div></div></div>
-      </m3e-card>
 
-      <!-- 汉化工具（原「语言与汉化」页）：链接安装 / 社区文本包 / JSON 合并 / 记录 -->
-      <m3e-card variant="outlined" class="card tab-panel" id="langToolsCard" data-tab-panel="forgeMode:lang" hidden><div slot="content">
+    </section>
+
+    <!-- ========== 汉化（官方中文语言库 + 社区汉化工具；汉化模组搜索在「在线模组库」） ========== -->
+    <section class="page" id="page-lang">
+      <div class="pageTitle">汉化 <span>官方中文语言库、社区汉化包与 JSON 语言包</span></div>
+      <div class="page-toolbar">
+        <div class="tb-right">
+          <label class="chk tb-field">汉化安装到 <select id="languageProject" aria-label="汉化安装目标"><option value="main">主端</option><option value="headless" class="htab">Fika 端</option></select></label>
+          <m3e-button variant="outlined" size="extra-small" id="languageRefresh">重新扫描</m3e-button>
+          <m3e-button variant="tonal" size="extra-small" data-goto="forge-lang">在线搜索汉化模组</m3e-button>
+        </div>
+      </div>
+      <m3e-card variant="outlined" class="card" id="zhOfficialCard"><div slot="content">
+        <div class="card-head">
+          <h2>SPT 官方中文语言库</h2>
+          <span class="row-flex"><label class="chk"><input type="checkbox" id="prepZhTw"> 含繁体</label><m3e-button variant="filled" size="small" id="zhOfficialInstall">安装 / 更新</m3e-button></span>
+        </div>
+        <p class="analysis">从官方仓库（<span class="mono">SP-Tushonka/server-csharp</span>）拉取最新的简体中文语言文件，写入「汉化安装到」所选的端。替换前自动备份，可在下方「记录与恢复」中撤销。</p>
+        <pre class="progress-log" id="zhOfficialProgress" aria-live="polite"></pre>
+      </div></m3e-card>
+
+      <!-- 汉化工具：链接安装 / 社区文本包 / JSON 合并 / 记录 -->
+      <m3e-card variant="outlined" class="card" id="langToolsCard"><div slot="content">
         <div class="card-head">
           <h2>汉化工具</h2>
           <div class="seg seg-tabs" role="tablist" data-tabs="lang" aria-label="汉化方式">
@@ -640,7 +702,7 @@
         </div>
 
         <div class="tab-panel" data-tab-panel="lang:link">
-          <p class="analysis">粘贴 GitHub、Forge 模组页、网盘分享页或文件直链，会自动判断是汉化前置模组还是文本包，再安装到上方所选的端。</p>
+          <p class="analysis">粘贴 GitHub、Forge 模组页、网盘分享页或文件直链，会自动判断是汉化前置模组还是文本包，再安装到页面顶部「汉化安装到」所选的端。</p>
           <div class="url-dl-bar">
             <input type="text" id="langDirectUrl" placeholder="粘贴 GitHub / Forge / 网盘或汉化文件直链…" aria-label="汉化下载链接">
             <m3e-button variant="filled" size="small" id="langUrlInstall">下载并安装</m3e-button>
@@ -655,8 +717,8 @@
           <label for="communitySource">下载好的文件、压缩包或解压后的文件夹</label>
           <div class="row-flex"><input type="text" id="communitySource" style="flex:1" placeholder="支持 JSON / JSONC / ZIP / 7Z / RAR"><m3e-button variant="outlined" size="small" id="communityPick">选择文件…</m3e-button><m3e-button variant="outlined" size="small" data-browse="communitySource">选择目录…</m3e-button></div>
           <label for="communityMode">安装方式</label>
-          <select id="communityMode" style="width:100%"><option value="structured">按压缩包目录安装（自带 BepInEx / SPT / user 结构）</option><option value="folder">导入到指定汉化文件夹（散装 JSON / JSONC）</option></select>
-          <div id="communityFolderFields" hidden><select id="communityFolders" style="width:100%;margin-top:8px" aria-label="已发现的汉化目录"><option value="">扫描已安装的汉化前置目录</option></select><input type="text" id="communityFolder" style="width:100%;margin-top:8px" placeholder="相对游戏根目录，例如 BepInEx/plugins/zh-cn" aria-label="汉化文件夹"><p class="analysis">目录按本机安装情况识别，前置是否适配以作者原帖为准。F12 文本放在对应的 zh-cn 插件目录；Simple Translator 文本放在该模组的 db/locales/ch 中。</p></div>
+          <select id="communityMode" class="w-full"><option value="structured">按压缩包目录安装（自带 BepInEx / SPT / user 结构）</option><option value="folder">导入到指定汉化文件夹（散装 JSON / JSONC）</option></select>
+          <div id="communityFolderFields" hidden><select id="communityFolders" class="w-full mt-8" aria-label="已发现的汉化目录"><option value="">扫描已安装的汉化前置目录</option></select><input type="text" id="communityFolder" class="w-full mt-8" placeholder="相对游戏根目录，例如 BepInEx/plugins/zh-cn" aria-label="汉化文件夹"><p class="analysis">目录按本机安装情况识别，前置是否适配以作者原帖为准。F12 文本放在对应的 zh-cn 插件目录；Simple Translator 文本放在该模组的 db/locales/ch 中。</p></div>
           <p class="analysis">保留作者的文件名、注释和目录结构。先预览每个文件的安装位置；覆盖前会备份，撤销时恢复原文并删除本次新增的文件。安装前请退出游戏、服务端和启动器。</p>
           <div class="row-flex actions-row"><m3e-button variant="tonal" size="small" id="communityPreview">预览安装位置</m3e-button><m3e-button variant="filled" size="small" id="communityApply" disabled>备份并安装</m3e-button></div>
           <div id="communityChanges" class="scroll-box" role="status"></div><pre id="communityProgress" class="progress-log" aria-live="polite"></pre>
@@ -665,8 +727,8 @@
         <div class="tab-panel" data-tab-panel="lang:json" hidden>
           <p class="analysis">只替换目标文件里已有的文字，保留其它字段；占位符必须一致。请选择与模组版本对应的汉化包。预览不会修改游戏文件。</p>
           <label for="languageFiles">目标语言文件</label>
-          <select id="languageFiles" style="width:100%"><option value="">先扫描并选择目标语言文件</option></select>
-          <input type="text" id="languagePath" style="width:100%;margin-top:8px" placeholder="也可以输入相对路径，例如 SPT_Runtime\user\mods\Example\locales\ch.json" aria-label="目标语言文件路径">
+          <select id="languageFiles" class="w-full"><option value="">先扫描并选择目标语言文件</option></select>
+          <input type="text" id="languagePath" class="w-full mt-8" placeholder="也可以输入相对路径，例如 SPT_Runtime\user\mods\Example\locales\ch.json" aria-label="目标语言文件路径">
           <label for="languageInput">汉化 JSON 文件</label>
           <p class="file-row"><input type="file" id="languageInput" accept=".json,application/json"> <span id="languageSource" class="analysis"></span></p>
           <div class="row-flex actions-row"><m3e-button variant="tonal" size="small" id="languagePreview">预览文字变化</m3e-button><m3e-button variant="filled" size="small" id="languageApply" disabled>备份并应用</m3e-button></div>
@@ -728,6 +790,13 @@
         </div>
         <div id="modsBusyBar" class="mods-apply-bar" role="status" aria-live="polite" hidden><m3e-loading-indicator></m3e-loading-indicator><span id="modsBusyText"></span></div>
       </div></m3e-card>
+      <m3e-card variant="outlined" class="card collapsible collapsed" data-collapsible="compat" data-collapsed-default="1">
+        <button type="button" class="card-toggle" aria-expanded="false"><span class="h2">已安装模组兼容性检查</span><span class="card-sum">对照 Forge 数据，检查主端和 Fika 端已安装的模组是否适配当前 SPT 与 Fika</span><svg class="chev"><use href="#i-chev"/></svg></button>
+        <div class="card-body"><div class="cb-clip"><div class="card-body-inner">
+          <m3e-button variant="tonal" size="small" id="btnCompatCheck">开始检查</m3e-button>
+          <div id="compatResults"></div>
+        </div></div></div>
+      </m3e-card>
     </section>
 
     <!-- ========== 安装记录 ========== -->
@@ -739,7 +808,7 @@
           <div class="filter-chips" id="historyEndChips" role="radiogroup" aria-label="按端筛选">
             <button type="button" role="radio" class="fchip active" data-history-end="" aria-checked="true"><svg class="ic ck"><use href="#i-check"/></svg>全部端</button>
             <button type="button" role="radio" class="fchip" data-history-end="main" aria-checked="false"><svg class="ic ck"><use href="#i-check"/></svg>仅主端</button>
-            <button type="button" role="radio" class="fchip" data-history-end="headless" aria-checked="false"><svg class="ic ck"><use href="#i-check"/></svg>仅 Headless 端</button>
+            <button type="button" role="radio" class="fchip htab" data-history-end="headless" aria-checked="false"><svg class="ic ck"><use href="#i-check"/></svg>仅 Fika 端</button>
           </div>
           <span id="historyCount" class="result-count" role="status"></span>
         </div>
@@ -802,7 +871,7 @@
 
 <!-- Forge 版本选择模态框 -->
 <div class="modal-mask" id="forgeModal">
-  <m3e-focus-trap class="modal" role="dialog" aria-modal="true" aria-labelledby="fTitle" style="width:1080px">
+  <m3e-focus-trap class="modal wide" role="dialog" aria-modal="true" aria-labelledby="fTitle">
     <h3 id="fTitle">模组版本</h3>
     <div class="row"><div class="part-list" id="fMeta" style="margin:0"></div></div>
     <div class="row" id="fDepsRow" style="display:none"><label>前置模组</label><div class="part-list" id="fDeps" style="margin:0"></div></div>
@@ -840,9 +909,9 @@
 <div id="dropOverlay" aria-hidden="true"><div><svg class="ic"><use href="#i-upload"/></svg><b>松开即可安装</b><span>支持 zip / 7z / rar 压缩包、插件 DLL 或已解压的模组文件夹</span></div></div>
 </m3e-theme>
 
-<script src="/shell.js?v=3.2.0"></script>
-<script src="/compat.js?v=2.7.0"></script>
-<script src="/api.js"></script>
+<script src="/shell.js?v=2.16.0"></script>
+<script src="/compat.js?v=2.16.0"></script>
+<script src="/api.js?v=2.16.0"></script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
@@ -880,7 +949,42 @@ function targetVerLabel(which) {
   const d = which === 'main' ? state?.main?.detected : state?.headless?.detected;
   return d?.sptVersion || '未知';
 }
-const endLabel = which => which === 'main' ? '主端' : 'Fika 端';
+// 统一叫法：第二个游戏目录一律叫「Fika 端」；「Headless」只指无头客户端进程
+const SIDE_LABEL = { main: '主端', headless: 'Fika 端' };
+const sideLabel = which => SIDE_LABEL[which] || which;
+// 安装结果「主端 12 文件、Fika 端 3 文件（该端没有服务端，只装了客户端部分）」
+const SKIPPED_SERVER_NOTE = '（该端没有 SPT 服务端，只装了客户端部分）';
+const installedText = list => (list || []).map(i => `${i.projectName || sideLabel(i.project)} ${i.filesWritten} 文件${i.skippedServer ? SKIPPED_SERVER_NOTE : ''}`).join('、');
+window.installedText = installedText;
+const endLabel = sideLabel;
+const PART_LABEL = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
+
+// ---------------- 「安装到」：全局唯一的一份偏好，所有勾选框（data-target-side）联动 ----------------
+const TARGET_PREF_KEY = 'spt-mm.targets';
+function targetPrefs() {
+  try { const v = JSON.parse(localStorage.getItem(TARGET_PREF_KEY) || 'null'); if (v && typeof v === 'object') return { main: v.main !== false, headless: !!v.headless }; } catch { /* 用默认值 */ }
+  return { main: true, headless: false };
+}
+function syncTargetBoxes() {
+  const p = targetPrefs();
+  document.querySelectorAll('input[data-target-side]').forEach(i => { i.checked = !!p[i.dataset.targetSide]; });
+}
+document.addEventListener('change', e => {
+  const box = e.target.closest?.('input[data-target-side]');
+  if (!box) return;
+  const p = targetPrefs();
+  p[box.dataset.targetSide] = box.checked;
+  try { localStorage.setItem(TARGET_PREF_KEY, JSON.stringify(p)); } catch { /* 仅本次生效 */ }
+  syncTargetBoxes();
+  document.dispatchEvent(new CustomEvent('targetschange'));
+});
+/** 「安装到」勾选且目录已设置的端；都没勾选时返回空数组（调用方报错，不再悄悄装到主端） */
+function selectedTargets() {
+  const p = targetPrefs();
+  return ['main', 'headless'].filter(w => p[w] && (w === 'main' ? state?.mainPath : state?.headlessPath));
+}
+window.selectedTargets = selectedTargets;
+syncTargetBoxes();
 
 // ---------------- 已知 SPT 版本 (Forge) 与兼容版本徽章 ----------------
 let sptVersionsKnown = [];
@@ -954,12 +1058,16 @@ function sptVersionChipsHtml(compat) {
   const more = list.length > 1 ? `<span class="compat-more" tabindex="0" data-versions="${esc(list.join(','))}">+${list.length - 1}</span>` : '';
   return `<span class="badge on" title="兼容的最新 SPT 版本">SPT ${esc(list[0])}</span>${more}`;
 }
-/** 从约束文本生成徽章 (含「最低 ~ 最高」与日志来源格式; 解析失败返回空) */
-function sptChipsFromConstraint(text) {
+/** 解析约束文字（含「最低 ~ 最高」与「(日志)」来源格式），失败返回 null */
+function parseConstraintText(text) {
   const label = String(text || '').replace(/\s*\(日志\)\s*$/, '').trim();
-  if (!label) return '';
+  if (!label) return null;
   const m = label.match(/^(\d+\.\d+\.\d+)\s*~\s*(\d+\.\d+\.\d+)$/);
-  const parsed = m ? parseConstraintClient(`${m[1]} - ${m[2]}`) : parseConstraintClient(label);
+  return m ? parseConstraintClient(`${m[1]} - ${m[2]}`) : parseConstraintClient(label);
+}
+/** 从约束文本生成徽章（解析失败返回空） */
+function sptChipsFromConstraint(text) {
+  const parsed = parseConstraintText(text);
   return parsed ? sptVersionChipsHtml(parsed) : '';
 }
 
@@ -1015,9 +1123,12 @@ document.querySelectorAll('#nav [data-page]').forEach(b => b.addEventListener('c
   if (page === 'setup') {
     loadSptReleases();
     if (typeof window.loadPrepCatalog === 'function') window.loadPrepCatalog();
+    window.findSptInstalls?.();
   }
+  else if (page === 'fika') { if (typeof window.loadPrepCatalog === 'function') window.loadPrepCatalog(); }
   else if (page === 'install') { await loadArchives(); fitArchiveListHeight(); autoAnalyzeAll(); }
   else if (page === 'forge') await openForgePage();
+  else if (page === 'lang') window.loadLanguage?.();
   else if (page === 'history') renderHistory();
 }));
 // 页面内的快捷跳转：data-goto="页面名"；两端概况里的统计数字（main-server 等）直接进入对应目录
@@ -1028,6 +1139,12 @@ document.addEventListener('click', e => {
   if (target === 'mods' || /^(main|headless)-(server|client)$/.test(target)) openModsPage(target);
   else if (target === 'forge-lang') openForgeLang();
   else if (target === 'setup-extras') { document.querySelector('#nav [data-page="setup"]')?.click(); $('#setupExtrasCard').scrollIntoView({ block: 'start' }); }
+  else if (target === 'setup-existing') {
+    document.querySelector('#nav [data-page="setup"]')?.click();
+    window.uiShell?.selectTab('setupMethod', 'existing');
+    $('#setupInstallCard').scrollIntoView({ block: 'start' });
+    window.findSptInstalls?.({ force: true });
+  }
   else document.querySelector(`#nav [data-page="${target}"]`)?.click();
 });
 document.addEventListener('keydown', e => {
@@ -1041,7 +1158,7 @@ async function loadState() {
   state = await api('/api/state');
   if (previousHeadless !== state.headlessPath || !state.headlessEnabled) clearHealthReport();
   $('#appVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
-  if ($('#brandVer')) $('#brandVer').textContent = state.appVersion ? 'v' + state.appVersion : 'v2.14+';
+  if ($('#brandVer')) $('#brandVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
   const mp = $('#mainPath');
   mp.title = state.mainPath || '';
   $('#headlessPath').title = state.headlessPath || '';
@@ -1057,34 +1174,39 @@ async function loadState() {
   $('#headlessEnabled').checked = !!state.headlessEnabled;
   if (state.headlessOnGameExit === 'pause') { $('#headlessOnGameExit').value = 'stop'; saveConfig({ headlessOnGameExit: 'stop' }); }
   else $('#headlessOnGameExit').value = state.headlessOnGameExit || 'stop';
-  const hp = $('#headlessPath');
-  if (state.headlessPath) {
-    hp.textContent = state.headlessPath; hp.classList.remove('unset');
-    $('#headlessBadges').innerHTML = state.headless?.detected ? badgesFor(state.headless.detected) : '<span class="badge off">目录无效</span>';
-  } else {
-    hp.textContent = '未设置（可选）'; hp.classList.add('unset');
-    $('#headlessBadges').innerHTML = '';
+  // Fika 端目录：设置页（可编辑）与「Fika 联机」页第 1 步显示同一份
+  const hasFika = !!state.headlessPath;
+  const fikaBadges = hasFika ? (state.headless?.detected ? badgesFor(state.headless.detected) : '<span class="badge off">目录无效</span>') : '';
+  for (const [pathEl, badgeEl] of [[$('#headlessPath'), $('#headlessBadges')], [$('#fikaDirPath'), $('#fikaDirBadges')]]) {
+    pathEl.textContent = hasFika ? state.headlessPath : '未设置（可选）';
+    pathEl.title = state.headlessPath || '';
+    pathEl.classList.toggle('unset', !hasFika);
+    badgeEl.innerHTML = fikaBadges;
   }
-  $('#tgtHeadlessWrap').style.display = state.headlessPath ? '' : 'none';
   $('#displayMode').value = state.displayMode || '';
   $('#prefsSnapState').textContent = state.prefsSnapshot ? '已保存快照（' + state.prefsSnapshot.keys + ' 项）' : '还没有快照';
-  // Headless 实例通常只需创建一次: 已配置 Headless 端后自动折叠 (点击标题可展开重建)
-  // 不用 Fika 的用户也默认折叠（首次加载时），避免把可选功能摆在显眼位置
-  if (state.headlessPath || !instanceCardInited) $('#instanceCard').classList.toggle('collapsed', true);
+  // 「从主端创建 Fika 端」通常只需一次：首次加载时决定是否折叠（已有 Fika 端则折叠），之后不再自动收起，避免填写中被收起
+  if (!instanceCardInited) $('#instanceCard').classList.toggle('collapsed', hasFika);
   instanceCardInited = true;
-  if ($('#instanceCard').classList.contains('collapsed')) $('#instanceToggleHint').textContent = state.headlessPath ? '已配置 Headless 端，展开可重新创建' : '可选：仅 Fika Headless 需要，点击展开';
-  $('#healthCard').style.display = state.headlessEnabled && state.headlessPath ? '' : 'none';
-  $('#btnLaunchHeadless').style.display = state.headlessEnabled ? '' : 'none';
-  // 启动流程：没有 Fika / Headless 端时不显示 Headless 步骤；已关闭时标为「跳过」
-  $('#stageHeadless').hidden = !state.headlessPath;
-  $('#headlessOpts').hidden = !state.headlessPath;
+  $('#instanceToggleHint').textContent = $('#instanceCard').classList.contains('collapsed') ? (hasFika ? '已有 Fika 端，展开可重新创建' : '点击展开') : '';
+  // Headless 运行方式：没有 Fika 端时不能启用
+  $('#headlessRunHint').hidden = hasFika;
+  $('#headlessOpts').classList.toggle('is-disabled', !hasFika);
+  $('#headlessEnabled').disabled = !hasFika;
+  $('#headlessOnGameExit').disabled = !hasFika || !state.headlessEnabled;
+  $('#healthCard').hidden = !(state.headlessEnabled && hasFika);
+  $('#btnLaunchHeadless').hidden = !state.headlessEnabled;
+  // 启动流程：没有 Fika 端时不显示 Headless 步骤；已关闭时标为「已跳过」
+  $('#stageHeadless').hidden = !hasFika;
   $('#stageHeadless').classList.toggle('skipped', !state.headlessEnabled);
   $('#stageHeadlessTag').textContent = state.headlessEnabled ? '' : '已跳过';
-  $('#headlessOnGameExit').disabled = !state.headlessEnabled;
-  document.querySelectorAll('.htab').forEach(b => b.style.display = state.headlessPath ? '' : 'none');
-  $('#btnClearHeadlessPath').hidden = !state.headlessPath;
-  // 清空 Fika / Headless 端后，若模组页停留在已隐藏的 Fika 标签上，切回主端
-  if (!state.headlessPath && /^headless-/.test($('#modsTabs [data-tab].active')?.dataset.tab || '')) $('#modsTabs [data-tab="main-server"]')?.click();
+  // 只对 Fika 端有意义的控件（模组页 Fika 标签、「安装到」的 Fika 端、安装记录筛选、汉化目标等）统一随目录显示
+  document.querySelectorAll('.htab').forEach(b => { b.hidden = !hasFika; });
+  document.querySelectorAll('[data-clear-headless]').forEach(b => { b.hidden = !hasFika; });
+  if (!hasFika && $('#languageProject').value === 'headless') { $('#languageProject').value = 'main'; $('#languageProject').dispatchEvent(new Event('change')); }
+  if (!hasFika && historyEndFilter === 'headless') $('#historyEndChips [data-history-end=""]')?.click();
+  // 清空 Fika 端后，若模组页停留在已隐藏的 Fika 标签上，切回主端
+  if (!hasFika && /^headless-/.test($('#modsTabs [data-tab].active')?.dataset.tab || '')) $('#modsTabs [data-tab="main-server"]')?.click();
   renderServerTarget(state.serverTarget);
   renderLaunchSeq();
   $('#archiveDir').textContent = state.archiveDir || '未设置';
@@ -1113,14 +1235,19 @@ function badgesFor(d) {
   if (d.isHeadless) b.push('<span class="badge info">Headless</span>');
   return b.join(' ');
 }
+/** 保存配置并刷新全部界面；成功返回 true */
 async function saveConfig(patch, okMsg) {
-  try { await api('/api/config', { method: 'POST', body: JSON.stringify(patch) }); if (okMsg) log(okMsg, 'ok'); await loadState(); }
-  catch (e) { log('保存失败: ' + e.message, 'err'); }
+  try { await api('/api/config', { method: 'POST', body: JSON.stringify(patch) }); }
+  catch (e) { log('保存失败: ' + e.message, 'err'); await loadState().catch(() => {}); return false; }
+  if (okMsg) log(okMsg, 'ok');
+  await loadState();
+  return true;
 }
 $('#headlessOnGameExit').addEventListener('change', e => saveConfig({ headlessOnGameExit: e.target.value }, '已更新 Headless 退出策略'));
-$('#btnClearHeadlessPath').addEventListener('click', () => {
-  if (!confirm('清空 Fika / Headless 端目录？\n只是不再管理该目录，不会删除任何文件。')) return;
-  saveConfig({ headlessPath: '', headlessEnabled: false }, '已清空 Fika / Headless 端目录，之后只管理主端');
+document.addEventListener('click', e => {
+  if (!e.target.closest('[data-clear-headless]')) return;
+  if (!confirm('清空 Fika 端目录？\n只是不再管理该目录，不会删除任何文件。')) return;
+  saveConfig({ headlessPath: '', headlessEnabled: false }, '已清空 Fika 端目录，之后只管理主端');
 });
 $('#headlessEnabled').addEventListener('change', e => saveConfig({ headlessEnabled: e.target.checked }, e.target.checked ? '已启用 Headless 客户端' : '已停用 Headless 客户端，Fika 服务端选择不受影响'));
 
@@ -1261,7 +1388,7 @@ $('#dlBody').addEventListener('click', async e => {
       log(`重新下载 Forge 模组 #${m[1]} v${m[2]}（从已下载的部分继续）…`);
       watchDownloads();
       post('/api/forge/download', { id: m[1], version: m[2] })
-        .then(r => { log('下载完成: ' + r.file + '，可在「本地压缩包」页安装', 'ok'); loadArchives(); })
+        .then(r => { log('下载完成: ' + r.file + '，可在「模组安装」页的压缩包列表中安装', 'ok'); loadArchives(); })
         .catch(err => log('下载失败: ' + err.message, 'err'));
     } else log('请回到原页面重新开始该下载', 'warn');
   }
@@ -1501,7 +1628,8 @@ async function checkHeadless() {
   try {
     const report = await api('/api/headless/issues');
     if (request !== healthRequest) return;
-    if (report.projectPath !== state.headlessPath) throw new Error('目录已变化，请刷新设置后再检查');
+    const samePath = (a, b) => String(a || '').replace(/[\\/]+$/, '').toLowerCase() === String(b || '').replace(/[\\/]+$/, '').toLowerCase();
+    if (!samePath(report.projectPath, state.headlessPath)) throw new Error('Fika 端目录已变化，请重新检查');
     const { issues, checks, logFiles, status } = report;
     const total = issues.length + checks.length;
     const logs = logFiles.length ? `<div class="health-source">已读取 ${logFiles.map(esc).join(' · ')}</div>` : '';
@@ -1587,50 +1715,67 @@ $('#btnSavePrefs').addEventListener('click', async () => {
 });
 $('#instanceCardToggle').addEventListener('click', () => {
   const collapsed = $('#instanceCard').classList.toggle('collapsed');
-  $('#instanceToggleHint').textContent = collapsed ? (state?.headlessPath ? '已配置 Headless 端，点击展开' : '点击展开') : '';
+  $('#instanceToggleHint').textContent = collapsed ? (state?.headlessPath ? '已有 Fika 端，展开可重新创建' : '点击展开') : '';
 });
+let instanceCreating = false;
 $('#btnCreateInstance').addEventListener('click', async () => {
+  if (instanceCreating) return;
   const target = $('#instTarget').value.trim();
   if (!target) return log('请先选择目标文件夹', 'err');
   const mode = document.querySelector('input[name=instMode]:checked').value;
   if (!state.mainPath) return log('请先设置主端目录', 'err');
-  if (!confirm(`将以${mode === 'symlink' ? '软连接共享' : '硬拷贝'}方式从主端创建 Headless 实例:\n${state.mainPath}\n→ ${target}\n\n继续?`)) return;
-  const prog = $('#instProgress');
+  if (!confirm(`将以${mode === 'symlink' ? '软连接共享' : '完整复制'}方式从主端创建 Fika 端:\n${state.mainPath}\n→ ${target}\n\n继续?`)) return;
+  const prog = $('#instProgress'), btn = $('#btnCreateInstance');
+  instanceCreating = true; btn.disabled = true;
   prog.innerHTML = '';
   try {
     const r = await api('/api/instances/create', { method: 'POST', body: JSON.stringify({ targetPath: target, mode }) });
-    log(`实例创建任务已开始 (${mode})`, 'ok');
-    // 轮询任务状态
-    while (true) {
-      await new Promise(rs => setTimeout(rs, 1500));
+    log(`正在从主端创建 Fika 端（${mode === 'symlink' ? '软连接共享' : '完整复制'}）…`, 'ok');
+    for (;;) {
+      await new Promise(rs => setTimeout(rs, 1000));
       const j = await api('/api/jobs?id=' + r.jobId);
       prog.innerHTML = j.logs.map(esc).join('<br>');
       prog.scrollTop = prog.scrollHeight;
-      if (j.status === 'done') {
-        log('实例创建完成', 'ok');
-        for (const n of (j.result?.notes || [])) log('提示: ' + n, 'warn');
-        if (j.result?.detected?.isHeadless) log('已自动识别为 Headless 端, 可在目录设置中启用并指向该目录', 'ok');
-        break;
-      }
-      if (j.status === 'error') { log('实例创建失败: ' + (j.error || '未知错误'), 'err'); break; }
+      if (j.status === 'error') { log('创建 Fika 端失败: ' + (j.error || '未知错误'), 'err'); break; }
+      if (j.status !== 'done') continue;
+      log('Fika 端创建完成：' + target, 'ok');
+      for (const n of (j.result?.notes || [])) log('提示: ' + n, 'warn');
+      // 直接询问是否设为 Fika 端，不用再浏览一次同一个目录
+      const same = state.headlessPath && state.headlessPath.toLowerCase() === target.toLowerCase();
+      if (!same && confirm(`Fika 端已创建：\n${target}\n\n现在把它设为 Fika 端吗？${state.headlessPath ? `\n（当前 Fika 端 ${state.headlessPath} 将不再被管理，文件不会删除）` : ''}`)) {
+        await saveConfig({ headlessPath: target }, '已设为 Fika 端：' + target);
+      } else await loadState();
+      break;
     }
-  } catch (e) { log('创建失败: ' + e.message, 'err'); }
+  } catch (e) { log('创建 Fika 端失败: ' + e.message, 'err'); }
+  finally { instanceCreating = false; btn.disabled = false; }
 });
 
 // ---------------- 概况 ----------------
+let summaryRequest = 0;
+/** 读取某一端的模组列表（带缓存）；全局只有这一处写 modsCache */
+async function getMods(which) {
+  if (modsCache[which]) return modsCache[which];
+  const cacheAt = modsCache;
+  const r = await api('/api/mods?project=' + which);
+  if (cacheAt === modsCache) modsCache[which] = r; // 期间缓存被整体清空（模组有变化）时不写回旧数据
+  return r;
+}
 async function renderSummary() {
+  const request = ++summaryRequest;
   const grid = $('#summaryGrid');
   const ends = [];
   for (const w of ['main', 'headless']) {
-    const label = w === 'main' ? '主端' : 'Fika / Headless 端';
+    const label = sideLabel(w);
     const path = w === 'main' ? state.mainPath : state.headlessPath;
     if (!path) {
       if (w === 'headless') continue;
-      ends.push(`<div class="end end-empty"><div class="end-head"><b>${label}</b><span class="badge warn">未配置</span></div><p class="analysis">还没有设置 SPT 游戏目录。配置后即可在此一键启动游戏并查看服务端 / 客户端模组数量。</p><m3e-button variant="tonal" size="small" data-goto="settings">去设置</m3e-button></div>`);
+      ends.push(`<div class="end end-empty"><div class="end-head"><b>${label}</b><span class="badge warn">未配置</span></div><p class="analysis">还没有设置 SPT 游戏目录。设置后即可在此一键启动游戏并查看服务端 / 客户端模组数量。</p><m3e-button variant="tonal" size="small" data-goto="setup-existing">查找已安装的 SPT</m3e-button></div>`);
       continue;
     }
-    let mc = modsCache[w];
-    if (!mc) { try { mc = await api('/api/mods?project=' + w); modsCache[w] = mc; } catch { mc = null; } }
+    let mc = null;
+    try { mc = await getMods(w); } catch { mc = null; }
+    if (request !== summaryRequest) return; // 有更新的一次渲染，丢弃这次的旧结果
     const det = state[w]?.detected;
     const stat = (side, sideLabel) => {
       const list = mc ? mc[side] : [];
@@ -1646,6 +1791,7 @@ async function renderSummary() {
       <div class="end-stats">${stat('server', '服务端')}${stat('client', '客户端')}</div>
     </div>`);
   }
+  if (request !== summaryRequest) return;
   grid.innerHTML = ends.join('');
   unifiedModsCache = buildUnifiedMods();
   updateCounts(); // 导航上的模组计数随概况一起刷新
@@ -1693,17 +1839,14 @@ $('#archiveList').addEventListener('click', e => {
   const chk = tr.querySelector('input[data-name]');
   if (chk) { chk.checked = !chk.checked; renderArchiveActions(); }
 });
-$('#tgtMain').addEventListener('change', renderArchives);
-$('#tgtHeadless').addEventListener('change', renderArchives);
+document.addEventListener('targetschange', () => { renderArchives(); renderArchiveActions(); });
 
 function compatBadgeFor(name) {
   const rec = analysisCache[name];
   if (!rec || rec === 'error') return '<span class="badge">未分析</span>';
   const a = rec.analysis;
   if (!a.compat) return '<span class="badge" title="当前压缩包未提供 SPT 约束，不能用官网最新版的约束代替">本包未标注</span>';
-  const targets = [];
-  if ($('#tgtMain').checked) targets.push('main');
-  if (state.headlessPath && $('#tgtHeadless').checked) targets.push('headless');
+  const targets = selectedTargets();
   // 按系列判断：跨系列（other）最严重，其次同系列（series），全部覆盖为 exact
   const rank = { other: 3, series: 2, exact: 1 };
   let worst = null, worstTarget = '';
@@ -1733,11 +1876,20 @@ function renderArchives() {
     if (cat) { const fg = analysisCache[f.name]?.forge; if (!fg || fg.category !== cat) return false; }
     return true;
   });
-  // 更新分类下拉 (来自已分析的 Forge 匹配)
+  // 更新分类下拉（分类来自「查询 Forge」的匹配结果）：没有分类数据时隐藏；只在分类集合变化时重建，不随每次按键重建
   const catSet = new Set();
   for (const f of archives) { const c = analysisCache[f.name]?.forge?.category; if (c) catSet.add(c); }
-  const curCat = cat;
-  $('#archiveCat').innerHTML = '<option value="">全部分类</option>' + [...catSet].sort().map(c => `<option value="${esc(c)}" ${c === curCat ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  if (cat) catSet.add(cat);
+  const cats = [...catSet].sort();
+  const catKey = cats.join('\u0001');
+  const catSel = $('#archiveCat');
+  if (catSel.dataset.key !== catKey) {
+    catSel.dataset.key = catKey;
+    catSel.innerHTML = '<option value="">全部分类</option>' + cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    catSel.value = cat;
+  }
+  catSel.hidden = !cats.length;
+  catSel.title = cats.length ? '按 Forge 分类筛选（分类来自「查询 Forge」）' : '';
   $('#archiveCount').textContent = filtered.length + ' / ' + archives.length + ' 个压缩包';
   if (!filtered.length) {
     $('#archiveList').innerHTML = archives.length
@@ -1814,10 +1966,11 @@ function renderArchiveActions() {
   row.style.display = groups.length ? '' : 'none';
   row.querySelectorAll('[data-uninstall-mod]').forEach(b => b.addEventListener('click', async () => {
     const { project, component, key } = b.dataset;
-    if (!confirm(`确定从${project === 'main' ? '主端' : 'Headless 端'}卸载「${key}」?\n将从磁盘删除其文件。`)) return;
+    if (!confirm(`确定从${sideLabel(project)}卸载「${key}」?\n将从磁盘删除其文件。`)) return;
     try {
       const r = await api('/api/mods/uninstall', { method: 'POST', body: JSON.stringify({ project, component, key }) });
-      log(`✔ 已从${project === 'main' ? '主端' : 'Headless 端'}卸载 ${key} (删除 ${r.removed.length} 项)`, 'ok');
+      log(`✔ 已从${sideLabel(project)}卸载 ${key} (删除 ${r.removed.length} 项)`, 'ok');
+      if (r.skippedShared?.length) log(`${r.skippedShared.length} 个文件位于链接的共享目录中，为避免影响另一端已保留：${r.skippedShared.slice(0, 5).join('、')}${r.skippedShared.length > 5 ? ' 等' : ''}`, 'warn');
       modsCache = { main: null, headless: null };
       await renderSummary();
       await loadArchives();
@@ -1866,32 +2019,43 @@ $('#btnAnalyzeChecked').addEventListener('click', async () => {
   if (big.length && !confirm(`以下压缩包大于 300 MB，分析可能需要较长时间:\n${big.join('\n')}\n\n继续?`)) return;
   const btn = $('#btnAnalyzeChecked');
   btn.disabled = true; btn.textContent = '分析中…';
-  try { await analyzeChecked(names, false); } finally { btn.textContent = '分析选中'; renderArchiveActions(); }
+  try { await analyzeChecked(names, false); } finally { btn.textContent = '重新分析'; renderArchiveActions(); }
 });
 $('#btnEnrichChecked').addEventListener('click', async () => {
   const names = checkedArchiveNames();
   if (!names.length) return log('请先勾选要查询的压缩包', 'err');
   const btn = $('#btnEnrichChecked');
   btn.disabled = true; btn.textContent = '查询中…';
-  try { await analyzeChecked(names, true); } finally { btn.textContent = '查 Forge'; renderArchiveActions(); }
+  try { await analyzeChecked(names, true); } finally { btn.textContent = '查询 Forge'; renderArchiveActions(); }
 });
+let archivesDeleting = false;
 $('#btnDeleteChecked').addEventListener('click', async () => {
+  if (archivesDeleting) return;
   const names = checkedArchiveNames();
   if (!names.length) return log('请先勾选要删除的压缩包', 'err');
   if (!confirm(`确定从磁盘删除以下 ${names.length} 个压缩包?\n${names.join('\n')}\n\n(不影响已安装的模组, 不可恢复)`)) return;
-  for (const name of names) {
-    try {
-      await api('/api/archives/delete', { method: 'POST', body: JSON.stringify({ name }) });
-      delete analysisCache[name];
-      archives = archives.filter(x => x.name !== name);
-      log('已删除压缩包: ' + name, 'ok');
-    } catch (e) { log(`删除压缩包失败 (${name}): ` + e.message, 'err'); }
+  const btn = $('#btnDeleteChecked');
+  archivesDeleting = true; btn.disabled = true;
+  try {
+    for (const name of names) {
+      try {
+        await api('/api/archives/delete', { method: 'POST', body: JSON.stringify({ name }) });
+        delete analysisCache[name];
+        archives = archives.filter(x => x.name !== name);
+        log('已删除压缩包: ' + name, 'ok');
+      } catch (e) { log(`删除压缩包失败 (${name}): ` + e.message, 'err'); }
+    }
+  } finally {
+    archivesDeleting = false; btn.disabled = false;
+    renderArchives();
+    // 「未安装」列表与导航计数来自压缩包，跟着刷新
+    unifiedModsCache = buildUnifiedMods();
+    updateCounts();
   }
-  renderArchives();
 });
 
 function archiveInstallState(rec) {
-  const targets = ['main','headless'].filter(t => (t === 'main' ? $('#tgtMain').checked : $('#tgtHeadless').checked && state.headlessPath));
+  const targets = selectedTargets();
   if (!rec?.installed || !targets.length || targets.some(t => !rec.installed[t])) return 'unknown';
   const values = targets.flatMap(t => Object.values(rec.installed[t]).flatMap(Object.values));
   return !values.length ? 'unknown' : values.every(Boolean) ? 'installed' : values.some(Boolean) ? 'partial' : 'absent';
@@ -1901,18 +2065,17 @@ function archiveInstallState(rec) {
 function buildUninstallButtons(rec) {
   if (!rec || rec === 'error' || !rec.installed) return '';
   const btns = [];
-  const labels = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
   for (const which of ['main', 'headless']) {
     const st = rec.installed[which];
     if (!st) continue;
-    const sideName = which === 'main' ? '主端' : 'Headless 端';
+    const sideName = sideLabel(which);
     for (const [component, map] of Object.entries(st)) {
       if (!map || typeof map !== 'object') continue;
       for (const [key, val] of Object.entries(map)) {
         if (!val) continue; // 未安装
         if (component === 'root') continue; // 根目录文件需要清单才能精确删除，跳过
         // 同一压缩包可能含多个同类组件，按钮上带组件键以便区分
-        const label = `${sideName === '主端' ? '主端' : 'Headless'} ${labels[component] || component}`;
+        const label = `${sideName} ${PART_LABEL[component] || component}`;
         btns.push(`<button class="small danger" data-uninstall-mod data-name="${esc(rec.name || '')}" data-project="${which}" data-component="${component}" data-key="${esc(key)}" title="从${sideName}卸载「${key}」">${esc(label)} <span class="keyline">${esc(key)}</span></button>`);
       }
     }
@@ -1931,6 +2094,7 @@ async function autoAnalyzeAll() {
   autoAnalyzing = true;
   try {
     for (const f of archives) {
+      if (!archives.some(x => x.name === f.name)) continue; // 期间已被删除
       const onInstall = $('#page-install').classList.contains('active');
       const onMods = $('#page-mods').classList.contains('active');
       if (!onInstall && !onMods) break;
@@ -1964,60 +2128,82 @@ function installedStatusHtml(a) {
       const detail = Object.entries(st[key]).map(([k, v]) => k + ': ' + (v || '未安装')).join('\n');
       return '<span class="ist ' + g.cls + '" title="' + esc(detail) + '"><i aria-hidden="true"></i>' + label + ' ' + g.t + '</span>';
     }).join('');
-    return parts ? '<div class="install-end"><span class="install-end-label">' + (which === 'main' ? '主端' : 'Headless') + '</span><span class="install-components">' + parts + '</span></div>' : '';
+    return parts ? '<div class="install-end"><span class="install-end-label">' + sideLabel(which) + '</span><span class="install-components">' + parts + '</span></div>' : '';
   }).join('') + '</div>';
 }
 
+let archiveInstalling = false;
 $('#btnInstallChecked').addEventListener('click', async () => {
+  if (archiveInstalling) return;
   const names = checkedArchiveNames();
   if (!names.length) return log('请先勾选要安装的压缩包', 'err');
-  const targets = [];
-  if ($('#tgtMain').checked) targets.push('main');
-  if (state.headlessPath && $('#tgtHeadless').checked) targets.push('headless');
-  if (!targets.length) return log('请至少勾选一个安装目标', 'err');
-  // 前置依赖检测 (基于已分析结果的 Forge 匹配; 已在勾选集合内的前置自动排除)
-  const depPlan = await planArchiveDeps(names);
-  if (depPlan.length) {
-    const flat = [], seen = new Set();
-    for (const p of depPlan) for (const d of p.deps) {
-      if (seen.has(String(d.id))) continue;
-      seen.add(String(d.id));
-      flat.push({ ...d, parentId: p.parent.id, parentName: p.parent.name });
-    }
-    const choice = await askDependencies(`所选压缩包声明了 ${flat.length} 项前置要求`, flat);
-    if (choice === 'cancel') return log('已取消安装', 'warn');
-    if (choice === 'with') {
-      const failed = [];
-      for (const d of flat) {
-        if (!d.downloadable || d.conflict) { failed.push(d); log(`⚠ 前置 ${d.name}: ${d.conflict ? '版本约束冲突' : '无适配当前 SPT 版本的发布'}, 请手动安装`, 'warn'); continue; }
-        if (!await installForgeDep(d, { id: d.parentId, name: d.parentName }, targets)) failed.push(d);
+  const targets = selectedTargets();
+  if (!targets.length) return log('请在「安装到」至少勾选一个已设置目录的端', 'err');
+  const btn = $('#btnInstallChecked');
+  archiveInstalling = true; btn.disabled = true;
+  try {
+    // 所有确认都在写入任何文件之前完成：取消时什么都没有安装
+    if (!confirm(`将安装 ${names.length} 个压缩包到「${targets.map(sideLabel).join('、')}」。\n请确认游戏与服务器已关闭。继续?`)) return;
+    // 已安装检测：所选目标中已存在同名组件的压缩包需要用户确认覆盖
+    const already = [];
+    for (const n of names) {
+      const rec = analysisCache[n];
+      if (!rec?.installed) continue;
+      const present = [];
+      for (const t of targets) {
+        for (const [component, map] of Object.entries(rec.installed[t] || {})) {
+          for (const [k, v] of Object.entries(map || {})) if (v) present.push(`${sideLabel(t)}·${PART_LABEL[component] || component}: ${k}`);
+        }
       }
-      if (failed.length && !confirm(`部分前置模组未能安装:\n${failed.map(d => d.name).join(', ')}\n\n仍要继续安装所选压缩包吗?`)) return log('已取消安装', 'warn');
+      if (present.length) already.push(`${n}\n  ${present.join('\n  ')}`);
     }
-  }
-  if (!confirm(`将安装 ${names.length} 个压缩包到 [${targets.map(t => t === 'main' ? '主端' : 'Headless').join(', ')}]。\n请确认游戏与服务器已关闭。继续?`)) return;
-  // 已安装检测：所选目标中已存在同名组件的压缩包需要用户确认覆盖
-  const already = [];
-  for (const n of names) {
-    const rec = analysisCache[n];
-    if (!rec?.installed) continue;
-    const present = [];
-    for (const t of targets) {
-      const s = rec.installed[t];
-      if (!s) continue;
-      const sideName = t === 'main' ? '主端' : 'Headless 端';
-      for (const [component, map] of Object.entries(s)) {
-        for (const [k, v] of Object.entries(map || {})) if (v) present.push(`${sideName}·${component === 'client' ? '客户端' : component === 'server' ? '服务端' : component === 'patcher' ? '预补丁' : '根文件'}: ${k}`);
+    if (already.length && !confirm(`以下压缩包在所选目标中已安装同名组件，重复安装将覆盖文件:\n\n${already.join('\n\n')}\n\n确定要覆盖安装吗?`)) {
+      log('已取消安装 (检测到已安装组件)', 'warn');
+      return;
+    }
+    // 前置依赖检测 (基于已分析结果的 Forge 匹配; 已在勾选集合内的前置自动排除)
+    const depPlan = await planArchiveDeps(names);
+    let flat = [];
+    if (depPlan.length) {
+      const seen = new Set();
+      for (const p of depPlan) for (const d of p.deps) {
+        if (seen.has(String(d.id))) continue;
+        seen.add(String(d.id));
+        flat.push({ ...d, parentId: p.parent.id, parentName: p.parent.name });
+      }
+      const choice = await askDependencies(`所选压缩包声明了 ${flat.length} 项前置要求`, flat);
+      if (choice === 'cancel') return log('已取消安装', 'warn');
+      if (choice !== 'with') flat = [];
+    }
+    if (flat.length) {
+      const failed = await installDepsSequential(flat.map(d => ({ dep: d, parent: { id: d.parentId, name: d.parentName } })), targets);
+      if (failed.length && !confirm(`部分前置模组未能安装:\n${failed.map(d => d.name).join(', ')}\n\n仍要继续安装所选压缩包吗?`)) {
+        log('已取消安装所选压缩包（已装好的前置保留）', 'warn');
+        return;
       }
     }
-    if (present.length) already.push(`${n}\n  ${present.join('\n  ')}`);
+    await batchInstall(names, targets, false);
+  } finally {
+    archiveInstalling = false; btn.disabled = false;
+    // 无论在哪一步结束（包括只装了前置就取消），都按实际文件刷新
+    modsCache = { main: null, headless: null };
+    await Promise.all([renderSummary(), loadArchives()]).catch(() => {});
   }
-  if (already.length && !confirm(`以下压缩包在所选目标中已安装同名组件，重复安装将覆盖文件:\n\n${already.join('\n\n')}\n\n确定要覆盖安装吗?`)) {
-    log('已取消安装 (检测到已安装组件)', 'warn');
-    return;
-  }
-  await batchInstall(names, targets, false);
 });
+
+/** 依次安装前置：items 为 [{ dep, parent }]；返回没装上的前置 */
+async function installDepsSequential(items, targets) {
+  const failed = [];
+  for (const { dep, parent } of items) {
+    if (!dep.downloadable || dep.conflict) {
+      failed.push(dep);
+      log(`⚠ 前置 ${dep.name}: ${dep.conflict ? '版本约束冲突' : '无适配当前 SPT 版本的发布'}, 请手动安装`, 'warn');
+      continue;
+    }
+    if (!await installForgeDep(dep, parent, targets)) failed.push(dep);
+  }
+  return failed;
+}
 
 /** 汇总所选压缩包 (已匹配 Forge) 的前置依赖 */
 async function planArchiveDeps(names) {
@@ -2043,7 +2229,7 @@ async function installForgeDep(dep, parent, targets) {
   watchDownloads();
   try {
     const r = await api('/api/forge/install', { method: 'POST', body: JSON.stringify({ id: dep.id, version: dep.version, targets, depFor: parent, confirmExisting:true }) });
-    if (r.ok) { log(`✔ 前置 ${dep.name} v${r.version} 安装完成 → ${r.installed.map(i => (i.project === 'main' ? '主端' : 'Headless') + ' ' + i.filesWritten + ' 文件').join(', ')}`, 'ok'); return true; }
+    if (r.ok) { log(`✔ 前置 ${dep.name} v${r.version} 安装完成 → ${installedText(r.installed)}`, 'ok'); return true; }
     log(`⚠ 前置 ${dep.name}: ${r.compatMismatch ? '版本不兼容 (' + r.modCompat + ')' : (r.error || '安装失败')}`, 'warn');
     return false;
   } catch (e) { log(`✘ 前置 ${dep.name} 安装失败: ${e.message}`, 'err'); return false; }
@@ -2082,7 +2268,7 @@ async function batchInstall(names, targets, force) {
     for (const res of r.results) {
       if (res.ok) {
         const detail = [...(res.serverKeys || []).map(k => '服务端:' + k), ...(res.clientKeys || []).map(k => '客户端:' + k)].join(' · ');
-        log(`✔ ${res.name}${res.modName ? ' (' + res.modName + ')' : ''} ${res.compat ? '适配[' + res.compat + '] ' : ''}${detail} → ${res.installed.map(i => (i.project === 'main' ? '主端' : 'Headless') + ' ' + i.filesWritten + ' 文件').join(', ')}`, 'ok');
+        log(`✔ ${res.name}${res.modName ? ' (' + res.modName + ')' : ''} ${res.compat ? '适配[' + res.compat + '] ' : ''}${detail} → ${installedText(res.installed)}`, 'ok');
       } else if (res.compatMismatch) {
         mismatched.push(res.name);
         log(`⚠ ${res.name}: ${res.error}`, 'warn');
@@ -2097,9 +2283,12 @@ async function batchInstall(names, targets, force) {
       }
     }
     log('批量安装完成。', 'ok');
-    modsCache = { main: null, headless: null };
-    await renderSummary();
   } catch (e) { log('批量安装失败: ' + e.message, 'err'); }
+  finally {
+    // 安装状态列、卸载入口、状态筛选与模组计数都按实际文件刷新
+    modsCache = { main: null, headless: null };
+    await Promise.all([renderSummary(), loadArchives()]).catch(() => {});
+  }
 }
 
 // ---------------- 模组管理（按目录管理组件） ----------------
@@ -2149,11 +2338,7 @@ $('#modsHiddenNote').addEventListener('click', e => {
 });
 /** 模组的 SPT 约束对象：优先用解析好的范围，其次解析约束文字（含「最低 ~ 最高」与日志来源格式） */
 function modCompatOf(m) {
-  if (m.compatRange) return m.compatRange;
-  const label = String(m.compatLabel || '').replace(/\s*\(日志\)\s*$/, '').trim();
-  if (!label) return null;
-  const r = label.match(/^(\d+\.\d+\.\d+)\s*~\s*(\d+\.\d+\.\d+)$/);
-  return r ? parseConstraintClient(`${r[1]} - ${r[2]}`) : parseConstraintClient(label);
+  return m.compatRange || parseConstraintText(m.compatLabel);
 }
 async function refreshModList() {
   modsCache = { main: null, headless: null };
@@ -2424,9 +2609,11 @@ async function renderModTable(skipFetch = false) {
   note.hidden = !hiddenCross;
   if (hiddenCross) note.innerHTML = `已隐藏 ${hiddenCross} 个跨系列的未安装模组。<button type="button" class="link-btn" id="btnModsShowAllVersions">显示全部版本</button>`;
   if (!rows.length) {
-    table.innerHTML = filter || query || compatFilter
+    // 默认筛选（已安装 + 适用于当前版本）下为空 = 这个目录还没有装模组，不算「筛选无结果」
+    const filtered = query || (filter && filter !== 'installed') || (compatFilter && compatFilter !== 'current');
+    table.innerHTML = filtered
       ? '<div class="empty">当前目录没有匹配的模组<m3e-button variant="tonal" size="small" data-reset="mods">显示全部模组</m3e-button></div>'
-      : '<div class="empty">当前目录还没有模组<m3e-button variant="tonal" size="small" data-goto="install">去安装模组</m3e-button></div>';
+      : '<div class="empty">当前目录还没有安装模组<m3e-button variant="tonal" size="small" data-goto="install">去安装模组</m3e-button></div>';
     return;
   }
   table.innerHTML = `<table class="mods-list" aria-label="${SLOT_LABELS[slotKey]}模组">
@@ -2458,7 +2645,7 @@ function queueModAction(row, kind) {
   if (kind === 'install') {
     if (part || !slot.installable) return;
     if (slotKey === 'headless-client' && mod.risky
-      && !confirm(`「${name}」疑似画质 / 性能类模组，通常不建议装到 Fika / Headless 端客户端。\n\n确定仍要安装吗？`)) return;
+      && !confirm(`「${name}」疑似画质 / 性能类模组，通常不建议装到 Fika 端的 Headless 客户端。\n\n确定仍要安装吗？`)) return;
     if (row.level === 'other') {
       const label = modCompatOf(row)?.label || row.compatLabel || '未知';
       if (!confirm(`「${name}」适配 SPT ${label}，与${endLabel(project)}（SPT ${targetVerLabel(project)}）不是同一系列，通常无法使用。\n\n确定仍要安装吗？`)) return;
@@ -2478,7 +2665,6 @@ async function applyModAction(op) {
   const { slotKey, slot, kind, component, part, mod, name, path } = op;
   const [project, side] = slotKey.split('-');
   if (state[project + 'Path'] !== path) throw new Error('目标目录已变化，请重新操作');
-  const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body) });
   if (kind === 'install' && slot.installSource === 'archive') {
     const { name: archive, forge: fg } = mod.archive;
     const forge = fg?.id ? { [archive]: { id: fg.id, name: fg.name } } : {};
@@ -2581,18 +2767,23 @@ $('#historyEndChips')?.addEventListener('click', e => {
   });
   renderHistory();
 });
+/**
+ * 安装记录：两端合并后按安装时间倒序（同一模组装到两端时挨在一起），端用徽章区分；
+ * 作为前置安装的模组（depFor）挂到同一端对应的 Forge 模组下，按安装时间排序。
+ */
 async function renderHistory() {
   const request = ++historyRequest;
   const rows = [];
   const q = ($('#historySearch')?.value || '').trim().toLowerCase();
+  const time = it => Date.parse(it.installedAt) || 0;
+  const groups = [];
   for (const w of ['main', 'headless']) {
     if (w === 'headless' && !state.headlessPath) continue;
     if (historyEndFilter && historyEndFilter !== w) continue;
-    let mc = modsCache[w];
-    if (!mc) { try { mc = await api('/api/mods?project=' + w); modsCache[w] = mc; } catch { mc = null; } }
+    let mc = null;
+    try { mc = await getMods(w); } catch { mc = null; }
+    if (request !== historyRequest) return;
     const ms = mc ? mc.manifests : [];
-    const endBadge = w === 'main' ? '<span class="badge end-main">主端</span>' : '<span class="badge end-headless">Headless</span>';
-    // 前置归类: 作为前置安装的模组 (depFor) 挂到对应 Forge 模组记录下
     const byFid = new Map(ms.filter(m => m.forgeId).map(m => [String(m.forgeId), m]));
     const childOf = new Map(), isChild = new Set();
     for (const m of ms) {
@@ -2600,20 +2791,23 @@ async function renderHistory() {
       const p = byFid.get(String(m.depFor.id));
       if (p && p !== m) { if (!childOf.has(p)) childOf.set(p, []); childOf.get(p).push(m); isChild.add(m); }
     }
-    const parents = ms.filter(m => !isChild.has(m)).sort((a, b) => String(b.installedAt).localeCompare(String(a.installedAt)));
-    const matchItem = it => !q || String(it.name || '').toLowerCase().includes(q) || String(it.archive || '').toLowerCase().includes(q) || String(it.version || '').toLowerCase().includes(q);
-    const emit = (it, child) => {
-      const badge = child ? ' <span class="badge warn">前置</span>'
-        : (it.depFor ? ` <span class="badge warn">前置 → ${esc(it.depFor.name || '?')}</span>` : '')
-        + (it.dependencies?.length ? ` <span class="badge info">含 ${it.dependencies.length} 项前置</span>` : '');
-      rows.push(`<tr><td>${endBadge}</td><td>${child ? '<span style="padding-left:18px;color:var(--muted)">↳ </span>' : ''}<b>${esc(it.name)}</b>${badge}</td><td class="mono">${esc(it.version)}</td><td><span class="badge">${esc(it.compat || '未知')}</span></td><td class="mono">${esc(it.archive)}</td><td class="num">${it.files}</td><td class="mono">${new Date(it.installedAt).toLocaleString('zh-CN')}</td></tr>`);
-    };
-    for (const p of parents) {
-      const kids = childOf.get(p) || [];
-      if (!matchItem(p) && !kids.some(matchItem)) continue;
-      emit(p, false);
-      for (const c of kids) emit(c, true);
+    for (const p of ms.filter(m => !isChild.has(m))) {
+      groups.push({ end: w, parent: p, kids: (childOf.get(p) || []).sort((a, b) => time(a) - time(b)) });
     }
+  }
+  groups.sort((a, b) => time(b.parent) - time(a.parent) || String(a.parent.name).localeCompare(String(b.parent.name)) || (a.end === 'main' ? -1 : 1));
+  const matchItem = it => !q || String(it.name || '').toLowerCase().includes(q) || String(it.archive || '').toLowerCase().includes(q) || String(it.version || '').toLowerCase().includes(q);
+  const emit = (end, it, child) => {
+    const endBadge = `<span class="badge end-${end}">${sideLabel(end)}</span>`;
+    const badge = child ? ' <span class="badge warn">前置</span>'
+      : (it.depFor ? ` <span class="badge warn">前置 → ${esc(it.depFor.name || '?')}</span>` : '')
+      + (it.dependencies?.length ? ` <span class="badge info">含 ${it.dependencies.length} 项前置</span>` : '');
+    rows.push(`<tr><td>${endBadge}</td><td>${child ? '<span class="history-child">↳ </span>' : ''}<b>${esc(it.name)}</b>${badge}</td><td class="mono">${esc(it.version)}</td><td><span class="badge">${esc(it.compat || '未知')}</span></td><td class="mono">${esc(it.archive)}</td><td class="num">${it.files}</td><td class="mono">${new Date(it.installedAt).toLocaleString('zh-CN')}</td></tr>`);
+  };
+  for (const g of groups) {
+    if (!matchItem(g.parent) && !g.kids.some(matchItem)) continue;
+    emit(g.end, g.parent, false);
+    for (const c of g.kids) emit(g.end, c, true);
   }
   if (request !== historyRequest) return;
   $('#historyCount').textContent = rows.length + ' 条记录';
@@ -2723,7 +2917,7 @@ function openInstallModal(archiveName, upload) {
   }
   const targets = [];
   if (state.mainPath) targets.push({ id: 'main', name: `主端 (SPT ${targetVerLabel('main')})`, sub: state.mainPath });
-  if (state.headlessPath) targets.push({ id: 'headless', name: `Fika / Headless 端 (SPT ${targetVerLabel('headless')})`, sub: state.headlessPath });
+  if (state.headlessPath) targets.push({ id: 'headless', name: `Fika 端 (SPT ${targetVerLabel('headless')})`, sub: state.headlessPath });
   $('#iTargets').innerHTML = targets.map(t => `<label><input type="checkbox" value="${t.id}" ${t.id === 'main' ? 'checked' : ''}><span>${t.name} <small>${esc(t.sub)}</small></span></label>`).join('');
   updateInstallWarn(archiveName);
   $('#iTargets').querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => updateInstallWarn(archiveName)));
@@ -2736,58 +2930,75 @@ function updateInstallWarn(archiveName) {
   const headlessChecked = checked.includes('headless') && !!state?.headless?.detected?.isHeadless;
   const risky = HEADLESS_BAD.some(re => re.test(archiveName));
   const boxes = [];
-  if (headlessChecked) boxes.push(`<div class="warnbox">⚠ 安装目标包含 <b>Headless 端</b>: 仅建议安装 AI 类/刷怪类/明确支持 Headless 的模组。${risky ? '<br><b>⛔ 该压缩包疑似性能/画质类模组, 强烈建议不要装到 Headless 端!</b>' : ''}</div>`);
+  if (headlessChecked) boxes.push(`<div class="warnbox">⚠ 安装目标包含运行 Headless 客户端的 <b>Fika 端</b>：仅建议安装 AI 类 / 刷怪类 / 明确支持 Headless 的模组。${risky ? '<br><b>⛔ 该压缩包疑似性能 / 画质类模组，强烈建议不要装到 Fika 端！</b>' : ''}</div>`);
   if (a?.compat) {
     for (const t of checked) {
       const lv = compatLevel(a.compat, targetFamily(t));
-      const who = t === 'main' ? '主端' : 'Headless 端';
+      const who = sideLabel(t);
       if (lv === 'other') boxes.push(`<div class="errbox">⛔ 跨系列不兼容：模组适配 SPT ${esc(a.compat.label)}，但${who}为 SPT ${esc(targetVerLabel(t))}。安装时会再确认一次。</div>`);
       else if (lv === 'series') boxes.push(`<div class="warnbox">≈ 同系列：模组标注 SPT ${esc(a.compat.label)}，${who}为 SPT ${esc(targetVerLabel(t))}。SPT 同一系列内通常互相兼容，可以直接安装；遇到问题再找对应版本。</div>`);
     }
   }
   $('#iWarn').innerHTML = boxes.join('');
 }
+// 安装进行中不允许取消：取消会删除上传目录，安装却可能已经写入了文件
+let uploadInstalling = false;
+function setUploadInstalling(on) {
+  uploadInstalling = on;
+  $('#btnInstallGo').disabled = $('#btnInstallCancel').disabled = on;
+  $('#iProgress').style.display = on ? '' : 'none';
+}
 $('#btnInstallCancel').addEventListener('click', async () => {
+  if (uploadInstalling) return log('正在安装，请等待完成', 'warn');
   $('#installModal').classList.remove('show');
   pendingDeps = [];
-  if (pendingUpload) { await api('/api/upload/' + pendingUpload.uploadId + '/cancel', { method: 'POST' }).catch(() => { }); pendingUpload = null; }
+  const up = pendingUpload; pendingUpload = null;
+  if (up) await api('/api/upload/' + up.uploadId + '/cancel', { method: 'POST' }).catch(() => { });
 });
+/** 拖入可以发生在任何页面：安装后刷新当前正在看的页面 */
+async function refreshAfterInstall() {
+  modsCache = { main: null, headless: null };
+  const jobs = [renderSummary()];
+  if ($('#page-install').classList.contains('active')) jobs.push(loadArchives());
+  if ($('#page-mods').classList.contains('active')) jobs.push(renderModTable());
+  if ($('#page-history').classList.contains('active')) jobs.push(renderHistory());
+  await Promise.all(jobs).catch(() => {});
+}
 $('#btnInstallGo').addEventListener('click', async () => {
-  if (!pendingUpload) return;
+  const up = pendingUpload; // 本次安装始终针对这一份上传，不受弹窗状态变化影响
+  if (!up || uploadInstalling) return;
   const targets = [...$('#iTargets').querySelectorAll('input:checked')].map(c => c.value);
   if (!targets.length) return log('请至少选择一个安装目标', 'err');
   const name = $('#iModName').value.trim();
-  // 先安装前置模组 (若勾选)
-  if (pendingDeps.length && $('#iDepsInstall').checked) {
-    const parent = { id: pendingUpload.forge.id, name: pendingUpload.forge.name };
-    const failed = [];
-    for (const d of pendingDeps) {
-      if (!d.downloadable || d.conflict) { failed.push(d); log(`⚠ 前置 ${d.name}: ${d.conflict ? '版本约束冲突' : '无适配版本'}, 请手动安装`, 'warn'); continue; }
-      if (!await installForgeDep(d, parent, targets)) failed.push(d);
-    }
-    if (failed.length && !confirm(`部分前置模组未能安装:\n${failed.map(d => d.name).join(', ')}\n\n仍要继续安装本模组吗?`)) return;
-    pendingDeps = []; // 已处理, 避免强制重装时重复安装
-  }
+  let retryForce = false;
+  setUploadInstalling(true);
   try {
-    const r = await api('/api/install', { method: 'POST', body: JSON.stringify({ uploadId: pendingUpload.uploadId, targets, name, archive: pendingUpload.archive, force: pendingUpload.force, forgeId: pendingUpload.forge?.id, forgeName: pendingUpload.forge?.name }) });
+    // 先安装前置模组 (若勾选)
+    if (pendingDeps.length && $('#iDepsInstall').checked) {
+      const parent = { id: up.forge.id, name: up.forge.name };
+      const failed = await installDepsSequential(pendingDeps.map(dep => ({ dep, parent })), targets);
+      pendingDeps = []; // 已处理, 避免强制重装时重复安装
+      if (failed.length && !confirm(`部分前置模组未能安装:\n${failed.map(d => d.name).join(', ')}\n\n仍要继续安装本模组吗?`)) return;
+    }
+    const r = await api('/api/install', { method: 'POST', body: JSON.stringify({ uploadId: up.uploadId, targets, name, archive: up.archive, force: up.force, forgeId: up.forge?.id, forgeName: up.forge?.name }) });
     for (const res of r.results) {
-      log(`✔ ${pendingUpload.archive} → ${res.project}: 写入 ${res.filesWritten} 个文件` +
+      log(`✔ ${up.archive} → ${sideLabel(res.project)}: 写入 ${res.filesWritten} 个文件${res.skippedServer ? SKIPPED_SERVER_NOTE : ''}` +
         (res.serverKeys.length ? ` | 服务端: ${res.serverKeys.join(', ')}` : '') +
         (res.clientKeys.length ? ` | 客户端: ${res.clientKeys.join(', ')}` : ''), 'ok');
     }
     $('#installModal').classList.remove('show');
-    pendingUpload = null;
-    modsCache = { main: null, headless: null };
-    await renderSummary();
+    if (pendingUpload === up) pendingUpload = null;
   } catch (e) {
     if (e.status === 409 && e.mismatches) {
       const msg = e.mismatches.map(m => `${m.projectName}: 项目 SPT ${m.projectVersion} vs 模组适配 ${m.modCompat}`).join('\n');
-      if (confirm(`跨系列不兼容（同一系列内的补丁版本不会拦截）:\n${msg}\n\n是否仍要强制安装?`)) { pendingUpload.force = true; $('#btnInstallGo').click(); return; }
-      log('已取消安装 (版本不兼容)', 'warn');
-      return;
-    }
-    log('安装失败: ' + e.message, 'err');
+      if (confirm(`跨系列不兼容（同一系列内的补丁版本不会拦截）:\n${msg}\n\n是否仍要强制安装?`)) { up.force = true; retryForce = true; }
+      else log('已取消安装 (版本不兼容)', 'warn');
+    } else log('安装失败: ' + e.message, 'err');
+  } finally {
+    setUploadInstalling(false);
+    await refreshAfterInstall();
   }
+  if (retryForce && pendingUpload === up) $('#btnInstallGo').click();
 });
 
 // ---------------- 在线模组库 (Forge) ----------------
@@ -2829,7 +3040,6 @@ async function openForgePage() {
   else renderForgeSptOptions(); // 主端目录或版本变了时，默认系列跟着变
   const mode = activeForgeMode();
   if (mode !== forgeMode) applyForgeMode(mode);
-  if (mode === 'lang') loadLanguage();
   forgeBrowse(forgePage);
 }
 /** 从其它页面直接打开「在线模组库 → 语言与汉化」 */
@@ -2842,7 +3052,6 @@ $('[data-tabs="forgeMode"]').addEventListener('tabchange', e => {
   if (mode === forgeMode) return;
   applyForgeMode(mode);
   if (!$('#page-forge').classList.contains('active')) return;
-  if (mode === 'lang') loadLanguage();
   forgeBrowse(1);
 });
 document.querySelectorAll('[data-lang-kw]').forEach(b => b.addEventListener('click', () => { $('#forgeQuery').value = b.dataset.langKw; forgeBrowse(1); }));
@@ -2947,12 +3156,14 @@ async function forgeBrowse(page) {
 
 // ---------------- 已安装模组兼容性检查 ----------------
 $('#btnCompatCheck').addEventListener('click', async () => {
-  const area = $('#compatResults');
+  const area = $('#compatResults'), btn = $('#btnCompatCheck');
+  if (btn.disabled) return;
+  btn.disabled = true;
   area.innerHTML = '<div class="empty">正在与 Forge 匹配已安装模组, 模组较多时需要一些时间…</div>';
   try {
     const r = await api('/api/forge/compat-check');
     const rows = r.results.map(x => {
-      const endLabel = x.end === 'main' ? '主端' : 'Headless';
+      const endLabel = sideLabel(x.end);
       const compLabel = { server: '服务端', client: '客户端', patcher: '预补丁' }[x.component] || x.component;
       if (!x.forge) {
         return `<tr><td>${endLabel}</td><td>${compLabel}</td><td><b>${esc(x.name)}</b><br><span class="keyline">${esc(x.key)}</span></td><td colspan="5"><span class="badge">未在 Forge 匹配到</span></td></tr>`;
@@ -2981,6 +3192,7 @@ $('#btnCompatCheck').addEventListener('click', async () => {
     const bad = r.results.filter(x => x.forge && lv(x) === 'other').length, near = r.results.filter(x => x.forge && lv(x) === 'series').length;
     log(`兼容性检查完成: ${r.results.length} 个模组, 匹配到 Forge 的 ${matched} 个, 其中 ${bad} 个最新版与当前 SPT 跨系列${near ? `、${near} 个为同系列其它补丁版本（通常可用）` : ''}`, bad ? 'warn' : 'ok');
   } catch (e) { area.innerHTML = `<div class="empty">检查失败: ${esc(e.message)}</div>`; }
+  finally { btn.disabled = false; }
 });
 
 async function openForgeMod(id) {
@@ -3009,7 +3221,7 @@ async function openForgeMod(id) {
     if (dt) dt.addEventListener('click', () => { const d = $('#fDesc'); d.style.display = d.style.display === 'none' ? '' : 'none'; });
     const targets = [];
     if (state.mainPath) targets.push({ id: 'main', name: `主端 (SPT ${targetVerLabel('main')})` });
-    if (state.headlessPath) targets.push({ id: 'headless', name: `Fika / Headless 端 (SPT ${targetVerLabel('headless')})` });
+    if (state.headlessPath) targets.push({ id: 'headless', name: `Fika 端 (SPT ${targetVerLabel('headless')})` });
     $('#fTargetRow').hidden = false;
     $('#fTargets').innerHTML = targets.map(t => `<label><input type="checkbox" value="${t.id}" ${t.id === 'main' ? 'checked' : ''}><span>${t.name}</span></label>`).join('');
     $('#fTargets').querySelectorAll('input').forEach(cb => cb.addEventListener('change', () => renderForgeVersions(r.versions)));
@@ -3061,7 +3273,7 @@ function renderForgeVersions(versions) {
       else {
         const fits = checked.map(t => ({ t, lv: compatLevel(v.compat, targetFamily(t)) }));
         const bad = fits.filter(x => x.lv === 'other'), near = fits.filter(x => x.lv === 'series');
-        const who = list => list.map(x => x.t === 'main' ? '主端' : 'Headless').join('/');
+        const who = list => list.map(x => sideLabel(x.t)).join('/');
         fit = bad.length ? `<span class="badge off" title="与所选目标不是同一系列">✗ ${who(bad)}</span>`
           : near.length ? `<span class="badge series" title="标注的是同系列的其它补丁版本，通常可用">≈ 同系列</span>`
           : (fits.some(x => x.lv === 'exact') ? '<span class="badge on">✓ 适配</span>' : '<span class="badge">未知</span>');
@@ -3188,7 +3400,7 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
       loadArchives();
       return;
     }
-    log(`✔ ${r.modName || forgeMod.name} v${r.version} 下载并安装完成${r.compat ? ' (约束: ' + r.compat + ')' : ''} → ${r.installed.map(i => (i.project === 'main' ? '主端' : 'Headless') + ' ' + i.filesWritten + ' 文件').join(', ')}`, 'ok');
+    log(`✔ ${r.modName || forgeMod.name} v${r.version} 下载并安装完成${r.compat ? ' (约束: ' + r.compat + ')' : ''} → ${installedText(r.installed)}`, 'ok');
     $('#forgeModal').classList.remove('show');
     modsCache = { main: null, headless: null };
     fNotice('');
@@ -3202,6 +3414,6 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
 // ---------------- 启动 ----------------
 loadState().then(() => { log('就绪。', 'ok'); pollProcs(); watchDownloads(); if (!state.mainPath) document.querySelector('[data-page=setup]').click(); });
 </script>
-<script src="/workflows.js"></script>
+<script src="/workflows.js?v=2.16.0"></script>
 </body>
 </html>

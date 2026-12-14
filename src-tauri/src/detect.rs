@@ -50,6 +50,9 @@ pub struct Detected {
     pub hints: Vec<String>,
     #[serde(rename = "hasServerExe")]
     pub has_server_exe: bool,
+    /// SPT 3.x 布局（服务端在游戏根目录），本管理器不支持
+    #[serde(rename = "legacySpt")]
+    pub legacy_spt: bool,
 }
 
 /// 从 deps.json 的库名（如 `SPT.Server/5.0.0-BLEEDINGEDGE+abc.123`）取出版本号与构建类型。
@@ -104,15 +107,85 @@ pub struct LogMod {
     pub author: String,
 }
 
-/// 4.1.x = SPT_Runtime, 4.0.x = SPT, 默认 SPT_Runtime。
+/// 两种服务端目录：4.1.x / 5.0 为 `SPT_Runtime`，4.0.x 为 `SPT`。
+pub const SERVER_BASES: [&str; 2] = ["SPT_Runtime", "SPT"];
+
+/// 含 `SPT.Server.exe` 的服务端目录名（先看 SPT_Runtime，再看 SPT）；都没有时为 None。
+pub fn server_exe_base(root: &Path) -> Option<&'static str> {
+    SERVER_BASES.into_iter().find(|base| root.join(base).join("SPT.Server.exe").is_file())
+}
+
+/// SPT 3.x 布局：服务端（`SPT.Server.exe`，更早的 `Aki.Server.exe`）在游戏根目录，
+/// 且 `SPT_Runtime` / `SPT` 下都没有服务端。本管理器只支持 SPT 4.0 及以上。
+pub fn is_legacy_spt_layout(root: &Path) -> bool {
+    server_exe_base(root).is_none()
+        && (root.join("SPT.Server.exe").is_file() || root.join("Aki.Server.exe").is_file())
+}
+
+/// 服务端目录名：优先取含 `SPT.Server.exe` 的目录（4.0 安装里混入空的 `SPT_Runtime` 时不会误判为 4.1），
+/// 都没有服务端时按目录是否存在判断，默认 SPT_Runtime。
 pub async fn server_base_name(root: &Path) -> String {
-    if root.join("SPT_Runtime").exists() {
-        return "SPT_Runtime".to_string();
+    if let Some(base) = server_exe_base(root) {
+        return base.to_string();
     }
-    if root.join("SPT").exists() {
-        return "SPT".to_string();
+    SERVER_BASES
+        .into_iter()
+        .find(|base| root.join(base).exists())
+        .unwrap_or(SERVER_BASES[0])
+        .to_string()
+}
+
+/// 服务端目录以外那个目录（`SPT_Runtime` ↔ `SPT`）的 `user\mods` 里的模组数（文件夹与 DLL）。
+/// 这些模组装错了位置，服务端不会加载。
+fn stray_server_mods(root: &Path, base: &str) -> Option<(&'static str, usize)> {
+    let other = SERVER_BASES.into_iter().find(|b| *b != base)?;
+    let dir = root.join(other).join("user").join("mods");
+    let count = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let Some(kind) = crate::util::entry_type_sync(e) else { return false };
+            kind.is_dir() || (kind.is_file() && e.file_name().to_string_lossy().to_lowercase().ends_with(".dll"))
+        })
+        .count();
+    (count > 0).then_some((other, count))
+}
+
+/// 设为主端 / Fika 端前的目录检查；返回给用户看的原因，没问题时为 None。
+/// 普通 EFT 目录（只有 EscapeFromTarkov.exe / BepInEx，例如没有服务端的 Fika 客户端目录）照常接受。
+pub fn game_dir_problem(detected: &Detected, side: &str) -> Option<String> {
+    // 中文与英文之间留空格：「设为主端」「设为 Fika 端」
+    let side = if side.starts_with(|c: char| c.is_ascii_alphanumeric()) { format!(" {side}") } else { side.to_string() };
+    if detected.legacy_spt {
+        return Some(format!(
+            "该目录是 SPT 3.x（服务端 SPT.Server.exe 在游戏根目录），不能设为{side}。\
+             本管理器只支持 SPT 4.0 及以上：4.0 的服务端在 SPT\\ 目录，4.1 / 5.0 在 SPT_Runtime\\ 目录。\
+             3.x 请继续使用旧版工具管理，或升级到 SPT 4.0+ 后再选择。"
+        ));
     }
-    "SPT_Runtime".to_string()
+    if !detected.valid {
+        return Some(format!(
+            "该目录不像 SPT / EFT 游戏目录，不能设为{side}：没有找到 EscapeFromTarkov.exe、BepInEx，\
+             也没有 SPT 服务端目录（4.1 / 5.0 为 SPT_Runtime\\，4.0 为 SPT\\）。请选择游戏根目录。"
+        ));
+    }
+    None
+}
+
+/// 只接受主版本 ≥ 3 的 `SPT.Server.exe` 文件版本（取前三段）；没写版本资源的构建常见 1.0.0.0 / 0.0.0.0。
+fn exe_spt_version(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw.trim().split('.').take(3).collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    let major: u32 = parts[0].parse().ok()?;
+    (major >= 3).then(|| parts.join("."))
+}
+
+/// 找 Fika.Headless 插件（可以放在 `BepInEx\plugins` 的任意子目录里）；`plugins_disabled` 里的禁用副本不算。
+pub async fn find_fika_headless_dll(root: &Path) -> Option<PathBuf> {
+    static FIKA_HEADLESS: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^fika\.headless.*\.dll$").unwrap());
+    find_file_recursive(&root.join(PLUGINS_REL), &FIKA_HEADLESS, 3).await
 }
 
 pub fn server_mods_rel(base: &str) -> String {
@@ -174,22 +247,18 @@ pub async fn detect_project(root: &str) -> Detected {
                 // 5.0 测试版的 sptVersion 带构建后缀（如 `5.0.0 - BE…`），要先拆开，否则会被当成读不到而误判为 4.1.x
                 let exe = root_path.join(&base).join("SPT.Server.exe");
                 let from_exe = if exe.is_file() {
-                    crate::installer::file_version(&exe)
-                        .ok()
-                        .map(|v| v.split('.').take(3).collect::<Vec<_>>().join("."))
-                        .filter(|v| v.split('.').count() == 3 && v != "0.0.0")
+                    crate::installer::file_version(&exe).ok().and_then(|v| exe_spt_version(&v))
                 } else {
                     None
                 };
-                let from_core = if from_exe.is_none() {
+                // core.json 即使不用来定版本，也用来补构建类型（exe 文件版本里没有 BLEEDINGEDGE 之类的后缀）
+                let from_core =
                     read_json_safe(root_path.join(&base).join("SPT_Data").join("configs").join("core.json"))
                         .await
-                        .and_then(|core| core.get("sptVersion").and_then(|v| v.as_str()).and_then(split_spt_version))
-                } else {
-                    None
-                };
+                        .and_then(|core| core.get("sptVersion").and_then(|v| v.as_str()).and_then(split_spt_version));
                 if let Some(version) = from_exe {
                     result.spt_version = version;
+                    result.build_type = from_core.map(|(_, build_type)| build_type).unwrap_or_default();
                     result.version_source = "SPT.Server.exe 文件版本".to_string();
                 } else if let Some((version, build_type)) = from_core {
                     result.spt_version = version;
@@ -237,16 +306,20 @@ pub async fn detect_project(root: &str) -> Detected {
         result.is_headless = true;
         result.hints.push("FikaHeadlessManager".to_string());
     }
-    if !result.is_headless && bep {
-        static FIKA_HEADLESS: Lazy<Regex> =
-            Lazy::new(|| Regex::new(r"(?i)fika\.headless.*\.dll$").unwrap());
-        if find_file_recursive(&root_path.join("BepInEx"), &FIKA_HEADLESS, 3)
-            .await
-            .is_some()
-        {
-            result.is_headless = true;
-            result.hints.push("Fika.Headless 插件".to_string());
+    if !result.is_headless && bep && find_fika_headless_dll(root_path).await.is_some() {
+        result.is_headless = true;
+        result.hints.push("Fika.Headless 插件".to_string());
+    }
+    if result.has_server_exe {
+        if let Some((other, count)) = stray_server_mods(root_path, &base) {
+            result.hints.push(format!(
+                "{other}\\user\\mods 里还有 {count} 个模组，但服务端在 {base}，这些模组不会被加载"
+            ));
         }
+    }
+    result.legacy_spt = is_legacy_spt_layout(root_path);
+    if result.legacy_spt {
+        result.hints.push("SPT 3.x（服务端在游戏根目录，不支持）".to_string());
     }
     result.valid = eft || spt_dir_exists || bep;
     result
@@ -631,23 +704,29 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                     });
                 }
             } else {
-                if !file_type.is_file() {
+                // 补丁可以是单个 DLL，也可以是文件夹（如 WTT-ContentBackportPatcher\），两种都列出
+                let (kind_name, display, size, files) = if file_type.is_dir() {
+                    let (size, files) = dir_size_and_count(&path).await;
+                    ("folder", name.clone(), size, files)
+                } else if file_type.is_file() {
+                    let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+                    ("file", strip_suffix_ci(&name, &[".dll"]), size, 1)
+                } else {
                     continue;
-                }
-                let size = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+                };
                 out.push(ModRow {
                     key: name.clone(),
                     component: "patcher".to_string(),
-                    kind: Some("file".to_string()),
+                    kind: Some(kind_name.to_string()),
                     enabled,
-                    name: strip_suffix_ci(&name, &[".dll"]),
-                    name_source: "file".to_string(),
+                    name: display,
+                    name_source: if kind_name == "folder" { "folder" } else { "file" }.to_string(),
                     version: String::new(),
                     author: String::new(),
                     log_target: String::new(),
                     protected: protected_patchers().iter().any(|p| *p == lower),
                     is_fika_server: false,
-                    files: 1,
+                    files,
                     size,
                 });
             }
@@ -847,5 +926,103 @@ mod tests {
         assert_eq!(detect_project(&four.to_string_lossy()).await.spt_version, "4.1.x");
         tokio::fs::remove_dir_all(five).await.unwrap();
         tokio::fs::remove_dir_all(four).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn spt3_layout_is_rejected_but_plain_eft_dirs_are_accepted() {
+        let v311 = temp_project(&[("EscapeFromTarkov.exe", ""), ("SPT.Server.exe", ""), ("BepInEx/plugins/spt/spt-core.dll", "")]).await;
+        let aki = temp_project(&[("EscapeFromTarkov.exe", ""), ("Aki.Server.exe", "")]).await;
+        let v41 = temp_project(&[("EscapeFromTarkov.exe", ""), ("SPT_Runtime/SPT.Server.exe", "")]).await;
+        let v40 = temp_project(&[("EscapeFromTarkov.exe", ""), ("SPT/SPT.Server.exe", "")]).await;
+        // 没有服务端的 Fika 客户端目录：只有游戏与 BepInEx
+        let client_only = temp_project(&[("EscapeFromTarkov.exe", ""), ("BepInEx/plugins/Fika/Fika.Core.dll", "")]).await;
+        let empty = temp_project(&[("readme.txt", "")]).await;
+
+        assert!(is_legacy_spt_layout(&v311));
+        assert!(is_legacy_spt_layout(&aki));
+        assert!(!is_legacy_spt_layout(&v41));
+        assert!(!is_legacy_spt_layout(&v40));
+        assert!(!is_legacy_spt_layout(&client_only));
+
+        async fn problem(root: &Path) -> Option<String> {
+            game_dir_problem(&detect_project(&root.to_string_lossy()).await, "主端")
+        }
+        let legacy = problem(&v311).await.expect("3.x 应被拒绝");
+        assert!(legacy.contains("SPT 4.0 及以上") && legacy.contains("SPT_Runtime") && legacy.contains("SPT\\"), "{legacy}");
+        assert!(problem(&aki).await.is_some());
+        assert!(problem(&v41).await.is_none());
+        assert!(problem(&v40).await.is_none());
+        assert!(problem(&client_only).await.is_none());
+        let invalid = problem(&empty).await.expect("非游戏目录应被拒绝");
+        assert!(invalid.contains("SPT_Runtime") && invalid.contains("SPT\\"), "{invalid}");
+        for dir in [v311, aki, v41, v40, client_only, empty] {
+            tokio::fs::remove_dir_all(dir).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn server_base_prefers_dir_with_server_exe_and_warns_about_stray_mods() {
+        // 4.0 安装里混入了空的 SPT_Runtime：仍按 SPT（含 SPT.Server.exe）识别
+        let v40 = temp_project(&[("SPT/SPT.Server.exe", ""), ("SPT_Runtime/user/.keep", "")]).await;
+        assert_eq!(server_base_name(&v40).await, "SPT");
+        assert_eq!(detect_project(&v40.to_string_lossy()).await.server_base.as_deref(), Some("SPT"));
+        // 4.1 安装里有模组装到了 SPT\user\mods：服务端不会加载，要提醒
+        let v41 = temp_project(&[
+            ("SPT_Runtime/SPT.Server.exe", ""),
+            ("SPT/user/mods/MoreCheckmarksBackend/package.json", "{}"),
+            ("SPT/user/mods/readme.txt", ""),
+        ])
+        .await;
+        assert_eq!(server_base_name(&v41).await, "SPT_Runtime");
+        let d = detect_project(&v41.to_string_lossy()).await;
+        assert!(
+            d.hints.iter().any(|h| h.contains("SPT\\user\\mods 里还有 1 个模组") && h.contains("服务端在 SPT_Runtime")),
+            "{:?}",
+            d.hints
+        );
+        // 没有服务端时沿用目录判断
+        let bare = temp_project(&[("SPT/user/mods/.keep", "")]).await;
+        assert_eq!(server_base_name(&bare).await, "SPT");
+        assert!(!detect_project(&bare.to_string_lossy()).await.hints.iter().any(|h| h.contains("不会被加载")));
+        for dir in [v40, v41, bare] {
+            tokio::fs::remove_dir_all(dir).await.unwrap();
+        }
+    }
+
+    #[test]
+    fn exe_file_version_needs_major_3_or_above() {
+        assert_eq!(exe_spt_version("4.1.6.0").as_deref(), Some("4.1.6"));
+        assert_eq!(exe_spt_version("5.0.0.12345").as_deref(), Some("5.0.0"));
+        assert_eq!(exe_spt_version("1.0.0.0"), None);
+        assert_eq!(exe_spt_version("0.0.0.0"), None);
+        assert_eq!(exe_spt_version("4.1"), None);
+        assert_eq!(exe_spt_version(""), None);
+    }
+
+    #[tokio::test]
+    async fn disabled_headless_plugin_does_not_mark_headless() {
+        let disabled = temp_project(&[("EscapeFromTarkov.exe", ""), ("BepInEx/plugins_disabled/Fika/Fika.Headless.dll", "")]).await;
+        let enabled = temp_project(&[("EscapeFromTarkov.exe", ""), ("BepInEx/plugins/Fika/Sub/Fika.Headless.dll", "")]).await;
+        assert!(!detect_project(&disabled.to_string_lossy()).await.is_headless);
+        assert!(detect_project(&enabled.to_string_lossy()).await.is_headless);
+        tokio::fs::remove_dir_all(disabled).await.unwrap();
+        tokio::fs::remove_dir_all(enabled).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn patcher_folders_are_listed() {
+        let root = temp_project(&[
+            ("BepInEx/patchers/spt-prepatch.dll", "x"),
+            ("BepInEx/patchers/WTT-ContentBackportPatcher/WTT.Patcher.dll", "xx"),
+            ("BepInEx/patchers_disabled/Old.Patcher/a.dll", "x"),
+        ])
+        .await;
+        let rows = scan_client_mods(&root.to_string_lossy()).await;
+        let wtt = rows.iter().find(|r| r.key == "WTT-ContentBackportPatcher").expect("补丁文件夹应列出");
+        assert_eq!((wtt.component.as_str(), wtt.kind.as_deref(), wtt.enabled, wtt.files), ("patcher", Some("folder"), true, 1));
+        let old = rows.iter().find(|r| r.key == "Old.Patcher").expect("禁用的补丁文件夹应列出");
+        assert!(!old.enabled);
+        assert!(rows.iter().any(|r| r.key == "spt-prepatch.dll" && r.protected));
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }

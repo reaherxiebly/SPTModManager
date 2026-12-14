@@ -89,7 +89,7 @@ pub async fn create_instance(
         notes.push("目标缺少 FikaHeadlessManager.exe —— 请用 Fika-Installer 在该目录执行 Install Fika Headless, 或从原 Headless 目录复制该文件".to_string());
     }
     if mode == "symlink" {
-        notes.push("软连接模式: 游戏数据与主端共享 (节省约 50GB); BepInEx/SPT_Runtime 实体复制, 两端配置互不影响".to_string());
+        notes.push("软连接模式: 游戏数据与主端共享 (节省约 50GB); BepInEx 与 SPT_Runtime / SPT 实体复制, 两端配置互不影响".to_string());
     }
     Ok(json!({ "detected": result, "notes": notes }))
 }

@@ -46,11 +46,20 @@ $('#setupInstall').addEventListener('click', async () => {
   try {
     const j = await post('/api/spt/install', { token: setupPlan.token });
     const r = await watchJob(j.jobId); setupPlan = null;
-    $('#setupPreview').textContent = '已安装到 ' + r.target + '，前往「概览 / 启动」开始游戏。';
-    await loadState(); log('SPT 文件安装完成，已设为主端', 'ok');
+    await afterSptInstalled(r);
   } catch (e) { log('SPT 安装失败: ' + e.message, 'err'); $('#setupProgress').textContent += '\n' + e.message; setupPlan = null; }
   finally { setupBusy = false; setupButtons(); }
 });
+/** 手动安装 / 在线下载安装完成后：后端已把安装目录写成主端（mainSet），这里刷新全部依赖主端的界面 */
+async function afterSptInstalled(r) {
+  const switched = r.previousMain ? `（原主端 ${r.previousMain} 的文件保持不变）` : '';
+  $('#setupPreview').textContent = r.mainSet
+    ? `SPT 已安装到 ${r.target}，并已设为主端${switched}。前往「概览 / 启动」开始游戏。`
+    : `文件已安装到 ${r.target}，但没有识别到 SPT 服务端，未设为主端。请在「设置 → 目录」中检查。`;
+  await loadState();
+  log(r.mainSet ? `SPT 安装完成，已设为主端：${r.target}` : `SPT 文件已安装到 ${r.target}，未能设为主端`, r.mainSet ? 'ok' : 'warn');
+}
+
 document.querySelectorAll('[data-local-file]').forEach(b => b.addEventListener('click', async () => {
   try {
     const r = await post('/api/pick-archive', {});
@@ -203,10 +212,20 @@ function renderSetupState() {
   el.innerHTML = state?.mainPath
     ? `<span class="badge on">已设置主端</span> <span class="mono" title="${esc(state.mainPath)}">${esc(state.mainPath)}</span>${d?.sptVersion ? ` · SPT ${esc(d.sptVersion)}` : ''}${d ? ' ' + buildTypeBadge(d) : ''}`
     : '还没有设置主端目录';
+  // 主端 / Fika 端在别处（设置页）改过后，查找结果里的「当前主端」标记跟着更新
+  if (sptFound) for (const x of sptFound) {
+    x.isMain = !!state?.mainPath && pathKey(x.path) === pathKey(state.mainPath);
+    x.isHeadlessSide = !!state?.headlessPath && pathKey(x.path) === pathKey(state.headlessPath);
+  }
   syncSetupRequirements();
+  renderSptFound();
 }
 window.renderSetupState = renderSetupState;
-$('[data-tabs="setupMethod"]').addEventListener('tabchange', syncSetupRequirements);
+$('[data-tabs="setupMethod"]').addEventListener('tabchange', () => {
+  syncSetupRequirements();
+  renderSptFound();
+  if (setupMethod() !== 'manual' && !sptFound) findSptInstalls();
+});
 
 function renderSptRelease() {
   const r = setupReleases.find(x => x.version === $('#setupRelease').value);
@@ -313,8 +332,7 @@ async function downloadSpt(install) {
     const job = await post(install ? '/api/spt/auto-install' : '/api/spt/download', { version: $('#setupRelease').value, sourcePath, targetPath });
     const result = await watchJob(job.jobId);
     if (install) {
-      $('#setupPreview').textContent = 'SPT 已安装到 ' + result.target + '，已设为主端。前往「概览 / 启动」开始游戏。';
-      await loadState(); log('SPT 下载与安装完成', 'ok');
+      await afterSptInstalled(result);
     } else {
       $('#setupSpt').value = result.path;
       $('#setupPreview').textContent = '已下载并校验：' + result.path + '。下方可以直接检查预览并安装。';
@@ -335,8 +353,9 @@ async function downloadSptInstaller(launch) {
     if (typeof window.watchDownloads === 'function') window.watchDownloads();
     const job = await post('/api/prep/install-item', { id: 'spt-installer', targetDir: '', launch, install: false });
     const r = await watchJob(job.jobId, '#setupProgress');
+    if (launch) installerLaunchedAt = Date.now();
     $('#setupPreview').textContent = (launch ? '已下载并启动官方安装器：' : '已下载到：') + r.path + (r.version ? '（' + r.version + '）' : '')
-      + (launch ? '\n在安装器里选择新的空文件夹（推荐 C:\\Games\\SPT）完成安装后，点「安装完成后，选择 SPT 目录…」把它设为主端。' : '');
+      + (launch ? '\n在安装器里选择新的空文件夹（推荐 C:\\Games\\SPT）完成安装。装好后回到本窗口，管理器会自动找到它并设为主端；也可以在下方点「查找」。' : '');
     log((launch ? '已下载并启动官方 SPT 安装器：' : '已下载官方 SPT 安装器：') + r.path, 'ok');
   } catch (e) {
     $('#setupPreview').textContent = '下载官方安装器失败：' + e.message;
@@ -345,6 +364,77 @@ async function downloadSptInstaller(launch) {
     setupBusy = false; setupButtons();
   }
 }
+// ---- 本机已安装的 SPT：官方安装器在它自己的界面里选安装目录，管理器装完后查找并设为主端 ----
+let installerLaunchedAt = 0, sptFound = null, sptFinding = null, sptFindAt = 0;
+const pathKey = p => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+/** 官方安装器启动之后才创建的目录 = 刚装好的（留 2 分钟余量，安装器可能先建目录再弹确认） */
+const isFresh = x => installerLaunchedAt && x.createdMs >= installerLaunchedAt - 120000;
+function renderSptFound() {
+  const list = $('#setupFoundList');
+  if (!list) return;
+  const method = setupMethod();
+  $('#setupFoundBox').hidden = method === 'manual';
+  if (!sptFound) { list.innerHTML = ''; return; }
+  const items = sptFound.filter(x => !x.legacy);
+  const legacy = sptFound.filter(x => x.legacy);
+  $('#setupFoundState').textContent = sptFinding ? '正在查找…' : items.length ? `找到 ${items.length} 个` : '没有找到';
+  list.innerHTML = items.map(x => {
+    const badges = [
+      x.sptVersion ? `<span class="badge info">SPT ${esc(x.sptVersion)}</span>` : '',
+      buildTypeBadge(x),
+      x.isFika ? '<span class="badge info">Fika</span>' : '',
+      x.isHeadless ? '<span class="badge info">Headless</span>' : '',
+      isFresh(x) ? '<span class="badge on">刚安装</span>' : '',
+    ].filter(Boolean).join(' ');
+    const action = x.isMain
+      ? '<span class="badge on">当前主端</span>'
+      : x.isHeadlessSide
+        ? '<span class="badge">已是 Fika 端</span>'
+        : `<button class="small primary" data-adopt-main="${esc(x.path)}">设为主端</button>`;
+    return `<div class="prep-row"><div class="prep-row-info"><div class="prep-row-title"><span class="mono" title="${esc(x.path)}">${esc(x.path)}</span> ${badges}</div></div><div class="prep-row-actions">${action}</div></div>`;
+  }).join('')
+    + (legacy.length ? `<div class="prep-hint">另有 ${legacy.length} 个 SPT 3.x 旧版目录（${legacy.map(x => esc(x.path)).join('、')}）：服务端在游戏根目录，本管理器只支持 SPT 4.0 及以上，不能设为主端。</div>` : '')
+    + (!items.length && !sptFinding ? '<div class="analysis">在各磁盘根目录、Games / SPT 等文件夹和桌面、下载、文档里都没有找到装有 SPT 4.x 或 5.0 的游戏目录。装在别处时请点「手动选择目录…」。</div>' : '');
+}
+async function adoptMain(path, auto) {
+  await saveConfig({ mainPath: path }, auto ? `已自动把刚安装的 SPT 设为主端：${path}` : `已设为主端：${path}`);
+  if (sptFound) for (const x of sptFound) x.isMain = pathKey(x.path) === pathKey(state?.mainPath);
+  renderSptFound();
+}
+/**
+ * 查找本机已安装的 SPT。auto=true 时（官方安装器装完回到窗口）：还没有主端且只有一个刚安装的目录，直接设为主端；
+ * 已有主端时只提示，不擅自替换。
+ */
+async function findSptInstalls({ auto = false, force = false } = {}) {
+  if (sptFinding) return sptFinding;
+  if (!force && sptFound && Date.now() - sptFindAt < 5000) return sptFound;
+  sptFinding = (async () => {
+    renderSptFound();
+    try {
+      const r = await api('/api/spt/find');
+      sptFound = r.items || []; sptFindAt = Date.now();
+      const fresh = sptFound.filter(x => !x.legacy && !x.isMain && !x.isHeadlessSide && isFresh(x));
+      if (auto && fresh.length === 1 && !state?.mainPath) await adoptMain(fresh[0].path, true);
+      else if (auto && fresh.length) log(`找到刚安装的 SPT：${fresh.map(x => x.path).join('、')}。在「安装 SPT」页点「设为主端」即可切换。`, 'ok');
+    } catch (e) { $('#setupFoundState').textContent = '查找失败：' + e.message; }
+    return sptFound;
+  })();
+  try { return await sptFinding; } finally { sptFinding = null; renderSptFound(); }
+}
+window.findSptInstalls = findSptInstalls;
+$('#setupFindBtn').addEventListener('click', () => findSptInstalls({ force: true }));
+$('#setupFoundList').addEventListener('click', e => {
+  const b = e.target.closest('[data-adopt-main]');
+  if (b) { b.disabled = true; adoptMain(b.dataset.adoptMain, false); }
+});
+// 官方安装器运行期间：回到本窗口时、以及每 30 秒查找一次（最长 1 小时），找到刚装好的 SPT 后停止
+function installerWatchActive() {
+  if (!installerLaunchedAt || Date.now() - installerLaunchedAt > 3600000) return false;
+  return !(sptFound || []).some(x => !x.legacy && isFresh(x) && x.isMain);
+}
+window.addEventListener('focus', () => { if (installerWatchActive()) findSptInstalls({ auto: true }); });
+setInterval(() => { if (installerWatchActive() && !document.hidden) findSptInstalls({ auto: true }); }, 30000);
+
 $('#setupRunInstaller').addEventListener('click', () => downloadSptInstaller(true));
 $('#setupDlInstaller').addEventListener('click', () => downloadSptInstaller(false));
 
@@ -353,7 +443,11 @@ const languageProject = () => $('#languageProject').value;
 function clearLanguagePlan() { languagePlan = null; $('#languageApply').disabled = true; $('#languageChanges').textContent = ''; }
 $('#languageFiles').addEventListener('change', () => { $('#languagePath').value = $('#languageFiles').value; clearLanguagePlan(); });
 $('#languagePath').addEventListener('input', clearLanguagePlan);
-$('#languageProject').addEventListener('change', () => { clearLanguagePlan(); $('#languagePath').value = ''; loadLanguage(); });
+$('#languageProject').addEventListener('change', () => {
+  clearLanguagePlan(); clearCommunityPlan();
+  $('#languagePath').value = ''; $('#communityFolder').value = '';
+  loadLanguage();
+});
 $('#languageInput').addEventListener('change', async () => {
   clearLanguagePlan(); languageData = null;
   const f = $('#languageInput').files[0]; if (!f) return;
@@ -397,6 +491,14 @@ $('#languageApply').addEventListener('click', async () => {
 });
 // 通过链接安装汉化（官方中文语言库与 SuntionCore 已移到「安装 SPT → 可选组件」）
 let langDirectBusy = false;
+/** 链接下载（模组安装页与汉化页共用）：提交后台任务并把进度写到 progressSel，返回任务结果 */
+async function downloadByUrl({ url, mode, targets, autoInstall, progressSel }) {
+  $(progressSel).textContent = '正在解析链接并下载…（进度见右下角下载面板）';
+  if (typeof window.watchDownloads === 'function') window.watchDownloads();
+  const job = await post('/api/prep/download-url', { url, mode, targets, autoInstall });
+  return watchJob(job.jobId, progressSel);
+}
+
 function setLangDirectBusy(busy) {
   langDirectBusy = busy;
   $('#langUrlInstall').disabled = $('#langUrlDownload').disabled = busy;
@@ -408,11 +510,8 @@ async function runLanguageUrlDownload(autoInstall) {
   if (!url) return log('请先粘贴汉化包或前置模组的下载链接', 'warn');
   setLangDirectBusy(true);
   const project = languageProject();
-  $('#langDirectProgress').textContent = '正在解析链接并下载…（进度见右下角下载面板）';
   try {
-    if (typeof window.watchDownloads === 'function') window.watchDownloads();
-    const job = await post('/api/prep/download-url', { url, mode: 'language', targets: [project], autoInstall });
-    const r = await watchJob(job.jobId, '#langDirectProgress');
+    const r = await downloadByUrl({ url, mode: 'language', targets: [project], autoInstall, progressSel: '#langDirectProgress' });
     if (r.kind === 'text') {
       // 文本包走「导入汉化文本包」流程：切到该标签，预览后由用户确认安装
       $('#communitySource').value = r.path;
@@ -422,12 +521,12 @@ async function runLanguageUrlDownload(autoInstall) {
       if (autoInstall) $('#communityPreview').click();
     } else {
       const doneText = (r.installed || []).length
-        ? `已安装到 ${r.installed.map(x => `${x.projectName} (${x.filesWritten} 文件)`).join('、')}`
+        ? `已安装到 ${installedText(r.installed)}`
         : `已保存到压缩包目录：${r.file}`;
       $('#langDirectProgress').textContent = '完成：' + doneText;
       log('✔ ' + doneText, 'ok');
-      modsCache = { main: null, headless: null };
-      await Promise.all([loadArchives(), renderSummary(), loadLanguage()]);
+      await loadState();
+      await loadLanguage();
     }
   } catch (e) {
     $('#langDirectProgress').textContent += '\n' + e.message;
@@ -447,7 +546,6 @@ function communityButtons() {
   document.querySelectorAll('[data-community-restore]').forEach(b => b.disabled = communityBusy);
 }
 for (const id of ['communitySource', 'communityFolder']) $('#' + id).addEventListener('input', clearCommunityPlan);
-$('#languageProject').addEventListener('change', () => { clearCommunityPlan(); $('#communityFolder').value = ''; });
 $('#communityMode').addEventListener('change', () => { clearCommunityPlan(); $('#communityFolderFields').hidden = $('#communityMode').value !== 'folder'; });
 $('#communityFolders').addEventListener('change', () => { $('#communityFolder').value = $('#communityFolders').value; clearCommunityPlan(); });
 $('#communityPick').addEventListener('click', async () => {
@@ -483,7 +581,7 @@ $('#communityPreview').addEventListener('click', async () => {
     const r = await watchJob(job.jobId, '#communityProgress');
     if (revision !== communityRevision || project !== languageProject()) return;
     communityPlan = { ...r, project };
-    $('#communityChanges').innerHTML = '<p>' + esc(r.source) + ' · ' + r.files.length + ' 个文件；目标：' + (project === 'main' ? '主端' : 'Fika / Headless 端') + '</p><table><thead><tr><th>安装到（相对游戏根目录）</th><th>操作</th></tr></thead><tbody>' + r.files.map(f => '<tr><td>' + esc(f.relativePath) + '</td><td>' + esc(f.action) + '</td></tr>').join('') + '</tbody></table>' + (r.ignored.length ? '<p>跳过说明或图片：' + r.ignored.map(esc).join('、') + '</p>' : '');
+    $('#communityChanges').innerHTML = '<p>' + esc(r.source) + ' · ' + r.files.length + ' 个文件；目标：' + sideLabel(project) + '</p><table><thead><tr><th>安装到（相对游戏根目录）</th><th>操作</th></tr></thead><tbody>' + r.files.map(f => '<tr><td>' + esc(f.relativePath) + '</td><td>' + esc(f.action) + '</td></tr>').join('') + '</tbody></table>' + (r.ignored.length ? '<p>跳过说明或图片：' + r.ignored.map(esc).join('、') + '</p>' : '');
   } catch (e) { $('#communityProgress').textContent = e.message; }
   finally { communityBusy = false; communityButtons(); }
 });
@@ -497,27 +595,24 @@ $('#communityApply').addEventListener('click', async () => {
   finally { communityBusy = false; communityButtons(); }
 });
 
-// ---------------- 安装 SPT ③ 可选组件（Fika 套件 / SPT 官方工具与核心库）：勾选后统一下载安装 ----------------
-// 运行库在 ① 前置要求、官方 SPT 安装器在 ② 安装方式中提供，这里不再重复列出。
-let prepCatalogData = null, prepBusy = false;
+// ---------------- 官方组件清单：「安装 SPT ③ 官方工具与核心库」与「Fika 联机 ② Fika 组件」两张卡片 ----------------
+// 每张卡片（.prep-card）有自己的勾选、操作栏和进度；「安装到」是全局唯一的一份（selectedTargets）。
+// 运行库在 ① 前置要求、官方 SPT 安装器在 ② 安装方式、官方中文语言库在「汉化」页，这里不重复列出。
+let prepCatalogData = null;
+const prepBusyCards = new Set();
 const PREP_HIDDEN = new Set(['spt-installer']);
 const HEADLESS_ONLY = new Set(['fika-headless', 'fika-headless-manager']);
-const sideName = p => p === 'main' ? '主端' : 'Fika 端';
-function prepSelectedTargets(defaultTarget) {
-  const list = [];
-  if ($('#prepTgtMain')?.checked && state?.mainPath) list.push('main');
-  if ($('#prepTgtHeadless')?.checked && state?.headlessPath) list.push('headless');
-  if (!list.length) {
-    if (defaultTarget === 'headless' && state?.headlessPath) return ['headless'];
-    if (state?.mainPath) return ['main'];
-    if (state?.headlessPath) return ['headless'];
-  }
-  return list;
-}
-/** Headless 插件与管理器只能装到 Fika / Headless 端，其余组件装到勾选的端 */
+const sideName = p => sideLabel(p);
+const PREP_CARDS = [
+  { card: '#setupExtrasCard', list: '#prepCoreList', match: x => x.category !== 'fika' },
+  { card: '#fikaExtrasCard', list: '#prepFikaList', match: x => x.category === 'fika' },
+];
+document.querySelectorAll('.prep-card').forEach(card => { const pre = card.querySelector('.prep-progress'); if (pre && !pre.id) pre.id = card.id + 'Progress'; });
+const prepProgressSel = card => '#' + card.querySelector('.prep-progress').id;
+/** Headless 插件与管理器只能装到 Fika 端，其余组件装到「安装到」勾选的端 */
 function prepTargetsFor(item) {
   if (HEADLESS_ONLY.has(item.id)) return state?.headlessPath ? ['headless'] : [];
-  return prepSelectedTargets(item.defaultTarget);
+  return selectedTargets();
 }
 function renderPickRow(id, title, badges, desc, extra = '') {
   return `<div class="prep-row">
@@ -531,101 +626,85 @@ function renderCatalogRow(item) {
   const sizeBadge = remote?.size ? `<span class="mono">${fmtSize(remote.size)}</span>` : '';
   const done = item.localStatus && item.localStatus !== '未下载' && item.localStatus !== '未安装';
   const localBadge = `<span class="badge${done ? ' on' : ''}">${esc(item.localStatus || '未安装')}</span>`;
-  const where = HEADLESS_ONLY.has(item.id) ? '只装到 Fika / Headless 端。' : item.kind === 'exe' ? '下载后直接运行。' : '';
+  const where = HEADLESS_ONLY.has(item.id) ? '只装到 Fika 端。'
+    : item.id === 'fika-installer' ? '下载到 Fika 端（没有 Fika 端时为主端）目录后直接运行。'
+    : item.kind === 'exe' ? '下载后直接运行。' : '';
   return renderPickRow(item.id, esc(item.name), `${verBadge} ${localBadge} ${sizeBadge}`, `${esc(item.description)}。${where}<span class="mono">${esc(item.repo)}</span>`);
 }
 function renderPrepCatalog() {
   if (!prepCatalogData) return;
   const checked = new Set([...document.querySelectorAll('[data-prep-pick]:checked')].map(x => x.dataset.prepPick));
-  const tw = !!$('#prepZhTw')?.checked;
   const items = (prepCatalogData.items || []).filter(x => !PREP_HIDDEN.has(x.id));
-  const headlessHint = state?.headlessPath ? '' : '<div class="prep-hint">还没有设置 Fika / Headless 端。Headless 插件和管理器要装在单独的游戏目录里，可在「设置」中选择，或用「创建 Headless 实例」从主端复制一份。<button type="button" class="link-btn" data-goto="settings">去设置</button></div>';
-  $('#prepFikaList').innerHTML = headlessHint + (items.filter(x => x.category === 'fika').map(renderCatalogRow).join('') || '<div class="analysis">暂无可用组件</div>');
-  $('#prepCoreList').innerHTML = items.filter(x => x.category !== 'fika').map(renderCatalogRow).join('')
-    + renderPickRow('official-zh', 'SPT 官方中文语言库', '<span class="badge info">最新</span>',
-      '从官方仓库拉取最新简体中文语言文件写入所选端，替换前自动备份，可在「在线模组库 → 语言与汉化 → 记录与恢复」中撤销。<span class="mono">SP-Tushonka/server-csharp</span>',
-      `<label class="chk"><input type="checkbox" id="prepZhTw"${tw ? ' checked' : ''}> 含繁体</label>`);
+  for (const def of PREP_CARDS) {
+    const rows = items.filter(def.match).map(renderCatalogRow).join('');
+    const hint = def.card === '#fikaExtrasCard' && !state?.headlessPath
+      ? '<div class="prep-hint">还没有设置 Fika 端：Fika 服务端与客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里，请先完成第 1 步。</div>' : '';
+    $(def.list).innerHTML = hint + (rows || '<div class="analysis">暂无可用组件</div>');
+  }
   document.querySelectorAll('[data-prep-pick]').forEach(x => { x.checked = checked.has(x.dataset.prepPick); });
-  setPrepBusy(prepBusy);
+  document.querySelectorAll('.prep-card').forEach(updatePrepSelection);
 }
-function updatePrepSelection() {
-  const n = document.querySelectorAll('[data-prep-pick]:checked').length;
-  $('#prepSelCount').innerHTML = n ? `已选 <b>${n}</b> 个组件` : '勾选需要的组件后统一下载安装';
-  $('#prepInstallSel').disabled = $('#prepDownloadSel').disabled = prepBusy || !n;
-  $('#setupExtrasCard').classList.toggle('has-selection', n > 0);
+function updatePrepSelection(card) {
+  const busy = prepBusyCards.has(card);
+  const n = card.querySelectorAll('[data-prep-pick]:checked').length;
+  card.querySelector('.prep-sel-count').innerHTML = n ? `已选 <b>${n}</b> 个组件` : '勾选需要的组件后统一下载安装';
+  card.querySelectorAll('[data-prep-run]').forEach(b => { b.disabled = busy || !n; });
+  card.querySelectorAll('[data-prep-pick], [data-prep-refresh]').forEach(b => { b.disabled = busy; });
+  card.classList.toggle('has-selection', n > 0);
 }
-function setPrepBusy(busy) {
-  prepBusy = busy;
-  $('#btnPrepRefresh').disabled = busy;
-  document.querySelectorAll('#setupExtrasCard [data-prep-pick], #prepZhTw, #prepTgtMain, #prepTgtHeadless').forEach(b => b.disabled = busy);
-  updatePrepSelection();
+function setPrepBusy(card, busy) {
+  if (busy) prepBusyCards.add(card); else prepBusyCards.delete(card);
+  updatePrepSelection(card);
 }
 
-async function loadPrepCatalog(refresh = false) {
-  if (refresh) $('#prepProgress').textContent = '正在从 GitHub 获取最新工具与套件版本…';
+async function loadPrepCatalog(refresh = false, card = null) {
+  if (refresh && card) $(prepProgressSel(card)).textContent = '正在从 GitHub 获取最新工具与套件版本…';
   try {
     prepCatalogData = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : ''));
     renderPrepCatalog();
-    if (refresh) $('#prepProgress').textContent = '已刷新 GitHub 最新版本信息。';
+    if (refresh && card) $(prepProgressSel(card)).textContent = '已刷新 GitHub 最新版本信息。';
   } catch (e) {
-    $('#prepFikaList').innerHTML = $('#prepCoreList').innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    for (const def of PREP_CARDS) $(def.list).innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
   }
 }
 window.loadPrepCatalog = loadPrepCatalog;
-$('#btnPrepRefresh').addEventListener('click', () => loadPrepCatalog(true));
-$('#setupExtrasCard').addEventListener('change', e => { if (e.target.matches('[data-prep-pick]')) updatePrepSelection(); });
-$('#prepInstallSel').addEventListener('click', () => runPrepSelection(true));
-$('#prepDownloadSel').addEventListener('click', () => runPrepSelection(false));
+document.querySelectorAll('.prep-card').forEach(card => {
+  card.addEventListener('change', e => { if (e.target.matches('[data-prep-pick]')) updatePrepSelection(card); });
+  card.querySelector('[data-prep-refresh]')?.addEventListener('click', () => loadPrepCatalog(true, card));
+  card.querySelectorAll('[data-prep-run]').forEach(b => b.addEventListener('click', () => runPrepSelection(card, b.dataset.prepRun === 'install')));
+});
 
-/** 依次处理勾选的组件：install=true 时下载并安装（安装器类下载后运行），false 时只下载 */
-async function runPrepSelection(install) {
-  if (prepBusy) return;
-  const picks = [...document.querySelectorAll('[data-prep-pick]:checked')].map(x => x.dataset.prepPick);
+/** 依次处理卡片里勾选的组件：install=true 时下载并安装（安装器类下载后运行），false 时只下载 */
+async function runPrepSelection(card, install) {
+  if (prepBusyCards.has(card)) return;
+  const picks = [...card.querySelectorAll('[data-prep-pick]:checked')].map(x => x.dataset.prepPick);
   if (!picks.length) return;
+  const progress = prepProgressSel(card);
   const items = prepCatalogData?.items || [];
   const summary = [], succeeded = [];
-  setPrepBusy(true);
+  setPrepBusy(card, true);
   if (typeof window.watchDownloads === 'function') window.watchDownloads();
   try {
     for (const id of picks) {
-      if (id === 'official-zh') {
-        if (!install) { summary.push('· SPT 官方中文语言库：直接写入游戏目录，没有「仅下载」，已跳过'); continue; }
-        const targets = prepSelectedTargets('main');
-        if (!targets.length) { summary.push('✘ SPT 官方中文语言库：请先在「设置」中选择主端或 Fika 端目录'); continue; }
-        try {
-          for (const project of targets) {
-            $('#prepProgress').textContent = `正在为${sideName(project)}更新 SPT 官方中文语言库…`;
-            const job = await post('/api/prep/official-zh', { project, includeTw: !!$('#prepZhTw')?.checked });
-            const r = await watchJob(job.jobId, '#prepProgress');
-            const msg = `[${sideName(project)}] ${r.upToDate ? 'SPT 官方中文语言库已是最新' : `已更新 ${r.files} 个官方中文语言文件`}`;
-            summary.push('✔ ' + msg); log('✔ ' + msg, 'ok');
-          }
-          succeeded.push(id);
-        } catch (err) { summary.push('✘ SPT 官方中文语言库：' + err.message); log('更新官方中文语言库失败: ' + err.message, 'err'); }
-        continue;
-      }
       const item = items.find(x => x.id === id);
       if (!item) continue;
       const isExe = item.kind === 'exe';
       const targets = !isExe && install ? prepTargetsFor(item) : [];
       if (!isExe && install && !targets.length) {
-        summary.push(`✘ ${item.name}：${HEADLESS_ONLY.has(id) ? '需要先在「设置」中选择 Fika / Headless 端目录' : '请先在「设置」中选择目录，并勾选安装到的端'}`);
+        summary.push(`✘ ${item.name}：${HEADLESS_ONLY.has(id) ? '需要先在「Fika 联机」页设置 Fika 端目录' : '请在操作栏的「安装到」勾选至少一个已设置目录的端'}`);
         continue;
       }
-      $('#prepProgress').textContent = `正在处理「${item.name}」…（下载进度见右下角面板）`;
+      // Fika 官方安装器要在 SPT 根目录运行：优先 Fika 端，没有就用主端；都没有时只能放进工具目录（会提示）
+      const exeDir = id === 'fika-installer' ? (state?.headlessPath || state?.mainPath || '') : '';
+      if (id === 'fika-installer' && install && !exeDir) { summary.push(`✘ ${item.name}：要放在 SPT 目录里运行，请先设置主端或 Fika 端`); continue; }
+      $(progress).textContent = `正在处理「${item.name}」…（下载进度见右下角面板）`;
       try {
-        const job = await post('/api/prep/install-item', {
-          id,
-          targets,
-          targetDir: (id === 'fika-installer' && state?.headlessPath) ? state.headlessPath : '',
-          launch: isExe && install,
-          install: !isExe && install,
-        });
-        const r = await watchJob(job.jobId, '#prepProgress');
+        const job = await post('/api/prep/install-item', { id, targets, targetDir: exeDir, launch: isExe && install, install: !isExe && install });
+        const r = await watchJob(job.jobId, progress);
         const msg = isExe
           ? `${install ? '已下载并启动' : '已下载'} ${r.name} (${r.version})：${r.path}`
           : install
-            ? `已安装 ${r.name} (${r.version}) → ${(r.installed || []).map(x => `${x.projectName} (${x.filesWritten} 文件)`).join('、')}`
+            ? `已安装 ${r.name} (${r.version}) → ${installedText(r.installed)}`
             : `已下载 ${r.name} (${r.version})：${r.path}`;
         summary.push('✔ ' + msg); log('✔ ' + msg, 'ok');
         succeeded.push(id);
@@ -635,22 +714,39 @@ async function runPrepSelection(install) {
       }
     }
   } finally {
-    $('#prepProgress').textContent = summary.join('\n');
-    document.querySelectorAll('[data-prep-pick]').forEach(x => { if (succeeded.includes(x.dataset.prepPick)) x.checked = false; });
-    setPrepBusy(false);
-    modsCache = { main: null, headless: null };
-    await Promise.all([loadArchives(), renderSummary(), loadPrepCatalog(false)]).catch(() => {});
+    $(progress).textContent = summary.join('\n');
+    card.querySelectorAll('[data-prep-pick]').forEach(x => { if (succeeded.includes(x.dataset.prepPick)) x.checked = false; });
+    setPrepBusy(card, false);
+    // 装了 Fika / Headless 组件后两端的识别结果（isFika / isHeadless、服务端路线）都会变：整体重新读取
+    if (succeeded.length && install) await loadState().catch(() => {});
+    await loadPrepCatalog(false).catch(() => {});
   }
 }
 
+// ---------------- 汉化页：SPT 官方中文语言库（写入「汉化安装到」所选的端） ----------------
+let zhOfficialBusy = false;
+$('#zhOfficialInstall').addEventListener('click', async () => {
+  if (zhOfficialBusy) return;
+  const project = languageProject();
+  if (!(project === 'main' ? state?.mainPath : state?.headlessPath)) return log(`请先设置${sideLabel(project)}目录`, 'warn');
+  zhOfficialBusy = true; $('#zhOfficialInstall').disabled = true;
+  try {
+    $('#zhOfficialProgress').textContent = `正在为${sideLabel(project)}更新 SPT 官方中文语言库…`;
+    const job = await post('/api/prep/official-zh', { project, includeTw: !!$('#prepZhTw')?.checked });
+    const r = await watchJob(job.jobId, '#zhOfficialProgress');
+    const msg = `[${sideLabel(project)}] ${r.upToDate ? 'SPT 官方中文语言库已是最新' : `已更新 ${r.files} 个官方中文语言文件`}`;
+    $('#zhOfficialProgress').textContent = msg + (r.upToDate ? '' : '，原文件已备份，可在「记录与恢复」中撤销。');
+    log('✔ ' + msg, 'ok');
+    loadLanguage();
+  } catch (e) {
+    $('#zhOfficialProgress').textContent += '\n' + e.message;
+    log('更新官方中文语言库失败: ' + e.message, 'err');
+  } finally { zhOfficialBusy = false; $('#zhOfficialInstall').disabled = false; }
+});
+
 // ---------------- 模组安装页：通过链接下载并安装（GitHub / Forge / 网盘 / 直链） ----------------
 let urlInstallBusy = false;
-function installPageTargets() {
-  const list = [];
-  if ($('#tgtMain').checked && state?.mainPath) list.push('main');
-  if (state?.headlessPath && $('#tgtHeadless').checked) list.push('headless');
-  return list;
-}
+const installPageTargets = () => selectedTargets();
 async function runPrepUrlDownload(autoInstall) {
   if (urlInstallBusy) return;
   const url = $('#prepDirectUrl').value.trim();
@@ -659,20 +755,17 @@ async function runPrepUrlDownload(autoInstall) {
   if (autoInstall && !targets.length) return log('请先在下方「安装到」勾选至少一个已设置目录的端', 'warn');
   urlInstallBusy = true;
   $('#prepUrlInstall').disabled = $('#prepUrlDownload').disabled = true;
-  $('#prepUrlProgress').textContent = '正在解析链接并下载…（进度见右下角下载面板）';
   try {
-    if (typeof window.watchDownloads === 'function') window.watchDownloads();
-    const job = await post('/api/prep/download-url', { url, mode: 'mod', targets, autoInstall });
-    const r = await watchJob(job.jobId, '#prepUrlProgress');
+    const r = await downloadByUrl({ url, mode: 'mod', targets, autoInstall, progressSel: '#prepUrlProgress' });
     const msg = (r.installed && r.installed.length)
-      ? `已下载并安装 ${r.modName || r.file} → ${r.installed.map(x => `${x.projectName} (${x.filesWritten} 文件)`).join('、')}`
+      ? `已下载并安装 ${r.modName || r.file} → ${installedText(r.installed)}`
       : (r.result?.installed?.length
-        ? `已从 Forge 下载并安装 v${r.version} → ${r.result.installed.map(x => `${sideName(x.project)} (${x.filesWritten} 文件)`).join('、')}`
+        ? `已从 Forge 下载并安装 v${r.version} → ${installedText(r.result.installed)}`
         : `已下载到压缩包目录：${r.file || ''}`);
     $('#prepUrlProgress').textContent = msg + (autoInstall ? '。可到「模组管理」按端启用或禁用。' : '');
     log('✔ ' + msg, 'ok');
-    modsCache = { main: null, headless: null };
-    await Promise.all([loadArchives(), renderSummary()]);
+    if (autoInstall) await loadState(); // 重新识别两端（例如刚装上 Fika），并刷新压缩包列表与概况
+    else await loadArchives();
   } catch (e) {
     $('#prepUrlProgress').textContent += '\n' + e.message;
     log('链接下载失败: ' + e.message, 'err');
