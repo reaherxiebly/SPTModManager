@@ -1,4 +1,4 @@
-SPT 模组管理器 v2.15.3  |  Windows 10 / 11 x64
+SPT 模组管理器 v2.16.0  |  Windows 10 / 11 x64
 https://github.com/reaherxiebly/SPTModManager/releases/latest
 
 一、选择一个版本
@@ -8,9 +8,9 @@ https://github.com/reaherxiebly/SPTModManager/releases/latest
 运行需要 WebView2。请自行准备正版游戏文件。管理器不包含游戏、SPT 或模组。
 
 二、设置目录
-已有 SPT：进入「安装 SPT」，选择「已装好 SPT」，指定主端游戏目录。
-尚未安装：按「安装 SPT」中的向导操作。
-单机玩家只需设置主端。使用 Fika Headless 时，请在「设置」指定独立的 Headless 目录。
+已有 SPT：进入「安装 SPT」，选择「已装好 SPT」，点击「查找已安装的 SPT」后设为主端，也可以手动选择目录。
+尚未安装：按「安装 SPT」中的向导操作。装好后管理器会自动设为主端；用官方安装器时，回到管理器窗口会自动查找新装的目录。
+单机玩家只需设置主端。使用 Fika / Headless 时，到「Fika 联机」页创建或选择 Fika 端目录并安装 Fika 组件。
 
 三、安装第一个模组
 1. 关闭游戏、服务端和启动器，备份存档和准备修改的模组。
@@ -20,9 +20,9 @@ https://github.com/reaherxiebly/SPTModManager/releases/latest
 5. 回到「概览 / 启动」，点击「一键启动游戏」。
 
 四、遇到问题
-能搜索但无法下载：检查「设置 → 网络与下载」。也可从作者页面下载压缩包，拖入「模组安装」。
+能搜索但无法下载：检查「设置 → 网络与下载」。也可从作者页面下载压缩包，拖进管理器窗口（任意页面）。
 安装后启动异常：先关闭最近添加的组件，再重试。卸载前请备份文件。
-Headless 无法连接：查看健康检查和本次启动日志。「上次启动已连接」只表示历史记录。
+Headless 无法连接：查看「Fika 联机」页的健康检查和本次启动日志。「上次启动已连接」只表示历史记录。
 
 使用手册 https://github.com/reaherxiebly/SPTModManager/blob/main/docs/FEATURES.md
 问题反馈 https://github.com/reaherxiebly/SPTModManager/issues/new/choose

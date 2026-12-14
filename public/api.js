@@ -85,6 +85,7 @@
     if (path === '/api/spt/prepare') return invoke('spt_prepare', { body });
     if (path === '/api/spt/install') return invoke('spt_install', { body });
     if (path === '/api/spt/discard') return invoke('spt_discard', { body });
+    if (path === '/api/spt/find') return invoke('spt_find_installs');
     if (path === '/api/prep/runtimes') return invoke('prep_runtimes', { channel: query.channel || '10.0' });
     if (path === '/api/prep/install-runtime') return invoke('prep_install_runtime', { body });
     if (path === '/api/prep/catalog') return invoke('prep_catalog', { refresh: query.refresh === '1' });

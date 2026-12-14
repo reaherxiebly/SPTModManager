@@ -3718,7 +3718,7 @@ dependencies = [
 
 [[package]]
 name = "spt-mod-manager"
-version = "2.15.3"
+version = "2.16.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

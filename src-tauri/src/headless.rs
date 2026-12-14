@@ -259,14 +259,14 @@ async fn check_install(root: &Path, report: &mut Report) {
         );
         return;
     }
-    let mut missing: Vec<_> = [
-        "FikaHeadlessManager.exe",
-        "EscapeFromTarkov.exe",
-        "BepInEx/plugins/Fika/Fika.Headless.dll",
-    ]
-    .into_iter()
-    .filter(|file| !root.join(file).is_file())
-    .collect();
+    let mut missing: Vec<_> = ["FikaHeadlessManager.exe", "EscapeFromTarkov.exe"]
+        .into_iter()
+        .filter(|file| !root.join(file).is_file())
+        .collect();
+    // Fika.Headless.dll 可以放在 BepInEx\plugins 的任意子目录（与 detect.rs 的识别一致，禁用目录里的不算）
+    if crate::detect::find_fika_headless_dll(root).await.is_none() {
+        missing.push("Fika.Headless.dll");
+    }
     // Fika.Headless 声明的两个硬依赖可以放在不同的插件子目录。
     static CORE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^fika\.core\.dll$").unwrap());
     static CUSTOM: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^(?:spt|sptushonka)[-.]custom\.dll$").unwrap());

@@ -247,6 +247,10 @@ pub async fn uninstall_mod(
                     continue;
                 }
                 let Some(manifest) = read_json_safe(entry.path()).await else { continue };
+                // 主端换过目录时，旧清单记录的是旧目录的相对路径，不能拿来删新目录里的同名文件
+                if !manifest_matches_project(&manifest, &root) {
+                    continue;
+                }
                 let has_in = |field: &str| {
                     manifest
                         .get(field)
@@ -276,27 +280,43 @@ pub async fn uninstall_mod(
         manifest_used = fallback_manifest;
     }
 
+    let base = server_base_name(&root).await;
+    let containers = ModContainers::new(&root, &base);
+    let mut skipped: Vec<String> = Vec::new();
     match manifest_used {
         Some((manifest_file, manifest)) => {
             if let Some(files) = manifest.get("files").and_then(|v| v.as_array()) {
                 for file in files {
                     let Some(rel) = file.as_str() else { continue };
                     let target = assert_inside(&root, &root.join(rel))?;
+                    // 路径上有用户用交接点 / 符号链接共享的目录：组件本身是链接时只删链接，
+                    // 其他共享目录（例如实例与主端共享的游戏数据）里的文件保持不动
+                    if let Some(link) = containers.foreign_link(&target) {
+                        if containers.is_component_entry(&link) {
+                            if crate::util::is_link(&link) {
+                                crate::util::remove_link(&link).await?;
+                                removed.push(relative_string(&root, &link));
+                            }
+                        } else {
+                            skipped.push(rel.to_string());
+                        }
+                        continue;
+                    }
+                    // 文件本身是链接时 remove_file 只删链接；硬链接只删本目录这一份，另一端的文件保留
                     if tokio::fs::remove_file(&target).await.is_ok() {
                         removed.push(rel.to_string());
                     }
                     remove_empty_parents_up_to(&target, &root).await;
                 }
             }
-            let base = server_base_name(&root).await;
             let mut disabled_dirs = server_disabled_rels(&base);
             disabled_dirs.push(PLUGINS_DISABLED_REL.to_string());
             disabled_dirs.push(PATCHERS_DISABLED_REL.to_string());
             for rel in disabled_dirs {
                 let candidate = root.join(&rel).join(key);
-                if candidate.exists() {
+                if path_exists(&candidate) {
                     let safe = assert_inside(&root, &candidate)?;
-                    rmrf(&safe).await;
+                    remove_entry(&safe).await?;
                     removed.push(format!("{rel}\\{key}"));
                 }
             }
@@ -331,9 +351,9 @@ pub async fn uninstall_mod(
         None => {
             for enabled in [true, false] {
                 let candidate = location_of(&root, component, enabled).await.join(key);
-                if candidate.exists() {
+                if path_exists(&candidate) {
                     let safe = assert_inside(&root, &candidate)?;
-                    rmrf(&safe).await;
+                    remove_entry(&safe).await?;
                     removed.push(relative_string(&root, &safe));
                 }
             }
@@ -342,7 +362,70 @@ pub async fn uninstall_mod(
             }
         }
     }
-    Ok(json!({ "removed": removed }))
+    Ok(json!({ "removed": removed, "skippedShared": skipped }))
+}
+
+/// 删除一个模组项：是链接（交接点 / 符号链接）时只删链接本身，不碰它指向的共享内容。
+async fn remove_entry(path: &Path) -> AppResult<()> {
+    if crate::util::is_link(path) {
+        crate::util::remove_link(path).await
+    } else {
+        rmrf(path).await;
+        Ok(())
+    }
+}
+
+/// 模组所在的容器目录（plugins / patchers / user\mods 及禁用目录）与它们的上级。
+/// 这些目录本身可以是多个实例共享的链接，经过它们删除其中的模组是预期行为（与 `uninstall_component` 一致）；
+/// 路径上的其他链接（模组项本身、游戏数据目录等）则不跟随。
+struct ModContainers {
+    root: PathBuf,
+    /// 直接存放模组项的目录
+    mod_dirs: Vec<String>,
+    /// 模组目录及其上级（BepInEx、SPT_Runtime、SPT_Runtime\user）
+    allowed: Vec<String>,
+}
+
+impl ModContainers {
+    fn new(root: &Path, base: &str) -> Self {
+        let key = |rel: &str| crate::util::win_key(&root.join(rel).to_string_lossy());
+        let mut rels: Vec<String> = vec![
+            PLUGINS_REL.into(),
+            PLUGINS_DISABLED_REL.into(),
+            PATCHERS_REL.into(),
+            PATCHERS_DISABLED_REL.into(),
+            server_mods_rel(base),
+        ];
+        rels.extend(server_disabled_rels(base));
+        let mod_dirs: Vec<String> = rels.iter().map(|r| key(r)).collect();
+        let mut allowed = mod_dirs.clone();
+        allowed.extend(["BepInEx".to_string(), base.to_string(), format!("{base}\\user")].iter().map(|r| key(r)));
+        Self { root: crate::util::normalize_path(root), mod_dirs, allowed }
+    }
+
+    /// 目标路径的上级里（不含游戏根目录与目标本身）最外层的「非容器」链接。
+    fn foreign_link(&self, target: &Path) -> Option<PathBuf> {
+        let target = crate::util::normalize_path(target);
+        let mut found = None;
+        let mut cur = target.parent();
+        while let Some(dir) = cur {
+            if dir == self.root || !crate::util::is_under(&self.root, dir) {
+                break;
+            }
+            let key = crate::util::win_key(&dir.to_string_lossy());
+            if crate::util::is_link(dir) && !self.allowed.contains(&key) {
+                found = Some(dir.to_path_buf());
+            }
+            cur = dir.parent();
+        }
+        found
+    }
+
+    /// 是否为模组目录下的一项（如 `BepInEx\plugins\SAIN`）。
+    fn is_component_entry(&self, path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|p| self.mod_dirs.contains(&crate::util::win_key(&p.to_string_lossy())))
+    }
 }
 
 /// 读取某个端的安装清单（供模组列表与兼容版本编辑使用）。
@@ -435,6 +518,9 @@ pub async fn copy_mod_between_projects(
     } else {
         return Err(AppError::new(format!("在{}中未找到该模组: {key}", from.name)));
     };
+    if component == "server" {
+        crate::archive::require_server_dir(&to_root, &to.name)?;
+    }
     let dst_dir = location_of(&to_root, component, true).await;
     let dst = assert_inside(&to_root, &dst_dir.join(key))?;
     let dst_disabled = assert_inside(&to_root, &location_of(&to_root, component, false).await.join(key))?;
@@ -541,6 +627,39 @@ mod component_tests {
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn uninstall_mod_ignores_manifests_of_previous_main_dir() -> AppResult<()> {
+        let root = std::env::temp_dir().join(format!("spt-uninstall-{}", uid()));
+        let game = root.join("new-game");
+        let paths = Paths::new(root.clone(), root.join("data"));
+        let project = Project {
+            id: "main".into(), path: game.to_string_lossy().into(),
+            name: "test".into(), kind: "main".into(),
+        };
+        let plugin = r"BepInEx\plugins\Demo\Demo.dll";
+        let config = r"BepInEx\config\demo.cfg";
+        for rel in [plugin, config] {
+            let path = game.join(rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            tokio::fs::write(path, b"x").await?;
+        }
+        let dir = paths.manifest_dir("main");
+        tokio::fs::create_dir_all(&dir).await?;
+        // 旧主端目录留下的清单：列着同名文件，但不属于当前目录
+        let old = dir.join("old.json");
+        write_json(&old, &json!({
+            "clientKeys": ["Demo"], "files": [plugin, config],
+            "projectPath": root.join("old-game").to_string_lossy(),
+        })).await?;
+        let result = uninstall_mod(&paths, &project, "client", "Demo").await?;
+        // 没有本目录的清单：只按组件位置删除模组本身，不按旧清单删 config
+        assert!(!game.join(plugin).exists());
+        assert!(game.join(config).exists(), "旧清单不能删掉当前目录里的同名文件: {result}");
+        assert!(old.exists());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -590,6 +709,42 @@ mod link_tests {
         assert!(!shared_mods.join("ServerMod").exists());
 
         crate::util::remove_link(&game.join(r"SPT\user\mods")).await?;
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_mod_only_unlinks_shared_component_dirs() -> AppResult<()> {
+        let root = std::env::temp_dir().join(format!("spt-modlinks2-{}", uid()));
+        let game = root.join("game");
+        let shared = root.join("shared");
+        let paths = Paths::new(root.clone(), root.join("data"));
+        let project = Project {
+            id: "main".into(), path: game.to_string_lossy().into(),
+            name: "test".into(), kind: "main".into(),
+        };
+        // 插件目录是指向共享内容的交接点；游戏数据目录也是交接点（软连接实例）
+        tokio::fs::create_dir_all(shared.join("SharedMod")).await?;
+        tokio::fs::write(shared.join("SharedMod").join("mod.dll"), b"x").await?;
+        tokio::fs::create_dir_all(shared.join("Data").join("StreamingAssets")).await?;
+        tokio::fs::write(shared.join("Data").join("StreamingAssets").join("x.bundle"), b"x").await?;
+        tokio::fs::create_dir_all(game.join(PLUGINS_REL).join("SharedMod")).await?;
+        tokio::fs::create_dir_all(game.join("EscapeFromTarkov_Data")).await?;
+        create_junction(&shared.join("SharedMod"), &game.join(PLUGINS_REL).join("SharedMod"))?;
+        create_junction(&shared.join("Data"), &game.join("EscapeFromTarkov_Data"))?;
+        let dir = paths.manifest_dir("main");
+        tokio::fs::create_dir_all(&dir).await?;
+        write_json(dir.join("m.json"), &json!({
+            "clientKeys": ["SharedMod"],
+            "files": [r"BepInEx\plugins\SharedMod\mod.dll", r"EscapeFromTarkov_Data\StreamingAssets\x.bundle"],
+            "projectPath": game.to_string_lossy(),
+        })).await?;
+        let result = uninstall_mod(&paths, &project, "client", "SharedMod").await?;
+        assert!(!game.join(PLUGINS_REL).join("SharedMod").exists());
+        assert!(shared.join("SharedMod").join("mod.dll").exists(), "共享的模组内容不能被删");
+        assert!(shared.join("Data").join("StreamingAssets").join("x.bundle").exists(), "共享的游戏数据不能被删");
+        assert_eq!(result["skippedShared"], json!([r"EscapeFromTarkov_Data\StreamingAssets\x.bundle"]));
+        crate::util::remove_link(&game.join("EscapeFromTarkov_Data")).await?;
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
     }

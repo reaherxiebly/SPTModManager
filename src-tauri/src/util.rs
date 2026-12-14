@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.15.3";
+pub const APP_VERSION: &str = "2.16.0";
 
 /// 16 位十六进制随机 id（对应旧实现 crypto.randomBytes(8).toString('hex')）。
 pub fn uid() -> String {
@@ -164,13 +164,49 @@ pub async fn prune_empty_dirs(dir: &Path) {
     }
 }
 
-/// 从 file_or_dir 向上删除空目录，直到 stop_dir（不含）。
+/// 游戏目录里的标准结构目录：卸载后即使变空也保留（BepInEx 与 SPT 依赖它们存在）。
+const STRUCTURE_DIRS: &[&str] = &[
+    "bepinex",
+    "bepinex/plugins",
+    "bepinex/patchers",
+    "bepinex/plugins_disabled",
+    "bepinex/patchers_disabled",
+    "bepinex/config",
+    "bepinex/core",
+    "spt_runtime",
+    "spt",
+    "user",
+    "user/mods",
+    "user/dis_mods",
+    "user/mods_disabled",
+    "spt_runtime/user",
+    "spt_runtime/user/mods",
+    "spt_runtime/user/dis_mods",
+    "spt_runtime/user/mods_disabled",
+    "spt/user",
+    "spt/user/mods",
+    "spt/user/dis_mods",
+    "spt/user/mods_disabled",
+];
+
+fn is_structure_dir(root: &Path, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(root) else { return false };
+    let key = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/");
+    STRUCTURE_DIRS.contains(&key.as_str())
+}
+
+/// 从 file_or_dir 向上删除空目录，直到 stop_dir（不含）。遇到链接（交接点 / 符号链接）
+/// 或 BepInEx\plugins、user\mods 等标准结构目录就停下。
 pub async fn remove_empty_parents_up_to(file_or_dir: &Path, stop_dir: &Path) {
     let stop = normalize_path(stop_dir);
     let mut cur = normalize_path(file_or_dir);
     while is_under(&stop, &cur) {
         let Some(parent) = cur.parent().map(|p| p.to_path_buf()) else { break };
-        if parent == stop {
+        if parent == stop || is_link(&parent) || is_structure_dir(&stop, &parent) {
             break;
         }
         match tokio::fs::read_dir(&parent).await {
@@ -694,5 +730,27 @@ mod link_tests {
         remove_link(&src.join("plugins")).await?;
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod structure_tests {
+    use super::*;
+
+    /// 卸载最后一个插件后，BepInEx\plugins、SPT_Runtime\user\mods 这类结构目录保留，模组自己的空文件夹删除
+    #[tokio::test]
+    async fn empty_parent_cleanup_keeps_game_structure() {
+        let root = std::env::temp_dir().join(format!("spt-mm-structure-{}", uid()));
+        let plugin_dir = root.join("BepInEx").join("plugins").join("SomeMod");
+        let server_dir = root.join("SPT_Runtime").join("user").join("mods").join("SomeMod").join("res");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&server_dir).unwrap();
+        remove_empty_parents_up_to(&plugin_dir.join("SomeMod.dll"), &root).await;
+        remove_empty_parents_up_to(&server_dir.join("x.json"), &root).await;
+        assert!(!plugin_dir.exists());
+        assert!(root.join("BepInEx").join("plugins").is_dir());
+        assert!(!root.join("SPT_Runtime").join("user").join("mods").join("SomeMod").exists());
+        assert!(root.join("SPT_Runtime").join("user").join("mods").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

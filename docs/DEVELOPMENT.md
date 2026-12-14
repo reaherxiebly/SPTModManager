@@ -136,8 +136,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 - 推送 `vX.Y.Z` 标签：核对标签与版本号一致 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
 
 ```powershell
-git tag v2.15.3
-git push origin v2.15.3
+git tag v2.16.0
+git push origin v2.16.0
 ```
 
 云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
@@ -150,6 +150,7 @@ git push origin v2.15.3
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.16.0](changelog/v2.16.0.md) | 2026-12-14 | 安装 SPT 后自动设为主端并能查找本机已装的 SPT；新增「Fika 联机」「汉化」页，合并重复设置与「安装到」选择；修正多处误导提示；SPT 4.0 / 4.1 / 5.0 兼容修复，明确不支持 3.x |
 | [v2.15.3](changelog/v2.15.3.md) | 2026-12-14 | 修复安装 SPT 时四段和五段 EFT 版本号误报不匹配的问题 |
 | [v2.15.2](changelog/v2.15.2.md) | 2026-12-14 | 优化 Material 3 单选、多选、复选框与下拉菜单的交互和动效 |
 | [v2.15.1](changelog/v2.15.1.md) | 2026-12-14 | 修复本地安装预览误报路径越界 |

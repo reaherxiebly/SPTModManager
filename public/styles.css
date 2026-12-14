@@ -247,6 +247,8 @@ m3e-callout {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-primary) 20%, transparent), var(--elev-1);
 }
 m3e-callout[hidden] { display: none; }
+/* hidden 属性统一生效：任何设置了 display 的类加上 hidden 都会隐藏（各处只用 hidden 控制显示） */
+[hidden] { display: none !important; }
 m3e-callout .banner-inner {
   display: flex;
   align-items: center;
@@ -1367,6 +1369,12 @@ button.method.active b, button.method.active small { color: var(--md-sys-color-o
 #setupInstallCard .tab-panel { padding-top: 6px; }
 #setupInstallCard .seg-tabs { margin-top: 0; }
 .setup-status:has(> :not(:empty)) { margin-top: 16px; padding-top: 8px; border-top: 1px solid var(--line); }
+/* 本机已安装的 SPT（官方安装器 / 已装好 SPT 共用） */
+.setup-found { margin-top: 14px; padding: 12px 16px; border-radius: var(--md-shape-lg); background: var(--surface-card-sub); border: 1px solid var(--line); }
+.setup-found-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.setup-found-head .analysis { margin: 0; }
+.setup-found-actions { display: inline-flex; gap: 8px; margin-left: auto; }
+.setup-found .prep-row .mono { overflow-wrap: anywhere; }
 
 /* 可选组件网格 */
 .extras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
@@ -1721,6 +1729,7 @@ tr:not(:hover) td.act-col button.ghost-danger:not(:focus-visible) { opacity: .72
 .dir-pill { display: inline-block; padding: 3px 11px; border-radius: var(--md-shape-full); background: var(--surface-card-sub); border: 1px solid var(--line); font-family: var(--mono); font-size: 11.5px; font-weight: 400; color: var(--muted); margin-left: 8px; vertical-align: middle; }
 .dir-pill:empty { display: none; }
 .badge.end-main { color: var(--on); background: var(--on-bg); border-color: transparent; font-weight: 600; }
+.history-child { padding-left: 18px; color: var(--muted); }
 .badge.end-headless { color: var(--md-sys-color-tertiary); background: color-mix(in srgb, var(--md-sys-color-tertiary) 15%, transparent); border-color: transparent; font-weight: 600; }
 :root[data-theme="light"] .badge.end-headless { color: var(--md-sys-color-tertiary); background: color-mix(in srgb, var(--md-sys-color-tertiary) 12%, transparent); }
 .release-notes-box { margin-top: 12px; padding: 14px 16px; background: var(--surface-card-sub); border: 1px solid var(--line); border-radius: var(--md-shape-md); font: 11.5px/1.65 var(--mono); color: var(--muted); white-space: pre-wrap; max-height: 220px; overflow-y: auto; }
@@ -2037,6 +2046,9 @@ th.chk-col input, td.chk-col input { display: grid; }
   scroll-padding-bottom: 84px;
   box-shadow: var(--elev-3);
 }
+.modal.wide { width: 1080px; }
+/* Fika 联机页：没有 Fika 端时 Headless 选项置灰 */
+#headlessOpts.is-disabled { opacity: .55; }
 .modal h3 { font-family: var(--font-display); color: var(--strong); margin: 0 0 18px; font-size: 18px; font-weight: 700; }
 .modal .row { margin-bottom: 16px; }
 .modal .row label { display: block; color: var(--muted); font-size: 12.5px; font-weight: 500; margin-bottom: 6px; }
@@ -2209,3 +2221,9 @@ html.vt-theme::view-transition-old(root), html.vt-theme::view-transition-new(roo
     scroll-behavior: auto !important;
   }
 }
+
+/* 原内联宽度（v2.16 收拢为工具类） */
+.w-full { width: 100%; }
+.w-min220 { min-width: 220px; }
+.mt-8 { margin-top: 8px; }
+.grow-input { flex: 1; min-width: 200px; }

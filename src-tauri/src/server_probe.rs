@@ -378,7 +378,7 @@ pub fn server_state_error(target: &Value, groups: &Value) -> String {
         .unwrap_or(0);
     if paused > 0 {
         return format!(
-            "{}已暂停，请先恢复。",
+            "{}已暂停，请先停止后重新启动。",
             target.get("label").and_then(|v| v.as_str()).unwrap_or("")
         );
     }

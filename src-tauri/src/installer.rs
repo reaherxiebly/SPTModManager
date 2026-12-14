@@ -185,7 +185,7 @@ impl Installer {
         no_links(&target).await?;
         if target.exists() && !crate::util::dir_is_empty(&target).await {
             return Err(AppError::new(
-                "安装目标必须是空目录，现有游戏请直接在概览设置主端路径",
+                "安装目标必须是空目录。已经装好的 SPT 不需要重装，在「安装 SPT → 已装好 SPT」中选择该目录即可",
             ));
         }
         for src in &inputs {
@@ -250,7 +250,7 @@ impl Installer {
             let base = spt_base(&last).await;
             let Some(base) = base else {
                 return Err(AppError::new(
-                    "缺少 SPT.Server.exe / SPT.Launcher.exe。原版游戏还需选择匹配的 SPT 发布包，或使用官方安装器",
+                    "缺少 SPT 服务端（SPT_Runtime\\SPT.Server.exe 或 SPT\\SPT.Server.exe）。原版游戏还需选择匹配的 SPT 发布包，或使用官方安装器",
                 ));
             };
             if !last.join("BepInEx").exists() {
@@ -328,7 +328,7 @@ impl Installer {
                     } else {
                         format!("未能完整核验 EFT 构建版本（来源 {}；SPT 要求 {}），请确认版本匹配。本向导不会执行降级补丁。", if game_version.is_empty() { "未知" } else { &game_version }, if required_game_version.is_empty() { "未知" } else { &required_game_version })
                     },
-                    "完成后使用概览中的一键启动；首次进入启动器需要创建档案。",
+                    "安装完成后自动设为主端，到「概览 / 启动」一键启动；首次进入启动器需要创建档案。",
                 ],
             });
             self.plans.lock().await.insert(
@@ -407,7 +407,7 @@ impl Installer {
                 let _ = tokio::fs::remove_dir(&target).await;
             }
             tokio::fs::rename(&staging, &target).await?;
-            log("文件安装完成，已设为主端。请前往概览启动。".to_string());
+            log("文件安装完成。".to_string());
             let mut summary = plan.summary.clone();
             summary["detected"] = serde_json::to_value(detect_project(&target.to_string_lossy()).await)?;
             Ok(summary)
@@ -993,15 +993,9 @@ where
     Err(AppError::new("无法识别目录结构，请选择包含游戏或 SPT 文件的根目录"))
 }
 
+/// SPT 发布包的服务端目录：只要求 `SPT.Server.exe`（5.0 测试包可能不带启动器 SPT.Launcher.exe）。
 async fn spt_base(root: &Path) -> Option<String> {
-    for base in ["SPT_Runtime", "SPT"] {
-        if root.join(base).join("SPT.Server.exe").exists()
-            && root.join(base).join("SPT.Launcher.exe").exists()
-        {
-            return Some(base.to_string());
-        }
-    }
-    None
+    crate::detect::server_exe_base(root).map(str::to_string)
 }
 
 /// 列出来源目录下的全部文件。来源里的交接点/符号链接（例如用软连接模式创建的
@@ -1217,6 +1211,23 @@ mod tests {
         assert!(crate::archive::tar_extract(&paths, &game, &target).await.is_err());
         assert!(!target.exists());
         crate::util::rmrf(&root).await;
+    }
+
+    #[tokio::test]
+    async fn spt_base_only_needs_server_exe() {
+        let root = std::env::temp_dir().join(format!("spt-base-{}", token32()));
+        let touch = |rel: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        };
+        // 只有启动器、没有服务端：不算 SPT 发布包
+        touch("SPT/SPT.Launcher.exe");
+        assert_eq!(spt_base(&root).await, None);
+        // 5.0 测试包：只有服务端、没有启动器
+        touch("SPT_Runtime/SPT.Server.exe");
+        assert_eq!(spt_base(&root).await.as_deref(), Some("SPT_Runtime"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

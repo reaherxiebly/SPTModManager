@@ -10,6 +10,7 @@ mod community_loc;
 mod compat;
 mod config;
 mod detect;
+mod discover;
 mod download;
 mod error;
 mod forge;
@@ -112,6 +113,7 @@ pub fn run() {
             commands::spt_install,
             commands::spt_discard,
             commands::spt_auto_install,
+            commands::spt_find_installs,
             commands::prep_runtimes,
             commands::prep_install_runtime,
             commands::prep_catalog,

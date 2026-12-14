@@ -425,7 +425,7 @@ impl Net {
         if kept > 0 {
             message.push_str(&format!("。已下载的 {} 已保留，点“重试”会从断点继续", fmt_bytes(kept)));
         }
-        message.push_str("。若持续失败：在「概览 → 网络与下载」中填写代理地址或 GitHub 加速镜像，或用浏览器下载后拖入「安装」页。");
+        message.push_str("。若持续失败：在「设置 → 网络与下载」中填写代理地址或 GitHub 加速镜像，或用浏览器下载后拖进管理器窗口（任意页面）。");
         Err(AppError::new(message))
     }
 
@@ -546,7 +546,7 @@ impl Net {
                     continue;
                 }
                 return Err(Failure::Fatal(AppError::new(format!(
-                    "下载地址（{host}）返回的是网页而不是文件，可能需要在网页上手动点击下载。请点“浏览器下载”，下载完成后把压缩包拖入「安装」页，或在版本列表中使用“关联本地包”。"
+                    "下载地址（{host}）返回的是网页而不是文件，可能需要在网页上手动点击下载。请点“浏览器下载”，下载完成后把压缩包拖进管理器窗口（任意页面），或在版本列表中使用“关联本地包”。"
                 ))));
             }
             break (resp, host);
@@ -758,7 +758,7 @@ impl Net {
                 Sniff::Html | Sniff::Json => {
                     discard(part, meta_file).await;
                     return Err(AppError::new(
-                        "下载到的是网页而不是压缩包（下载站可能要求手动点击）。请点“浏览器下载”，完成后拖入「安装」页",
+                        "下载到的是网页而不是压缩包（下载站可能要求手动点击）。请点“浏览器下载”，完成后拖进管理器窗口（任意页面）",
                     ));
                 }
                 Sniff::Unknown => match archive_ext(name) {
@@ -1106,7 +1106,7 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
     let is = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     if is("mega.nz") || is("mega.co.nz") || is("mega.io") {
         return Err(AppError::new(
-            "该版本托管在 MEGA 网盘（端到端加密），无法自动下载。请点“浏览器下载”，完成后拖入「安装」页，或在版本列表中使用“关联本地包”。",
+            "该版本托管在 MEGA 网盘（端到端加密），无法自动下载。请点“浏览器下载”，完成后拖进管理器窗口（任意页面），或在版本列表中使用“关联本地包”。",
         ));
     }
     if host == "drive.google.com" || host == "docs.google.com" {
