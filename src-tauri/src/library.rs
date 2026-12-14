@@ -45,12 +45,7 @@ impl Library {
         if !meta.is_file() || meta.len() == 0 {
             return None;
         }
-        let size = record.get("size").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
-        let mtime = record.get("mtime").and_then(|v| v.as_f64()).unwrap_or(-1.0);
-        if meta.len() != size || filetime_millis(&meta) != mtime {
-            return None;
-        }
-        Some(record)
+        unchanged(&record, &meta).then_some(record)
     }
 
     pub async fn downloaded(&self, archive_dir: &str, id: &str, version: &str) -> Option<Value> {
@@ -120,9 +115,7 @@ impl Library {
             }
             None => {
                 let cached = read_json_safe(&cache_file).await?;
-                let size = cached.get("size").and_then(|v| v.as_u64())?;
-                let mtime = cached.get("mtime").and_then(|v| v.as_f64())?;
-                if size == meta.len() && mtime == filetime_millis(&meta) {
+                if unchanged(&cached, &meta) {
                     cached.get("value").cloned()
                 } else {
                     None
@@ -153,10 +146,51 @@ pub fn mod_keys(value: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// 文件的大小和修改时间是否与记录一致。修改时间以小数毫秒写进 JSON，
+/// 读回来时最后一位可能差一点，所以按 1 毫秒以内比较，不能用相等。
+fn unchanged(record: &Value, meta: &std::fs::Metadata) -> bool {
+    let size = record.get("size").and_then(Value::as_u64);
+    let mtime = record.get("mtime").and_then(Value::as_f64);
+    size == Some(meta.len()) && mtime.is_some_and(|saved| (saved - filetime_millis(meta)).abs() < 1.0)
+}
+
 fn filetime_millis(meta: &std::fs::Metadata) -> f64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(-1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// 修改时间带 100 纳秒精度的小数，写进 JSON 再读回来仍要算作同一个文件
+    #[tokio::test]
+    async fn records_survive_the_json_round_trip() {
+        let root = std::env::temp_dir().join(format!("spt-library-{}", crate::util::uid()));
+        let library = Library::new(&Paths::new(root.clone(), root.join("data")));
+        let dir = root.to_string_lossy().to_string();
+        let file = root.join("mod.zip");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&file, b"zip").unwrap();
+        let touch = |time| std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+
+        let base = UNIX_EPOCH + Duration::from_secs(1_797_000_000);
+        for i in 0..200u32 {
+            let time = base + Duration::from_nanos(u64::from(i) * 7_919_300);
+            touch(time);
+            library.remember(&dir, "1", "1.0.0", &file).await.unwrap();
+            library.analysis(&file, Some(json!({ "n": i }))).await.unwrap();
+            assert!(library.downloaded(&dir, "1", "1.0.0").await.is_some(), "第 {i} 次下载记录失效");
+            assert!(library.analysis(&file, None).await.is_some(), "第 {i} 次分析缓存失效");
+        }
+        // 真正改过的文件仍然要判为失效
+        touch(base + Duration::from_secs(60));
+        assert!(library.downloaded(&dir, "1", "1.0.0").await.is_none());
+        assert!(library.analysis(&file, None).await.is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
