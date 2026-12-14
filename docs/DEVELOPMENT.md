@@ -111,7 +111,7 @@ release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "
 | `src-tauri/tauri.conf.json` | `version` |
 | `src-tauri/src/util.rs` | `APP_VERSION`（界面左上角显示的版本） |
 
-另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`，在 `docs/release-notes/` 下新增 Release 页面说明 `vX.Y.Z.md`。
+另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `README.md` 的下载链接、`docs/QuickStart-zh-CN.txt` 第一行的版本号、`packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`，在 `docs/release-notes/` 下新增 Release 页面说明 `vX.Y.Z.md`。
 
 **2. 本地打包**
 
@@ -134,15 +134,22 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 
 **3. 云端发布（GitHub Actions）**
 
-`.github/workflows/release.yml` 与本地使用同一个打包脚本：
+`.github/workflows/release.yml` 与本地使用同一个打包脚本。每个版本在云端只编译一次，顺序是先合并、后编译：
 
-- 向 `main` 发 PR 或手动运行：执行 Rust 单元测试并打包，产物作为 Actions Artifact 供下载核对，不发布。
-- 推送 `vX.Y.Z` 标签：核对标签与版本号一致 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
+1. 提 PR 之前在本地跑测试：`cargo test --manifest-path src-tauri/Cargo.toml --lib`。PR 和合并都不触发云端编译，所以 PR 页面上没有自动检查。
+2. 把这个版本的全部改动（包括上面的版本号、下载链接和更新日志）合并到 `main`。
+3. 给合并后的 `main` 打标签并推送，云端开始编译和发布。
+
+推送 `vX.Y.Z` 标签后：核对标签与版本号一致、提交已在 `main` 上 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
 
 ```powershell
+git switch main
+git pull --ff-only
 git tag v2.17.0
 git push origin v2.17.0
 ```
+
+确实需要在发布前核对云端安装包时，可在 Actions 页手动运行「打包发布」：只测试和打包，产物作为 Actions Artifact，不发布。之后推送标签会再编译一次。
 
 云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
 
