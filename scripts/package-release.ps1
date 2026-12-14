@@ -20,18 +20,8 @@ Set-StrictMode -Version Latest
 $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 
-# ---- 1. 版本号：四处必须一致 ----
-$version = (Get-Content -Raw -Encoding UTF8 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
-$checks = @{
-  'package.json'          = (Get-Content -Raw -Encoding UTF8 'package.json' | ConvertFrom-Json).version
-  'src-tauri/Cargo.toml'  = ([regex]::Match((Get-Content -Raw -Encoding UTF8 'src-tauri/Cargo.toml'), '(?m)^version\s*=\s*"([^"]+)"')).Groups[1].Value
-  'src-tauri/src/util.rs' = ([regex]::Match((Get-Content -Raw -Encoding UTF8 'src-tauri/src/util.rs'), 'APP_VERSION:\s*&str\s*=\s*"([^"]+)"')).Groups[1].Value
-}
-foreach ($file in $checks.Keys) {
-  if ($checks[$file] -ne $version) {
-    throw "版本号不一致：tauri.conf.json 为 $version，$file 为 $($checks[$file])"
-  }
-}
+# ---- 1. 版本号：各处必须一致 ----
+$version = & (Join-Path $PSScriptRoot 'check-version.ps1')
 Write-Host "版本 $version"
 
 # ---- 2. 构建 ----

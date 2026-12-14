@@ -1,0 +1,46 @@
+# PR 自动检查：版本号、界面脚本语法和单元测试。不打包，安装包只在合并到 main 后编译（见 release.yml）
+name: 检查
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 同一个 PR 又有新提交时，取消还没跑完的旧检查
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: 检查（不打包）
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 核对版本号
+        run: ./scripts/check-version.ps1
+
+      - name: 界面脚本语法
+        run: node scripts/check-ui.js
+
+      # .cargo/config.toml 把 crates.io 换成国内 rsproxy 镜像，GitHub 云端直连官方源更快更稳
+      - name: 使用 crates.io 官方源
+        run: Remove-Item -LiteralPath .cargo/config.toml -Force -ErrorAction SilentlyContinue
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # 与 release.yml 用同一个 shared-key，可以直接用上 main 发布时编译好的依赖
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: windows
+
+      - name: Rust 单元测试
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
