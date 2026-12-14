@@ -1,13 +1,11 @@
 # 云端打包发布
-# - 推送 v* 标签：测试 → 打包安装版和便携版 → 发布到 GitHub Release（标签须与版本号一致）
-# - 向 main 发 PR / 手动运行：只测试和打包，产物作为 Actions Artifact 供下载核对，不发布
+# 每个版本只编译一次：代码合并到 main 之后推送 v* 标签，才测试、打包并发布到 GitHub Release。
+# PR 和合并都不触发编译。需要提前核对安装包时可手动运行：只测试和打包，产物作为 Actions Artifact，不发布。
 name: 打包发布
 
 on:
   push:
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +13,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -26,6 +24,21 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 下面要核对标签是否已在 main 上
+
+      # 放在安装环境和编译之前：标签打错时立即停止，不白白编译
+      - name: 核对标签
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $version = (Get-Content -Raw -Encoding UTF8 src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "标签 ${{ github.ref_name }} 与 tauri.conf.json 的版本 $version 不一致"
+          }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) {
+            throw "标签 ${{ github.ref_name }} 指向的提交还没有合并到 main，请先合并再打标签"
+          }
 
       # .cargo/config.toml 把 crates.io 换成国内 rsproxy 镜像，GitHub 云端直连官方源更快更稳
       - name: 使用 crates.io 官方源
@@ -44,14 +57,6 @@ jobs:
 
       - name: 安装 Node 依赖
         run: npm ci
-
-      - name: 核对标签与版本号
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          $version = (Get-Content -Raw -Encoding UTF8 src-tauri/tauri.conf.json | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "标签 ${{ github.ref_name }} 与 tauri.conf.json 的版本 $version 不一致"
-          }
 
       - name: Rust 单元测试
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
