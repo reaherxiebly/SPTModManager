@@ -59,8 +59,10 @@ pub fn read_values() -> AppResult<Map<String, Value>> {
                 let text = String::from_utf16_lossy(
                     &value
                         .bytes
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect::<Vec<u16>>(),
                 );
                 json!(text
@@ -73,8 +75,10 @@ pub fn read_values() -> AppResult<Map<String, Value>> {
                 let text = String::from_utf16_lossy(
                     &value
                         .bytes
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect::<Vec<u16>>(),
                 );
                 json!(text.trim_end_matches('\0'))
