@@ -1,4 +1,4 @@
-SPT 模组管理器 v2.15.0  |  Windows 10 / 11 x64
+SPT 模组管理器 v2.15.1  |  Windows 10 / 11 x64
 https://github.com/reaherxiebly/SPTModManager/releases/latest
 
 一、选择一个版本

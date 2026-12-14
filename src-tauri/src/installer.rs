@@ -138,9 +138,7 @@ pub struct InstallPlan {
 }
 
 pub struct Installer {
-    pub app_dir: PathBuf,
-    pub data_dir: PathBuf,
-    pub temp_root: PathBuf,
+    paths: Paths,
     pub plans: Mutex<HashMap<String, InstallPlan>>,
     pub installing: Mutex<bool>,
     pub active_downloads: Mutex<HashMap<String, Value>>,
@@ -152,9 +150,7 @@ pub struct Installer {
 impl Installer {
     pub fn new(paths: &Paths) -> Arc<Self> {
         Arc::new(Self {
-            app_dir: paths.app_dir.clone(),
-            data_dir: paths.data_dir.clone(),
-            temp_root: paths.temp_root.clone(),
+            paths: paths.clone(),
             plans: Mutex::new(HashMap::new()),
             installing: Mutex::new(false),
             active_downloads: Mutex::new(HashMap::new()),
@@ -178,7 +174,7 @@ impl Installer {
             .flatten()
             .map(|p| normalize_path(Path::new(p)))
             .collect();
-        if crate::util::contains_real(&target, &self.app_dir) || crate::util::contains_real(&self.app_dir, &target) {
+        if crate::util::contains_real(&target, &self.paths.app_dir) || crate::util::contains_real(&self.paths.app_dir, &target) {
             return Err(AppError::new("安装目标不可与管理器目录重叠"));
         }
         for src in &inputs {
@@ -214,7 +210,7 @@ impl Installer {
     ) -> AppResult<Value> {
         let (target, inputs) = self.validate(source_path, target_path, spt_path).await?;
         let token = token32();
-        let temp = self.temp_root.join(format!("spt-{token}"));
+        let temp = self.paths.temp_root.join(format!("spt-{token}"));
         tokio::fs::create_dir_all(&temp).await?;
         let outcome = async {
             let mut roots = Vec::new();
@@ -231,12 +227,7 @@ impl Installer {
                         root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
                     ));
                     let dir = temp.join(index.to_string());
-                    crate::archive::tar_extract(
-                        &Paths::new(self.app_dir.clone(), self.temp_root.clone()),
-                        &root,
-                        &dir,
-                    )
-                    .await?;
+                    crate::archive::tar_extract(&self.paths, &root, &dir).await?;
                     root = dir;
                 } else if !meta.is_dir() {
                     return Err(AppError::new("来源不是文件或目录"));
@@ -475,7 +466,7 @@ impl Installer {
     }
 
     fn releases_cache_path(&self) -> PathBuf {
-        self.data_dir.join("spt-releases-cache.json")
+        self.paths.data_dir.join("spt-releases-cache.json")
     }
 
     /// 同时拉取官方安装器清单与 GitHub SP-Tushonka/build 发布页，按版本合并（带内存/磁盘缓存与离线回退）。
@@ -597,7 +588,7 @@ impl Installer {
         log: impl Fn(String) + Send + Sync,
     ) -> AppResult<Value> {
         let release = self.find_release(net, version).await?;
-        let dir = self.data_dir.join("spt-downloads");
+        let dir = self.paths.data_dir.join("spt-downloads");
         let dir = normalize_path(&dir);
         tokio::fs::create_dir_all(&dir).await?;
         let file_name = if release.file_name.is_empty() {
@@ -1126,6 +1117,43 @@ pub fn file_version(path: &Path) -> AppResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preview_game_and_spt_archives_inside_temp_root() {
+        let root = std::env::temp_dir().join(format!("spt-preview-{}", token32()));
+        let app = root.join("manager");
+        let paths = Paths::new(app.clone(), app.join("data"));
+        paths.ensure().await;
+        let game = root.join("game.zip");
+        let spt = root.join("spt.zip");
+        let pack = |path: &Path, names: &[&str]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            for name in names {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        pack(&game, &["EscapeFromTarkov.exe", "EscapeFromTarkov_Data/globalgamemanagers"]);
+        pack(&spt, &[
+            "SPT_Runtime/SPT.Server.exe",
+            "SPT_Runtime/SPT.Launcher.exe",
+            "BepInEx/plugins/sptushonka/SPTushonka.Custom.dll",
+        ]);
+        let installer = Installer::new(&paths);
+        let target = root.join("target");
+        let preview = installer.prepare(
+            &game.to_string_lossy(), &target.to_string_lossy(), &spt.to_string_lossy(),
+            false, |_| {},
+        ).await.unwrap();
+        let plans = installer.plans.lock().await;
+        let plan = &plans[preview["token"].as_str().unwrap()];
+        assert_eq!(plan.temp.parent(), Some(paths.temp_root.as_path()));
+        assert_eq!(plan.sources[0].root, plan.temp.join("0"));
+        assert_eq!(plan.sources[1].root, plan.temp.join("1"));
+        assert!(crate::archive::tar_extract(&paths, &game, &target).await.is_err());
+        assert!(!target.exists());
+        crate::util::rmrf(&root).await;
+    }
 
     #[test]
     fn parse_github_spt_release_body_and_assets() {

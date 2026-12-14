@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.15.0";
+pub const APP_VERSION: &str = "2.15.1";
 
 /// 16 位十六进制随机 id（对应旧实现 crypto.randomBytes(8).toString('hex')）。
 pub fn uid() -> String {
