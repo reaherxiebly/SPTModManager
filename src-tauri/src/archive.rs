@@ -2580,6 +2580,25 @@ mod upgrade_tests {
         }
     }
 
+    /// 某次升级没认出来源（例如下载记录当时失效），旧文件留了下来：重新安装当前版本可以补清理
+    #[tokio::test]
+    async fn reinstalling_cleans_up_after_a_missed_upgrade() {
+        let env = Env::new("missed", "SPT");
+        let v1 = env.archive("Demo-1.zip", &[("BepInEx/plugins/Demo.dll", CLIENT)]).await;
+        let v2 = env.archive("Demo-2.zip", &[("BepInEx/plugins/Demo2.dll", CLIENT)]).await;
+        env.record("Demo-1.zip", "77", "1.0.0").await;
+        env.record("Demo-2.zip", "77", "2.0.0").await;
+        for (name, pack) in [("Demo-1.zip", &v1), ("Demo-2.zip", &v2)] {
+            install_to_project(&env.paths, pack, &env.main, "Demo", name, &json!({})).await.unwrap();
+        }
+        assert_eq!(env.manifests().await.len(), 2);
+
+        let done = env.install_listed("Demo-2.zip", &v2, json!({})).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo.dll"]);
+        assert!(env.game().join(r"BepInEx\plugins\Demo2.dll").exists());
+        assert_eq!(env.manifests().await.len(), 1);
+    }
+
     /// 同一个 Forge 模组把客户端和服务端分成两个包发布：后装的不能把先装的当旧版删掉
     #[tokio::test]
     async fn separately_published_halves_do_not_replace_each_other() {
