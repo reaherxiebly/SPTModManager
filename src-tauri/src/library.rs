@@ -4,6 +4,7 @@ use crate::error::AppResult;
 use crate::paths::Paths;
 use crate::util::{read_json_safe, sha256_hex, write_json_atomic};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
@@ -77,6 +78,12 @@ impl Library {
         out
     }
 
+    /// 压缩包里有哪些模组项（来自分析缓存，文件变过则视为没有）。
+    pub async fn archive_keys(&self, file: &Path) -> Option<HashSet<String>> {
+        let cached = self.analysis(file, None).await?;
+        Some(mod_keys(cached.get("analysis")?))
+    }
+
     pub async fn remember(
         &self,
         archive_dir: &str,
@@ -123,6 +130,27 @@ impl Library {
             }
         }
     }
+}
+
+/// 某个压缩包的下载记录：从 Forge 下载或手动关联时写入，来源可靠。
+/// 同一个文件关联过多次时，以最近一次为准。
+pub fn record_of<'a>(downloads: &'a [Value], archive: &str) -> Option<&'a Value> {
+    let field = |r: &'a Value, name: &str| r.get(name).and_then(Value::as_str).unwrap_or("");
+    downloads
+        .iter()
+        .filter(|r| !archive.is_empty() && field(r, "name").to_lowercase() == archive.to_lowercase())
+        .max_by_key(|r| field(r, "completedAt"))
+}
+
+/// 清单或分析结果里的模组项，带上所属类别以免服务端与客户端同名时混淆。
+pub fn mod_keys(value: &Value) -> HashSet<String> {
+    ["serverKeys", "clientKeys", "patcherKeys"]
+        .into_iter()
+        .flat_map(|field| {
+            let list = value.get(field).and_then(Value::as_array).into_iter().flatten();
+            list.filter_map(Value::as_str).map(move |key| format!("{field}:{}", key.to_lowercase()))
+        })
+        .collect()
 }
 
 fn filetime_millis(meta: &std::fs::Metadata) -> f64 {

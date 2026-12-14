@@ -14,6 +14,7 @@ use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
 use crate::error::{AppError, AppResult};
 use crate::forge::forge_data;
 use crate::forge_ops::{
+    archive_source,
     download_forge_version, forge_compat_check, forge_local_state, perform_forge_install,
 };
 use crate::headless::headless_issues as collect_headless_issues;
@@ -759,6 +760,7 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
         let detected = detect_project(&project.path).await;
         fam_cache.insert(project.id.clone(), project_family(&detected.spt_version));
     }
+    let downloads = state.library.downloads(&config.archive_dir).await;
     let mut results = Vec::new();
     for raw in body.get("names").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
         let name = Path::new(raw.as_str().unwrap_or(""))
@@ -795,11 +797,8 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
                             }
                         }
                     }
-                    let extra = body
-                        .get("forge")
-                        .and_then(|v| v.get(&name))
-                        .cloned()
-                        .unwrap_or(json!({}));
+                    let hint = body.get("forge").and_then(|v| v.get(&name));
+                    let extra = archive_source(&downloads, &name, hint);
                     let report = install_to_sides(
                         &state.paths,
                         &analysis,

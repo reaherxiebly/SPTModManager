@@ -10,7 +10,7 @@ use crate::detect::detect_project;
 use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
-use crate::library::Library;
+use crate::library::{record_of, Library};
 use crate::mods::read_manifests;
 use crate::paths::Paths;
 use crate::util::rmrf;
@@ -59,6 +59,21 @@ pub async fn download_forge_version(
             log: None,
         })
         .await
+}
+
+/// 从压缩包列表安装时要记进清单的 Forge 来源。只认下载记录；
+/// 界面传来的 `{id, name}` 可能只是按名称匹配到的，编号与记录一致时才借用它的名称。
+pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) -> Value {
+    let text = |field: &str| {
+        record_of(downloads, archive).and_then(|r| r.get(field)).and_then(Value::as_str).filter(|s| !s.is_empty())
+    };
+    let (Some(id), Some(version)) = (text("id"), text("version")) else { return json!({}) };
+    let mut out = json!({ "forgeId": id, "forgeVersion": version });
+    let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || v.to_string() == id);
+    if let Some(name) = hint.filter(|_| same).and_then(|h| h.get("name")).and_then(Value::as_str) {
+        out["forgeName"] = json!(name);
+    }
+    out
 }
 
 /// 下载（或复用本地包）并安装指定 Forge 版本到各目标端。

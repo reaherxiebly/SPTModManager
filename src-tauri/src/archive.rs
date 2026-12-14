@@ -1353,7 +1353,21 @@ pub async fn install_to_project_filtered(
     let forge_id = manifest.get("forgeId").and_then(Value::as_u64).filter(|id| *id > 0);
     let confirmed = manifest.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     let layout = ModLayout::new(&root);
-    let old = upgrade::old_versions(paths, project, forge_id, filter).await?;
+    let sides: HashSet<&str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
+    let scope = match (filter, sides.iter().next()) {
+        (Some(side), _) => upgrade::Scope::Selected(side),
+        (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
+        _ => upgrade::Scope::Both,
+    };
+    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, forge_id, scope).await?;
+    // 这次安装没有提供的来源信息沿用旧清单，否则列表里会丢掉「前置 → 某模组」的标记
+    for field in ["forgeName", "depFor", "dependencies"] {
+        if extra.get(field).is_none() {
+            if let Some(value) = old.iter().filter(|_| confirmed).find_map(|o| o.manifest.get(field)) {
+                manifest[field] = value.clone();
+            }
+        }
+    }
     let old_files: Vec<&str> =
         if confirmed { old.iter().flat_map(|o| o.own_files()).collect() } else { Vec::new() };
     let placement =
@@ -1446,6 +1460,10 @@ pub async fn install_to_project_filtered(
     }
     if !placement.duplicates.is_empty() {
         notes.push(format!("停用目录里还有同名的旧副本没有处理：{}", brief(&placement.duplicates)));
+    }
+    if other_half {
+        let side = if sides.contains("server") { "客户端" } else { "服务端" };
+        notes.push(format!("这个压缩包不含{side}部分，之前单独安装的{side}部分没有改动"));
     }
     if !removed_files.is_empty() {
         notes.push(format!("清理了 {} 个旧版遗留文件", removed_files.len()));
@@ -2004,8 +2022,10 @@ mod tests {
 #[cfg(all(test, windows))]
 mod upgrade_tests {
     use super::*;
+    use crate::forge_ops::archive_source;
     use crate::install_tx::tests::{put, snapshot};
     use crate::instances::create_junction;
+    use crate::library::Library;
     use crate::mods::{toggle_mod, uninstall_component};
     use crate::util::{file_identity, is_link, read_json_safe, remove_link, write_json};
     use std::os::windows::fs::OpenOptionsExt;
@@ -2446,6 +2466,151 @@ mod upgrade_tests {
         assert!(done.skipped_server);
         assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Old.dll"]);
         assert_eq!(env.manifests().await.len(), 1);
+    }
+
+    impl Env {
+        /// 在压缩包目录里放一个包，并像列表页那样缓存分析结果
+        async fn archive(&self, name: &str, files: &[(&str, &[u8])]) -> Analysis {
+            let analysis = self.package(files).await;
+            let file = put(&self.paths.default_archive_dir(), name, name.as_bytes());
+            let cache = json!({ "name": name, "analysis": analysis_summary(&analysis) });
+            Library::new(&self.paths).analysis(&file, Some(cache)).await.unwrap();
+            analysis
+        }
+
+        /// 记下这个包来自 Forge（从 Forge 下载或手动关联时都会写）
+        async fn record(&self, name: &str, id: &str, version: &str) {
+            let dir = self.paths.default_archive_dir();
+            let text = dir.to_string_lossy().to_string();
+            Library::new(&self.paths).remember(&text, id, version, &dir.join(name)).await.unwrap();
+        }
+
+        /// 与压缩包列表的安装命令相同：来源只看下载记录
+        async fn install_listed(&self, name: &str, analysis: &Analysis, hint: Value) -> AppResult<InstallResult> {
+            let dir = self.paths.default_archive_dir().to_string_lossy().to_string();
+            let extra = archive_source(&Library::new(&self.paths).downloads(&dir).await, name, Some(&hint));
+            install_to_project(&self.paths, analysis, &self.main, "Demo", name, &extra).await
+        }
+    }
+
+    #[tokio::test]
+    async fn list_installs_take_the_source_from_the_download_record() {
+        let env = Env::new("listed", "SPT");
+        let old = env.game().join(r"BepInEx\plugins\Demo.dll");
+        let v1 = env.archive("demo-1.zip", &[("BepInEx/plugins/Demo.dll", CLIENT)]).await;
+        let v2 = env.archive("Demo-2.zip", &[("BepInEx/plugins/Demo2.dll", CLIENT)]).await;
+        let v3 = env.archive("Demo-3.zip", &[("BepInEx/plugins/Demo3.dll", CLIENT)]).await;
+        env.record("demo-1.zip", "77", "1.0.0").await;
+        env.record("Demo-2.zip", "77", "2.0.0").await;
+
+        // 界面按名称猜的编号与记录不同：以记录为准，也不借用它的名称
+        env.install_listed("demo-1.zip", &v1, json!({ "id": 5, "name": "别的模组" })).await.unwrap();
+        let m = &env.manifests().await[0];
+        assert_eq!((&m["forgeId"], &m["forgeVersion"], &m["forgeName"]), (&json!(77), &json!("1.0.0"), &Value::Null));
+
+        let done = env.install_listed("Demo-2.zip", &v2, json!({ "id": 77, "name": "Demo Mod" })).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo.dll"]);
+        assert!(!old.exists());
+        let manifests = env.manifests().await;
+        assert_eq!((manifests.len(), &manifests[0]["forgeName"]), (1, &json!("Demo Mod")));
+
+        // 没有下载记录的包：名称匹配到的编号不可靠，不记编号也不删文件
+        let done = env.install_listed("Demo-3.zip", &v3, json!({ "id": 77, "name": "Demo Mod" })).await.unwrap();
+        assert!(done.removed_files.is_empty() && env.game().join(r"BepInEx\plugins\Demo2.dll").exists());
+        let manifests = env.manifests().await;
+        assert!(manifests.iter().any(|m| m["archive"] == "Demo-3.zip" && m["forgeId"].is_null()));
+
+        // 下载后文件被换过：记录失效
+        put(&env.paths.default_archive_dir(), "Demo-2.zip", b"replaced by another file");
+        let dir = env.paths.default_archive_dir().to_string_lossy().to_string();
+        assert_eq!(archive_source(&Library::new(&env.paths).downloads(&dir).await, "Demo-2.zip", None), json!({}));
+    }
+
+    /// 以前从列表安装的清单没有编号，升级时按下载记录补认；任何一处对不上都不补认
+    #[tokio::test]
+    async fn unmarked_installs_are_recognised_by_the_download_record() {
+        for case in ["ok", "recorded later", "file changed", "other mod", "not analysed"] {
+            let env = Env::new("unmarked", "SPT");
+            let files: &[(&str, &[u8])] = &[("BepInEx/plugins/Demo.dll", CLIENT)];
+            let v1 = env.archive("Demo-1.zip", files).await;
+            if case != "recorded later" {
+                env.record("Demo-1.zip", "77", "1.0.0").await;
+            }
+            install_to_project(&env.paths, &v1, &env.main, "Demo", "Demo-1.zip", &json!({})).await.unwrap();
+            match case {
+                "recorded later" => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    env.record("Demo-1.zip", "77", "1.0.0").await;
+                }
+                "file changed" => {
+                    put(&env.paths.default_archive_dir(), "Demo-1.zip", b"replaced by another file");
+                }
+                // 另一个同名的包：里面的模组项和清单对不上
+                "other mod" => {
+                    env.archive("Demo-1.zip", &[("BepInEx/plugins/Unrelated.dll", CLIENT)]).await;
+                    env.record("Demo-1.zip", "77", "1.0.0").await;
+                    let file = env.paths.manifest_dir("main").join(format!("{}.json", env.manifests().await[0]["id"].as_str().unwrap()));
+                    let mut manifest = env.manifests().await.remove(0);
+                    manifest["installedAt"] = json!("2999-01-01T00:00:00.000Z");
+                    write_json(file, &manifest).await.unwrap();
+                }
+                "not analysed" => {
+                    for entry in std::fs::read_dir(env.paths.data_dir.join("library")).unwrap().flatten() {
+                        if entry.file_name().to_string_lossy().starts_with("analysis-") {
+                            std::fs::remove_file(entry.path()).unwrap();
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            // 失败时旧清单原样不动，不会留下补认的编号
+            let v2 = env.package(&[("BepInEx/plugins/Demo2.dll", CLIENT)]).await;
+            let before = (snapshot(&env.game()), snapshot(&env.paths.manifest_root));
+            let held = lock_source(&v2, "Demo2.dll");
+            install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo-2.zip", &forge("2.0.0")).await.unwrap_err();
+            drop(held);
+            assert_eq!((snapshot(&env.game()), snapshot(&env.paths.manifest_root)), before, "{case}");
+
+            let done = install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo-2.zip", &forge("2.0.0")).await.unwrap();
+            let cleaned = case == "ok";
+            assert_eq!(env.game().join(r"BepInEx\plugins\Demo.dll").exists(), !cleaned, "{case}");
+            assert_eq!(done.removed_files.len(), usize::from(cleaned), "{case}");
+            assert_eq!(env.manifests().await.len(), if cleaned { 1 } else { 2 }, "{case}");
+        }
+    }
+
+    /// 同一个 Forge 模组把客户端和服务端分成两个包发布：后装的不能把先装的当旧版删掉
+    #[tokio::test]
+    async fn separately_published_halves_do_not_replace_each_other() {
+        let env = Env::new("halves", "SPT");
+        let game = env.game();
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], forge("1.0.0")).await.unwrap();
+        let done = env.install(&[("SPT/user/mods/Demo/Demo.dll", SERVER)], forge("1.0.0")).await.unwrap();
+        assert!(done.removed_files.is_empty() && done.retained_files.is_empty());
+        assert!(done.note.contains("客户端部分没有改动"), "{}", done.note);
+        assert!(game.join(r"BepInEx\plugins\Demo.dll").exists());
+        assert_eq!(env.manifests().await.len(), 2);
+
+        // 升级其中一半：只清理这一半的旧文件
+        let done = env.install(&[("BepInEx/plugins/Demo2.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo.dll"]);
+        assert!(game.join(r"SPT\user\mods\Demo\Demo.dll").exists());
+        // 之后合成一个包发布：两半都被取代
+        let both: &[(&str, &[u8])] = &[("BepInEx/plugins/Demo3.dll", CLIENT), ("SPT/user/mods/Demo3/Demo3.dll", SERVER)];
+        assert_eq!(env.install(both, forge("3.0.0")).await.unwrap().removed_files.len(), 2);
+        assert_eq!(env.manifests().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn upgrades_keep_the_dependency_mark() {
+        let env = Env::new("depfor", "SPT");
+        let mut extra = forge("1.0.0");
+        extra["depFor"] = json!({ "id": "9", "name": "Parent" });
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], extra).await.unwrap();
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        let manifests = env.manifests().await;
+        assert_eq!((manifests.len(), &manifests[0]["depFor"]["name"]), (1, &json!("Parent")));
     }
 
     #[tokio::test]

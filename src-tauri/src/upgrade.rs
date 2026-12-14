@@ -10,6 +10,7 @@ use crate::detect::{
 };
 use crate::error::{AppError, AppResult};
 use crate::install_tx::mtime_ms;
+use crate::library::{mod_keys, record_of, Library};
 use crate::mods::manifest_matches_project;
 use crate::paths::Paths;
 use crate::util::{assert_inside, is_link, normalize_path, read_json_safe, real_path, win_key};
@@ -266,24 +267,95 @@ async fn read_dir_manifests(dir: &Path) -> AppResult<Vec<(PathBuf, Value)>> {
     Ok(out)
 }
 
-/// 同一 Forge 模组装在同一目录的旧清单。
+/// 本次安装涉及哪一侧，决定能取代哪些旧清单。
+#[derive(Clone, Copy)]
+pub enum Scope<'a> {
+    /// 压缩包两侧都有
+    Both,
+    /// 压缩包本身只有这一侧。另一侧单独装的清单是分开发布的另一半，不是旧版本
+    Archive(&'a str),
+    /// 用户只装这一侧，压缩包里可能还有另一侧
+    Selected(&'a str),
+}
+
+impl Scope<'_> {
+    fn replaces(self, manifest: &Value) -> bool {
+        match self {
+            Scope::Both => true,
+            Scope::Archive(side) => {
+                only_side(manifest, side) || !only_side(manifest, if side == "server" { "client" } else { "server" })
+            }
+            Scope::Selected(side) => only_side(manifest, side),
+        }
+    }
+}
+
+/// 同一 Forge 模组装在同一目录的清单。
+#[derive(Default)]
+pub struct Installed {
+    /// 将被本次安装取代
+    pub old: Vec<OldVersion>,
+    /// 分开发布的另一侧，保持不动
+    pub other_half: bool,
+}
+
 pub async fn old_versions(
     paths: &Paths,
     project: &Project,
     forge_id: Option<u64>,
-    side: Option<&str>,
-) -> AppResult<Vec<OldVersion>> {
-    let Some(forge_id) = forge_id else { return Ok(Vec::new()) };
-    Ok(read_dir_manifests(&paths.manifest_dir(&project.id))
-        .await?
-        .into_iter()
-        .filter(|(_, m)| {
-            m.get("forgeId").and_then(Value::as_u64) == Some(forge_id)
-                && manifest_matches_project(m, Path::new(&project.path))
-                && side.is_none_or(|s| only_side(m, s))
-        })
-        .map(|(file, manifest)| OldVersion { file, manifest })
-        .collect())
+    scope: Scope<'_>,
+) -> AppResult<Installed> {
+    let mut out = Installed::default();
+    let Some(forge_id) = forge_id else { return Ok(out) };
+    let mut manifests = read_dir_manifests(&paths.manifest_dir(&project.id)).await?;
+    manifests.retain(|(_, m)| manifest_matches_project(m, Path::new(&project.path)));
+    identify_by_download(paths, manifests.iter_mut().map(|(_, m)| m)).await;
+    for (file, manifest) in manifests {
+        if manifest.get("forgeId").and_then(Value::as_u64) != Some(forge_id) {
+            continue;
+        }
+        if scope.replaces(&manifest) {
+            out.old.push(OldVersion { file, manifest });
+        } else if matches!(scope, Scope::Archive(_)) {
+            out.other_half = true;
+        }
+    }
+    Ok(out)
+}
+
+/// v2.16.0 及更早从压缩包列表安装时没有记下 Forge 编号，按下载记录补认。
+/// 只改读进内存的清单，安装成功后它们会被新清单取代，失败则保持原样。
+/// 要求：装的时候下载记录已经存在、压缩包至今没变过、清单里的模组项都来自这个压缩包。
+async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item = &mut Value>) {
+    let mut unknown: Vec<&mut Value> = manifests.filter(|m| !is_confirmed(m)).collect();
+    if unknown.is_empty() {
+        return;
+    }
+    let library = Library::new(paths);
+    let downloads = library.downloads(&load_config(paths).await.archive_dir).await;
+    for manifest in &mut unknown {
+        let text = |value: &Value, field: &str| value.get(field).and_then(Value::as_str).unwrap_or("").to_string();
+        let Some(record) = record_of(&downloads, &text(manifest, "archive")) else { continue };
+        let time = |value: &str| chrono::DateTime::parse_from_rfc3339(value).ok();
+        let (Some(downloaded), Some(installed)) =
+            (time(&text(record, "completedAt")), time(&text(manifest, "installedAt")))
+        else {
+            continue;
+        };
+        let (Ok(id), version) = (text(record, "id").parse::<u64>(), text(record, "version")) else { continue };
+        let keys = mod_keys(manifest);
+        if downloaded > installed || version.is_empty() || keys.is_empty() {
+            continue;
+        }
+        let from_archive = library
+            .archive_keys(Path::new(&text(record, "path")))
+            .await
+            .is_some_and(|known| keys.is_subset(&known));
+        if from_archive {
+            manifest["forgeId"] = Value::from(id);
+            manifest["forgeVersion"] = Value::from(version);
+        }
+    }
 }
 
 /// `forgeVersion` 只在从 Forge 下载安装或用户手动关联时写入；
