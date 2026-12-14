@@ -2,7 +2,7 @@
 //! SPT 官方中文语言库更新、以及通用链接（GitHub / Forge / 网盘 / 直链）下载安装。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, install_to_project, installed_status, root_parts_of,
+    analysis_summary, extract_and_analyze, install_to_sides, installed_status, root_parts_of,
     tar_extract,
 };
 use crate::community_loc::CommunityLocalization;
@@ -804,24 +804,13 @@ pub async fn install_catalog_item(
     log(format!("正在分析并安装 {}…", file_name));
     let (tmp_id, _dir, analysis) = extract_and_analyze(paths, &saved, &file_name).await?;
     let outcome = async {
-        let mut installed = Vec::new();
-        for project in targets {
-            let res = install_to_project(
-                paths,
-                &analysis,
-                project,
-                if analysis.name.is_empty() { def.name } else { &analysis.name },
-                &file_name,
-                &json!({}),
-            )
-            .await?;
-            installed.push(json!({
-                "project": project.id,
-                "projectName": project.name,
-                "filesWritten": res.files_written,
-                "skippedServer": res.skipped_server,
-            }));
+        let mod_name = if analysis.name.is_empty() { def.name } else { &analysis.name };
+        let report =
+            install_to_sides(paths, &analysis, targets, mod_name, &file_name, &json!({}), None).await;
+        if let Some(error) = report.error {
+            return Err(AppError::new(error));
         }
+        let installed = report.rows;
         let root_parts = root_parts_of(&analysis).await;
         let status = installed_status(
             config,
@@ -1321,16 +1310,12 @@ async fn finish_mod_archive_install(
     log(format!("正在分析并安装 {file_name}…"));
     let (tmp_id, _dir, analysis) = extract_and_analyze(paths, archive, file_name).await?;
     let outcome = async {
-        let mut installed = Vec::new();
-        for project in targets {
-            let res = install_to_project(paths, &analysis, project, &analysis.name, file_name, &json!({})).await?;
-            installed.push(json!({
-                "project": project.id,
-                "projectName": project.name,
-                "filesWritten": res.files_written,
-                "skippedServer": res.skipped_server,
-            }));
+        let report =
+            install_to_sides(paths, &analysis, targets, &analysis.name, file_name, &json!({}), None).await;
+        if let Some(error) = report.error {
+            return Err(AppError::new(error));
         }
+        let installed = report.rows;
         let root_parts = root_parts_of(&analysis).await;
         let status = installed_status(
             config,

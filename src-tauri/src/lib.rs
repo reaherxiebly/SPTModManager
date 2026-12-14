@@ -16,6 +16,7 @@ mod error;
 mod forge;
 mod forge_ops;
 mod headless;
+mod install_tx;
 mod instances;
 mod installer;
 mod jobs;
@@ -29,6 +30,7 @@ mod prep;
 mod procs;
 mod server_probe;
 mod state;
+mod upgrade;
 mod util;
 
 use tauri::Manager;
@@ -58,6 +60,7 @@ pub fn run() {
             let state = state::AppState::new(paths.clone());
             let monitor = state.monitor.clone();
             let net = state.net.clone();
+            let recovery = state.recovery.clone();
             let paths_for_setup = paths.clone();
             app.manage(state);
 
@@ -65,6 +68,8 @@ pub fn run() {
                 let config = config::load_config(&paths_for_setup).await;
                 net.apply(download::settings_from_config(&config));
                 paths_for_setup.ensure().await;
+                // 先恢复上次中途退出的安装，再做其他事
+                recovery.run(&paths_for_setup).await;
                 paths_for_setup.cleanup_temp().await;
                 monitor.load_state(&paths_for_setup).await;
                 monitor::start_monitor(paths_for_setup, monitor);

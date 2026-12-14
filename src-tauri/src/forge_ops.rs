@@ -1,7 +1,7 @@
 //! Forge 安装编排与本地状态汇总。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, installed_status, install_to_project, root_parts_of,
+    analysis_summary, extract_and_analyze, installed_status, install_to_sides, root_parts_of,
     StatusKeys,
 };
 use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
@@ -172,23 +172,15 @@ pub async fn perform_forge_install(
                 "version": version,
             }));
         }
-        let mut per = Vec::new();
         let mut install_extra = extra.clone();
         if let Some(obj) = install_extra.as_object_mut() {
             obj.insert("forgeId".to_string(), json!(id));
             obj.insert("forgeVersion".to_string(), json!(version));
         }
-        for project in targets {
-            let result = install_to_project(
-                paths,
-                &analysis,
-                project,
-                &analysis.name,
-                &file_name,
-                &install_extra,
-            )
-            .await?;
-            per.push(json!({ "project": project.id, "filesWritten": result.files_written, "skippedServer": result.skipped_server }));
+        let report =
+            install_to_sides(paths, &analysis, targets, &analysis.name, &file_name, &install_extra, None).await;
+        if let Some(error) = report.error {
+            return Err(AppError::new(error));
         }
         Ok(json!({
             "ok": true,
@@ -199,7 +191,7 @@ pub async fn perform_forge_install(
             "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
             "serverKeys": analysis.server_keys,
             "clientKeys": analysis.client_keys,
-            "installed": per,
+            "installed": report.rows,
         }))
     }
     .await;

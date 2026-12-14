@@ -1039,7 +1039,7 @@ fn filetime_millis(meta: &std::fs::Metadata) -> f64 {
         .unwrap_or(-1.0)
 }
 
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

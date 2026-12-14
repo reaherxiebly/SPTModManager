@@ -9,6 +9,8 @@ pub struct Paths {
     pub config_path: PathBuf,
     pub temp_root: PathBuf,
     pub manifest_root: PathBuf,
+    /// 进行中的模组安装：日志与被覆盖文件的备份。不放在 temp 里，避免没恢复就被当作过期文件清掉。
+    pub transaction_root: PathBuf,
 }
 
 impl Paths {
@@ -16,7 +18,8 @@ impl Paths {
         let config_path = data_dir.join("config.json");
         let temp_root = data_dir.join("temp");
         let manifest_root = data_dir.join("manifests");
-        Self { app_dir, data_dir, config_path, temp_root, manifest_root }
+        let transaction_root = data_dir.join("transactions");
+        Self { app_dir, data_dir, config_path, temp_root, manifest_root, transaction_root }
     }
 
     pub fn manifest_dir(&self, project: &str) -> PathBuf {

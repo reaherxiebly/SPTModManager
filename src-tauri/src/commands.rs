@@ -1,8 +1,8 @@
 //! 全部前端命令（对应旧 HTTP /api/* 路由）。
 
 use crate::archive::{
-    analysis_summary, analyze_extract, extract_and_analyze, installed_status, install_to_project,
-    install_to_project_filtered, is_archive_name, root_parts_of, status_keys_from_value,
+    analysis_summary, analyze_extract, extract_and_analyze, installed_status, install_to_sides,
+    is_archive_name, root_parts_of, status_keys_from_value,
     strip_archive_ext, tar_extract,
 };
 use crate::compat::{compat_label, compat_level, norm_ver, project_family, CompatLevel};
@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 
 #[tauri::command]
 pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    // 上次中途退出的安装要先恢复，下面的目录检测与模组列表才是准的（已恢复过时立即返回）
+    state.recovery.run(&state.paths).await;
     let config = load_config(&state.paths).await;
     let main = if config.main_path.is_empty() {
         None
@@ -74,6 +76,7 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "githubMirror": config.github_mirror,
         "main": main.map(|d| json!({ "path": config.main_path, "detected": d })),
         "headless": headless.map(|d| json!({ "path": config.headless_path, "detected": d })),
+        "recoveryNotices": state.recovery.take(),
     }))
 }
 
@@ -797,28 +800,18 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
                         .and_then(|v| v.get(&name))
                         .cloned()
                         .unwrap_or(json!({}));
-                    let mut per = Vec::new();
-                    for project in &targets {
-                        match install_to_project_filtered(
-                            &state.paths,
-                            &analysis,
-                            project,
-                            &analysis.name,
-                            &name,
-                            &extra,
-                            component_filter,
-                        )
-                        .await
-                        {
-                            Ok(result) => per.push(json!({
-                                "project": project.id,
-                                "filesWritten": result.files_written,
-                                "skippedServer": result.skipped_server,
-                            })),
-                            Err(err) => {
-                                return json!({ "name": name, "ok": false, "error": err.error });
-                            }
-                        }
+                    let report = install_to_sides(
+                        &state.paths,
+                        &analysis,
+                        &targets,
+                        &analysis.name,
+                        &name,
+                        &extra,
+                        component_filter,
+                    )
+                    .await;
+                    if let Some(error) = report.error {
+                        return json!({ "name": name, "ok": false, "error": error, "installed": report.rows });
                     }
                     json!({
                         "name": name,
@@ -827,7 +820,7 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
                         "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
                         "serverKeys": analysis.server_keys,
                         "clientKeys": analysis.client_keys,
-                        "installed": per,
+                        "installed": report.rows,
                     })
                 }
                 .await;
@@ -977,27 +970,22 @@ pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> A
             extra["forgeName"] = json!(body.get("forgeName").and_then(|v| v.as_str()).unwrap_or(""));
         }
     }
-    let mut results = Vec::new();
-    for project in &targets {
-        let result = install_to_project(
-            &state.paths,
-            &analysis,
-            project,
-            body.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-            &archive,
-            &extra,
-        )
-        .await?;
-        results.push(json!({
-            "project": project.name,
-            "projectId": project.id,
-            "filesWritten": result.files_written,
-            "skippedServer": result.skipped_server,
-            "manifestId": result.manifest_id,
-        }));
+    let report = install_to_sides(
+        &state.paths,
+        &analysis,
+        &targets,
+        body.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        &archive,
+        &extra,
+        None,
+    )
+    .await;
+    // 失败时保留上传的文件，用户排除问题后可以直接重试
+    if let Some(error) = report.error {
+        return Err(AppError::new(error));
     }
     rmrf(&up_dir).await;
-    Ok(json!({ "results": results }))
+    Ok(json!({ "results": report.rows }))
 }
 
 // ---------------------------------------------------------------- Forge
@@ -1521,6 +1509,7 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                             "version": value.get("version"),
                             "ok": true,
                             "file": value.get("file"),
+                            "installed": value.get("installed"),
                         }));
                     }
                     Ok(value) => dep_results.push(json!({

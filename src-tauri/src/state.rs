@@ -3,6 +3,7 @@
 use crate::community_loc::CommunityLocalization;
 use crate::download::Net;
 use crate::forge::Forge;
+use crate::install_tx::Recovery;
 use crate::installer::Installer;
 use crate::jobs::{new_jobs, Jobs};
 use crate::library::Library;
@@ -23,6 +24,8 @@ pub struct AppState {
     pub localization: Arc<Localization>,
     pub community: Arc<CommunityLocalization>,
     pub installer: Arc<Installer>,
+    /// 上次中途退出的安装的恢复结果
+    pub recovery: Arc<Recovery>,
 }
 
 impl AppState {
@@ -38,6 +41,7 @@ impl AppState {
             community: CommunityLocalization::new(&paths),
             installer: Installer::new(&paths),
             jobs: new_jobs(),
+            recovery: Arc::default(),
             library,
             paths,
         }
