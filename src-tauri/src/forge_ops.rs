@@ -1,7 +1,7 @@
 //! Forge 安装编排与本地状态汇总。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, installed_status, install_to_project, root_parts_of,
+    analysis_summary, extract_and_analyze, installed_status, install_to_sides, root_parts_of,
     StatusKeys,
 };
 use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
@@ -10,7 +10,7 @@ use crate::detect::detect_project;
 use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
-use crate::library::Library;
+use crate::library::{record_of, Library};
 use crate::mods::read_manifests;
 use crate::paths::Paths;
 use crate::util::rmrf;
@@ -59,6 +59,21 @@ pub async fn download_forge_version(
             log: None,
         })
         .await
+}
+
+/// 从压缩包列表安装时要记进清单的 Forge 来源。只认下载记录；
+/// 界面传来的 `{id, name}` 可能只是按名称匹配到的，编号与记录一致时才借用它的名称。
+pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) -> Value {
+    let text = |field: &str| {
+        record_of(downloads, archive).and_then(|r| r.get(field)).and_then(Value::as_str).filter(|s| !s.is_empty())
+    };
+    let (Some(id), Some(version)) = (text("id"), text("version")) else { return json!({}) };
+    let mut out = json!({ "forgeId": id, "forgeVersion": version });
+    let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || v.to_string() == id);
+    if let Some(name) = hint.filter(|_| same).and_then(|h| h.get("name")).and_then(Value::as_str) {
+        out["forgeName"] = json!(name);
+    }
+    out
 }
 
 /// 下载（或复用本地包）并安装指定 Forge 版本到各目标端。
@@ -172,23 +187,15 @@ pub async fn perform_forge_install(
                 "version": version,
             }));
         }
-        let mut per = Vec::new();
         let mut install_extra = extra.clone();
         if let Some(obj) = install_extra.as_object_mut() {
             obj.insert("forgeId".to_string(), json!(id));
             obj.insert("forgeVersion".to_string(), json!(version));
         }
-        for project in targets {
-            let result = install_to_project(
-                paths,
-                &analysis,
-                project,
-                &analysis.name,
-                &file_name,
-                &install_extra,
-            )
-            .await?;
-            per.push(json!({ "project": project.id, "filesWritten": result.files_written, "skippedServer": result.skipped_server }));
+        let report =
+            install_to_sides(paths, &analysis, targets, &analysis.name, &file_name, &install_extra, None).await;
+        if let Some(error) = report.error {
+            return Err(AppError::new(error));
         }
         Ok(json!({
             "ok": true,
@@ -199,7 +206,7 @@ pub async fn perform_forge_install(
             "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
             "serverKeys": analysis.server_keys,
             "clientKeys": analysis.client_keys,
-            "installed": per,
+            "installed": report.rows,
         }))
     }
     .await;

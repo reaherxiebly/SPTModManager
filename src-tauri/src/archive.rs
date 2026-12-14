@@ -4,10 +4,12 @@ use crate::compat::{compat_json, compat_label, detect_compat, Compat};
 use crate::config::{project_from_config, Config, Project};
 use crate::detect::{scan_client_mods, scan_server_mods, server_base_name, ModRow};
 use crate::error::{AppError, AppResult};
+use crate::install_tx::{self, brief, InstallTx};
 use crate::paths::Paths;
+use crate::upgrade::{self, ModLayout, RetainedFile, StaleInput};
 use crate::util::{
-    assert_inside, copy_tree, norm_key, path_exists, read_json_safe, relative_string, rmrf,
-    sanitize_name, uid, write_json,
+    assert_inside, norm_key, path_exists, read_json_safe, relative_string, rmrf, sanitize_name, uid,
+    win_key,
 };
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -54,6 +56,14 @@ pub struct InstallResult {
     /// 目标目录没有 SPT 服务端（纯客户端的 Fika 端），整体安装时只写入了客户端部分
     #[serde(rename = "skippedServer")]
     pub skipped_server: bool,
+    /// 升级时清理掉的旧版遗留文件
+    #[serde(rename = "removedFiles")]
+    pub removed_files: Vec<String>,
+    /// 新版不再包含、但这次决定保留的旧文件及原因
+    #[serde(rename = "retainedFiles")]
+    pub retained_files: Vec<RetainedFile>,
+    /// 给用户看的补充说明（清理、保留、停用状态），没有时为空
+    pub note: String,
 }
 
 // ---------------------------------------------------------------- 解压
@@ -1262,58 +1272,10 @@ pub async fn install_to_project_filtered(
     if selected_parts.iter().any(|part| part_side(&part.rel_base) == "server") {
         require_server_dir(&root, &project.name)?;
     }
+    // 从这里开始到提交或回滚，其他安装与中断恢复都要等待
+    let _guard = install_tx::lock().await;
     let base = server_base_name(&root).await;
-    let mut written: Vec<String> = Vec::new();
-    for part in selected_parts {
-        let base_dir = match part.rel_base.as_str() {
-            "ROOT" => root.clone(),
-            "SERVER" => root.join(&base),
-            "SERVER_USER" => root.join(&base).join("user"),
-            "SERVER_MODS" => root.join(&base).join("user").join("mods"),
-            "RAW_SERVER_MOD" => root
-                .join(&base)
-                .join("user")
-                .join("mods")
-                .join(part.folder_name.clone().unwrap_or_default()),
-            "RAW_CLIENT_PLUGIN" => root
-                .join("BepInEx")
-                .join("plugins")
-                .join(part.folder_name.clone().unwrap_or_default()),
-            other => root.join(other),
-        };
-        assert_inside(&root, &base_dir)?;
-        let meta = tokio::fs::metadata(&part.src).await?;
-        if part.rel_base == "ROOT" {
-            let name = part
-                .src
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let dst = assert_inside(&root, &root.join(&name))?;
-            if meta.is_dir() {
-                tokio::fs::create_dir_all(&dst).await?;
-                copy_tree(&part.src, &dst, &root, &mut written).await?;
-            } else {
-                crate::util::copy_file_retry_dxgi(&part.src, &dst).await?;
-                written.push(relative_string(&root, &dst));
-            }
-        } else if meta.is_dir() {
-            tokio::fs::create_dir_all(&base_dir).await?;
-            copy_tree(&part.src, &base_dir, &root, &mut written).await?;
-        } else {
-            let name = part
-                .src
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let dst = assert_inside(&root, &base_dir.join(&name))?;
-            if let Some(parent) = dst.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            crate::util::copy_file_retry_dxgi(&part.src, &dst).await?;
-            written.push(relative_string(&root, &dst));
-        }
-    }
+    let incoming = collect_incoming(&root, &base, &selected_parts)?;
 
     let manifest_server_keys = if filter == Some("client") {
         Vec::new()
@@ -1343,7 +1305,6 @@ pub async fn install_to_project_filtered(
         "serverKeys": manifest_server_keys,
         "clientKeys": manifest_client_keys,
         "patcherKeys": manifest_patcher_keys,
-        "files": written,
     });
     if let Some(obj) = manifest.as_object_mut() {
         obj.insert(
@@ -1389,70 +1350,269 @@ pub async fn install_to_project_filtered(
         }
     }
 
-    let manifest_dir = paths.manifest_dir(&project.id);
-    tokio::fs::create_dir_all(&manifest_dir).await?;
-    let manifest_file = manifest_dir.join(format!("{manifest_id}.json"));
-    write_json(&manifest_file, &manifest).await?;
-
-    // 仅当整体安装（非单侧筛选）时合并旧 Forge 清单，避免服务端与客户端分别安装时互相合并后误删。
-    if filter.is_none() && manifest.get("forgeId").and_then(|v| v.as_u64()).is_some() {
-        let forge_id = manifest["forgeId"].clone();
-        let Ok(mut entries) = tokio::fs::read_dir(&manifest_dir).await else {
-            return Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys, skipped_server));
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.ends_with(".json") || name == format!("{manifest_id}.json") {
-                continue;
+    let forge_id = manifest.get("forgeId").and_then(Value::as_u64).filter(|id| *id > 0);
+    let confirmed = manifest.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    let layout = ModLayout::new(&root);
+    let sides: HashSet<&str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
+    let scope = match (filter, sides.iter().next()) {
+        (Some(side), _) => upgrade::Scope::Selected(side),
+        (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
+        _ => upgrade::Scope::Both,
+    };
+    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, forge_id, scope).await?;
+    // 这次安装没有提供的来源信息沿用旧清单，否则列表里会丢掉「前置 → 某模组」的标记
+    for field in ["forgeName", "depFor", "dependencies"] {
+        if extra.get(field).is_none() {
+            if let Some(value) = old.iter().filter(|_| confirmed).find_map(|o| o.manifest.get(field)) {
+                manifest[field] = value.clone();
             }
-            let Some(old) = read_json_safe(entry.path()).await else { continue };
-            if old.get("forgeId") != Some(&forge_id) {
-                continue;
-            }
-            let old_path = old.get("projectPath").and_then(|v| v.as_str()).unwrap_or("");
-            if !old_path.is_empty()
-                && crate::util::normalize_path(Path::new(old_path))
-                    != crate::util::normalize_path(&root)
-            {
-                continue;
-            }
-            // 保留旧版本仍属该模组的文件，确保卸载完整。
-            let mut files: Vec<Value> = manifest
-                .get("files")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if let Some(old_files) = old.get("files").and_then(|v| v.as_array()) {
-                for file in old_files {
-                    if !files.contains(file) {
-                        files.push(file.clone());
-                    }
-                }
-            }
-            manifest["files"] = Value::Array(files);
-            write_json(&manifest_file, &manifest).await?;
-            let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
-    Ok(result_from_keys(manifest_id, written, manifest_server_keys, manifest_client_keys, manifest_patcher_keys, skipped_server))
-}
+    let old_files: Vec<&str> =
+        if confirmed { old.iter().flat_map(|o| o.own_files()).collect() } else { Vec::new() };
+    let placement =
+        layout.placement(incoming.files.iter().map(|(_, rel)| rel.as_str()), old_files.into_iter());
+    let mut targets = Vec::with_capacity(incoming.files.len());
+    for (_, rel) in &incoming.files {
+        let target = assert_inside(&root, &layout.target(&placement, rel))?;
+        let readonly = std::fs::metadata(&target).map(|m| m.permissions().readonly()).unwrap_or(false);
+        if readonly && upgrade::is_user_config(rel) {
+            return Err(AppError::new(format!(
+                "{} 被设为只读，安装会覆盖它。请先取消只读（需要的话先备份）再安装",
+                target.display()
+            )));
+        }
+        targets.push(target);
+    }
+    let written: Vec<String> = incoming.files.iter().map(|(_, rel)| rel.clone()).collect();
+    let stale = upgrade::plan_stale(StaleInput {
+        paths,
+        project,
+        layout: &layout,
+        old: &old,
+        forge_id,
+        confirmed,
+        new_rels: &written,
+        new_targets: &targets,
+    })
+    .await?;
 
-fn result_from_keys(
-    manifest_id: String,
-    written: Vec<String>,
-    server_keys: Vec<String>,
-    client_keys: Vec<String>,
-    patcher_keys: Vec<String>,
-    skipped_server: bool,
-) -> InstallResult {
-    InstallResult {
+    let mut tx = InstallTx::begin(
+        paths,
+        install_tx::Plan {
+            project_name: project.name.clone(),
+            mod_name: manifest["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(archive_name).to_string(),
+            root: root.clone(),
+            copies: incoming.files.iter().map(|(src, _)| src.clone()).zip(targets).collect(),
+            dirs: incoming.dirs.iter().map(|rel| layout.target(&placement, rel)).collect(),
+            removals: stale.remove.iter().map(|(_, path)| path.clone()).collect(),
+            prune: stale.prune.clone(),
+            manifest: paths.manifest_dir(&project.id).join(format!("{manifest_id}.json")),
+            old_manifests: old.iter().map(|o| o.file.clone()).collect(),
+        },
+    )
+    .await?;
+
+    let outcome: AppResult<(Vec<String>, Vec<RetainedFile>)> = async {
+        tx.copy_files().await?;
+        let busy: HashSet<PathBuf> = tx.remove_stale().await.into_iter().collect();
+        let mut retained = stale.retained.clone();
+        let mut keep = stale.keep_in_manifest.clone();
+        let mut removed = Vec::new();
+        for (rel, path) in &stale.remove {
+            if busy.contains(path) {
+                retained.push(RetainedFile { path: rel.clone(), reason: "正被占用，没能删除".into() });
+                keep.push(rel.clone());
+            } else {
+                removed.push(rel.clone());
+            }
+        }
+        // 保留下来的旧文件仍归本模组，写进清单，卸载时才完整
+        manifest["files"] = json!(written.iter().chain(&keep).collect::<Vec<_>>());
+        if !stale.settled.is_empty() {
+            manifest["retainedFiles"] = json!(stale.settled);
+        }
+        tx.write_manifest(&manifest).await?;
+        tx.commit().await?;
+        Ok((removed, retained))
+    }
+    .await;
+    let (removed_files, retained_files) = match outcome {
+        Ok(value) => value,
+        Err(err) => {
+            let problems = tx.rollback().await;
+            return Err(AppError::new(if problems.is_empty() {
+                format!("{}。已恢复到安装前的状态", err.error)
+            } else {
+                format!(
+                    "{}。恢复时有 {} 个文件没能还原：{}。请关闭游戏和服务端后重启管理器，会自动再试",
+                    err.error,
+                    problems.len(),
+                    brief(&problems)
+                )
+            }));
+        }
+    };
+
+    let mut notes = Vec::new();
+    if !placement.kept_disabled.is_empty() {
+        notes.push(format!("{} 当前是停用状态，已更新停用的文件，没有自动启用", brief(&placement.kept_disabled)));
+    }
+    if !placement.duplicates.is_empty() {
+        notes.push(format!("停用目录里还有同名的旧副本没有处理：{}", brief(&placement.duplicates)));
+    }
+    if other_half {
+        let side = if sides.contains("server") { "客户端" } else { "服务端" };
+        notes.push(format!("这个压缩包不含{side}部分，之前单独安装的{side}部分没有改动"));
+    }
+    if !removed_files.is_empty() {
+        notes.push(format!("清理了 {} 个旧版遗留文件", removed_files.len()));
+    }
+    if !retained_files.is_empty() {
+        let list: Vec<String> = retained_files.iter().map(|f| format!("{}（{}）", f.path, f.reason)).collect();
+        notes.push(format!("保留了 {} 个新版不再包含的旧文件：{}", list.len(), brief(&list)));
+    }
+    let hollow: Vec<String> = stale
+        .prune
+        .iter()
+        .filter(|dir| dir.is_dir() && win_key(&dir.to_string_lossy()).contains("\\user\\mods\\"))
+        .map(|dir| relative_string(&root, dir))
+        .collect();
+    if !hollow.is_empty() {
+        notes.push(format!(
+            "{} 里只剩保留的文件，服务端启动时会提示找不到 DLL 并跳过它，确认不需要后可以手动删除",
+            brief(&hollow)
+        ));
+    }
+    Ok(InstallResult {
         files_written: written.len(),
         manifest_id,
-        server_keys,
-        client_keys,
-        patcher_keys,
+        server_keys: manifest_server_keys,
+        client_keys: manifest_client_keys,
+        patcher_keys: manifest_patcher_keys,
         skipped_server,
+        removed_files,
+        retained_files,
+        note: notes.join("；"),
+    })
+}
+
+/// 要写入的文件（来源，清单路径）与目录。清单路径相对游戏目录，按启用时的位置记录。
+#[derive(Default)]
+struct Incoming {
+    files: Vec<(PathBuf, String)>,
+    dirs: Vec<String>,
+    index: HashMap<String, usize>,
+}
+
+impl Incoming {
+    fn add_file(&mut self, src: PathBuf, rel: String) {
+        match self.index.get(&win_key(&rel)) {
+            Some(&at) => self.files[at] = (src, rel), // 同一目标出现多次时以后面的为准
+            None => {
+                self.index.insert(win_key(&rel), self.files.len());
+                self.files.push((src, rel));
+            }
+        }
     }
+
+    /// 与 `copy_tree` 一致：跳过压缩包里的链接，空目录也会建立。
+    fn add_tree(&mut self, src: &Path, rel: &str) -> AppResult<()> {
+        self.dirs.push(rel.to_string());
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let child = format!("{rel}\\{}", entry.file_name().to_string_lossy());
+            if kind.is_dir() {
+                self.add_tree(&entry.path(), &child)?;
+            } else if kind.is_file() {
+                self.add_file(entry.path(), child);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_incoming(root: &Path, base: &str, parts: &[&Part]) -> AppResult<Incoming> {
+    let mut out = Incoming::default();
+    for part in parts {
+        let folder = part.folder_name.clone().unwrap_or_default();
+        let mods = root.join(base).join("user").join("mods");
+        let base_dir = match part.rel_base.as_str() {
+            "ROOT" => root.to_path_buf(),
+            "SERVER" => root.join(base),
+            "SERVER_USER" => root.join(base).join("user"),
+            "SERVER_MODS" => mods,
+            "RAW_SERVER_MOD" => mods.join(folder),
+            "RAW_CLIENT_PLUGIN" => root.join("BepInEx").join("plugins").join(folder),
+            other => root.join(other),
+        };
+        let name = part.src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let is_dir = std::fs::metadata(&part.src)?.is_dir();
+        // 根目录组件的文件夹连同名称一起放进游戏目录，其他组件只放文件夹里的内容
+        let target = if is_dir && part.rel_base != "ROOT" { base_dir } else { base_dir.join(&name) };
+        let rel = relative_string(root, &assert_inside(root, &target)?);
+        if is_dir {
+            out.add_tree(&part.src, &rel)?;
+        } else {
+            out.add_file(part.src.clone(), rel);
+        }
+    }
+    Ok(out)
+}
+
+/// 安装到多个端的结果：每一端一行，`error` 为有任何一端没装上时给用户看的总说明。
+pub struct SidesReport {
+    pub rows: Vec<Value>,
+    pub error: Option<String>,
+}
+
+/// 依次安装到各端。某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
+/// 每一端装没装上都写进结果。
+pub async fn install_to_sides(
+    paths: &Paths,
+    analysis: &Analysis,
+    targets: &[Project],
+    mod_name: &str,
+    archive_name: &str,
+    extra: &Value,
+    component_filter: Option<&str>,
+) -> SidesReport {
+    let mut rows = Vec::new();
+    let mut lines = Vec::new();
+    let mut first_error: Option<String> = None;
+    for project in targets {
+        let mut row = json!({ "project": project.id, "projectId": project.id, "projectName": project.name });
+        if first_error.is_some() {
+            row["ok"] = json!(false);
+            row["skipped"] = json!(true);
+            row["error"] = json!("前面的端安装失败，这一端没有安装，保持原样");
+            lines.push(format!("{}没有安装，保持原样", project.name));
+            rows.push(row);
+            continue;
+        }
+        match install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, component_filter)
+            .await
+        {
+            Ok(result) => {
+                let note = if result.note.is_empty() { String::new() } else { format!("（{}）", result.note) };
+                lines.push(format!("{}已安装 {} 个文件{note}", project.name, result.files_written));
+                row["ok"] = json!(true);
+                if let (Some(row), Ok(Value::Object(fields))) = (row.as_object_mut(), serde_json::to_value(&result)) {
+                    row.extend(fields);
+                }
+            }
+            Err(err) => {
+                lines.push(format!("{}安装失败：{}", project.name, err.error));
+                row["ok"] = json!(false);
+                row["error"] = json!(err.error);
+                first_error = Some(err.error);
+            }
+        }
+        rows.push(row);
+    }
+    let error = first_error.map(|err| if targets.len() > 1 { lines.join("；") } else { err });
+    SidesReport { rows, error }
 }
 
 /// 解压并分析一个本地压缩包（调用方负责清理 tmp 目录）。
@@ -1856,5 +2016,635 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod upgrade_tests {
+    use super::*;
+    use crate::forge_ops::archive_source;
+    use crate::install_tx::tests::{put, snapshot};
+    use crate::instances::create_junction;
+    use crate::library::Library;
+    use crate::mods::{toggle_mod, uninstall_component};
+    use crate::util::{file_identity, is_link, read_json_safe, remove_link, write_json};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const CLIENT: &[u8] = b"MZ....BSJB....BepInEx....UnityEngine";
+    const SERVER: &[u8] = b"MZ....BSJB....SPTarkov.Server.Core....SPTarkov.DI";
+
+    struct Env {
+        paths: Paths,
+        main: Project,
+        fika: Project,
+    }
+
+    impl Env {
+        /// `base` 为服务端目录名（SPT / SPT_Runtime），空字符串表示没有服务端
+        fn new(tag: &str, base: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("spt-upg-{tag}-{}", uid()));
+            let project = |id: &str, name: &str| Project {
+                id: id.into(),
+                name: name.into(),
+                kind: id.into(),
+                path: root.join(id).to_string_lossy().into(),
+            };
+            let env = Self {
+                paths: Paths::new(root.clone(), root.join("data")),
+                main: project("main", "主端"),
+                fika: project("headless", "Fika 端"),
+            };
+            for side in [&env.main, &env.fika] {
+                std::fs::create_dir_all(Path::new(&side.path).join(r"BepInEx\plugins")).unwrap();
+                if !base.is_empty() {
+                    put(Path::new(&side.path), &format!("{base}\\SPT.Server.exe"), b"");
+                }
+            }
+            env
+        }
+
+        fn game(&self) -> PathBuf {
+            PathBuf::from(&self.main.path)
+        }
+
+        async fn package(&self, files: &[(&str, &[u8])]) -> Analysis {
+            let dir = self.paths.temp_root.join(uid());
+            for (rel, data) in files {
+                put(&dir, rel, data);
+            }
+            analyze_extract(&self.paths, &dir, "Demo").await.unwrap()
+        }
+
+        async fn install(&self, files: &[(&str, &[u8])], extra: Value) -> AppResult<InstallResult> {
+            let analysis = self.package(files).await;
+            install_to_project(&self.paths, &analysis, &self.main, "Demo", "Demo.zip", &extra).await
+        }
+
+        async fn manifests(&self) -> Vec<Value> {
+            crate::mods::read_manifests(&self.paths, "main").await
+        }
+
+        fn assert_no_transactions(&self) {
+            let count = std::fs::read_dir(&self.paths.transaction_root).map(|d| d.count()).unwrap_or(0);
+            assert_eq!(count, 0, "事务目录应已清理");
+        }
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.paths.app_dir);
+        }
+    }
+
+    fn forge(version: &str) -> Value {
+        json!({ "forgeId": "77", "forgeVersion": version })
+    }
+
+    fn files_of(manifest: &Value) -> Vec<&str> {
+        manifest["files"].as_array().unwrap().iter().filter_map(Value::as_str).collect()
+    }
+
+    /// 让压缩包里的某个文件读不出来，复制到它时失败
+    fn lock_source(analysis: &Analysis, name: &str) -> std::fs::File {
+        let path = analysis
+            .parts
+            .iter()
+            .flat_map(|p| walkdir::WalkDir::new(&p.src).into_iter().flatten())
+            .find(|e| e.file_name() == name)
+            .unwrap()
+            .into_path();
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn failure_half_way_leaves_everything_as_it_was() {
+        let env = Env::new("half", "SPT_Runtime");
+        env.install(
+            &[
+                ("BepInEx/plugins/Demo/Demo.dll", CLIENT),
+                ("BepInEx/plugins/Demo/gone-in-v2.dll", CLIENT),
+                ("SPT/user/mods/Demo/Demo.Server.dll", SERVER),
+            ],
+            forge("1.0.0"),
+        )
+        .await
+        .unwrap();
+        put(&env.game(), r"BepInEx\config\demo.cfg", b"user setting");
+        let game = snapshot(&env.game());
+        let manifests = snapshot(&env.paths.manifest_root);
+
+        let v2 = env
+            .package(&[
+                ("BepInEx/config/demo.cfg", b"default"),
+                ("BepInEx/plugins/Demo/Demo.dll", b"MZ..BSJB..BepInEx..UnityEngine..v2"),
+                ("BepInEx/plugins/Demo/new/extra.dll", CLIENT),
+                ("SPT/user/mods/Demo/Demo.Server.dll", b"MZ..BSJB..SPTarkov.Server.Core..v2"),
+                ("SPT/user/mods/Demo/z-last.json", b"{}"),
+            ])
+            .await;
+        let held = lock_source(&v2, "z-last.json");
+        let err = install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo.zip", &forge("2.0.0")).await.unwrap_err();
+        drop(held);
+        assert!(err.error.contains("已恢复到安装前的状态"), "{}", err.error);
+        assert_eq!(snapshot(&env.game()), game);
+        assert_eq!(snapshot(&env.paths.manifest_root), manifests);
+        env.assert_no_transactions();
+
+        // 排除问题后可以正常升级
+        let done = install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo.zip", &forge("2.0.0")).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo\gone-in-v2.dll"]);
+        assert!(env.game().join(r"SPT_Runtime\user\mods\Demo\z-last.json").exists());
+    }
+
+    #[tokio::test]
+    async fn manifest_write_failure_rolls_back() {
+        let env = Env::new("manifest", "SPT");
+        put(&env.game(), r"BepInEx\plugins\Demo\Demo.dll", b"installed by hand");
+        // 清单目录的位置被一个文件占住：复制能完成，写清单必然失败
+        put(&env.paths.manifest_root, "main", b"not a directory");
+        let before = snapshot(&env.game());
+        let err = env
+            .install(
+                &[("BepInEx/plugins/Demo/Demo.dll", CLIENT), ("SPT/user/mods/Demo/Demo.Server.dll", SERVER)],
+                forge("1.0.0"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.error.contains("安装清单") && err.error.contains("已恢复"), "{}", err.error);
+        assert_eq!(snapshot(&env.game()), before);
+        env.assert_no_transactions();
+    }
+
+    #[tokio::test]
+    async fn renamed_files_are_cleaned_and_user_config_is_kept() {
+        for base in ["SPT", "SPT_Runtime"] {
+            let env = Env::new("rename", base);
+            let game = env.game();
+            env.install(
+                &[
+                    ("BepInEx/plugins/OldName/OldName.dll", CLIENT),
+                    ("BepInEx/plugins/OldName/assets/a.bundle", b"x"),
+                    ("BepInEx/config/oldname.cfg", b"x"),
+                    ("BepInEx/plugins/Single.dll", CLIENT),
+                    ("SPT/user/mods/OldServer/OldServer.dll", SERVER),
+                    ("SPT/user/mods/OldServer/db/items.json", b"{}"),
+                    ("SPT/user/mods/OldServer/config/config.json", b"{}"),
+                ],
+                forge("1.0.0"),
+            )
+            .await
+            .unwrap();
+            put(&game, r"BepInEx\plugins\Unrelated.dll", b"someone else");
+            let v2: &[(&str, &[u8])] = &[
+                ("BepInEx/plugins/NewName/NewName.dll", CLIENT),
+                ("SPT/user/mods/NewServer/NewServer.dll", SERVER),
+            ];
+            let done = env.install(v2, forge("2.0.0")).await.unwrap();
+
+            assert!(!game.join(r"BepInEx\plugins\OldName").exists(), "旧文件夹应整个清掉");
+            assert!(!game.join(r"BepInEx\plugins\Single.dll").exists());
+            assert!(game.join(r"BepInEx\plugins\Unrelated.dll").exists());
+            let server = game.join(base).join(r"user\mods");
+            assert!(!server.join(r"OldServer\OldServer.dll").exists() && !server.join(r"OldServer\db").exists());
+            assert!(server.join(r"OldServer\config\config.json").exists(), "用户配置默认保留");
+            assert!(game.join(r"BepInEx\config\oldname.cfg").exists());
+            assert!(server.join(r"NewServer\NewServer.dll").exists());
+
+            let mut kept: Vec<&str> = done.retained_files.iter().map(|f| f.path.as_str()).collect();
+            kept.sort();
+            let server_config = format!(r"{base}\user\mods\OldServer\config\config.json");
+            assert_eq!(kept, vec![r"BepInEx\config\oldname.cfg", server_config.as_str()]);
+            assert!(done.retained_files.iter().all(|f| f.reason == "用户配置"));
+            assert!(done.note.contains("清理了 5 个") && done.note.contains("找不到 DLL"), "{}", done.note);
+
+            let manifests = env.manifests().await;
+            assert_eq!(manifests.len(), 1, "旧清单应被取代");
+            let files = files_of(&manifests[0]);
+            assert!(files.contains(&server_config.as_str()) && !files.iter().any(|f| f.contains("OldName.dll")));
+
+            // 再次升级：保留过的配置继续保留，不重复提示
+            let again = env.install(v2, forge("2.1.0")).await.unwrap();
+            assert!(again.retained_files.is_empty() && again.note.is_empty(), "{}", again.note);
+            assert!(server.join(r"OldServer\config\config.json").exists());
+            assert!(files_of(&env.manifests().await[0]).contains(&server_config.as_str()));
+            env.assert_no_transactions();
+        }
+    }
+
+    #[tokio::test]
+    async fn files_used_by_other_mods_are_not_removed() {
+        let env = Env::new("shared", "SPT");
+        let lib = r"BepInEx\plugins\Common\lib.dll";
+        env.install(
+            &[("BepInEx/plugins/Demo.dll", CLIENT), ("BepInEx/plugins/Common/lib.dll", CLIENT)],
+            forge("1.0.0"),
+        )
+        .await
+        .unwrap();
+        write_json(
+            env.paths.manifest_dir("main").join("other.json"),
+            &json!({ "id": "other", "name": "另一个模组", "clientKeys": ["Common"], "files": [lib.to_uppercase()], "projectPath": env.main.path }),
+        )
+        .await
+        .unwrap();
+        let done = env.install(&[("BepInEx/plugins/Demo2.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert!(env.game().join(lib).exists());
+        assert!(!env.game().join(r"BepInEx\plugins\Demo.dll").exists());
+        assert_eq!(done.retained_files.len(), 1);
+        assert!(done.retained_files[0].reason.contains("另一个模组"));
+        let manifests = env.manifests().await;
+        let mine = manifests.iter().find(|m| m["id"] != "other").unwrap();
+        assert!(!files_of(mine).contains(&lib), "归别的模组的文件不应留在本模组清单里");
+    }
+
+    #[tokio::test]
+    async fn linked_folders_never_lose_files_of_the_other_end() {
+        let env = Env::new("junction", "SPT");
+        let game = env.game();
+        let other = PathBuf::from(&env.fika.path).join(r"BepInEx\plugins\Linked");
+        put(&other, "Linked.dll", b"other end v1");
+        put(&other, "old-helper.dll", b"other end helper");
+        let link = game.join(r"BepInEx\plugins\Linked");
+        std::fs::create_dir_all(&link).unwrap();
+        create_junction(&other, &link).unwrap();
+        write_json(
+            env.paths.manifest_dir("main").join("v1.json"),
+            &json!({
+                "id": "v1", "forgeId": 77, "forgeVersion": "1.0.0", "installedAt": crate::util::now_iso(),
+                "clientKeys": ["Linked"], "projectPath": env.main.path,
+                "files": [r"BepInEx\plugins\Linked\Linked.dll", r"BepInEx\plugins\Linked\old-helper.dll"],
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 经链接写入后失败：另一端的文件也要还原，链接本身不变
+        let before = snapshot(&other);
+        let v2 = env.package(&[("BepInEx/plugins/Linked/Linked.dll", CLIENT), ("BepInEx/plugins/Linked/z.dll", CLIENT)]).await;
+        let held = lock_source(&v2, "z.dll");
+        install_to_project(&env.paths, &v2, &env.main, "Linked", "Linked.zip", &forge("2.0.0")).await.unwrap_err();
+        drop(held);
+        assert_eq!(snapshot(&other), before);
+        assert!(is_link(&link));
+
+        // 升级改名：旧文件夹是链接，另一端的文件一个都不删
+        let done = env.install(&[("BepInEx/plugins/Renamed/Renamed.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert_eq!(snapshot(&other), before);
+        assert!(done.removed_files.is_empty() && is_link(&link));
+        assert_eq!(done.retained_files.len(), 2);
+        assert!(done.retained_files.iter().all(|f| f.reason.contains("链接")), "{:?}", done.retained_files);
+        remove_link(&link).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hard_linked_files_of_the_other_end_stay_untouched() {
+        let env = Env::new("hardlink", "SPT");
+        let mine = put(&env.game(), "ReShade.ini", b"shared");
+        let other = PathBuf::from(&env.fika.path).join("ReShade.ini");
+        std::fs::hard_link(&mine, &other).unwrap();
+        let files: &[(&str, &[u8])] = &[("dxgi.dll", b"MZ native"), ("ReShade.ini", b"preset")];
+        let pack = env.package(files).await;
+        let held = lock_source(&pack, "ReShade.ini");
+        install_to_project(&env.paths, &pack, &env.main, "ReShade", "r.zip", &json!({})).await.unwrap_err();
+        drop(held);
+        assert_eq!(file_identity(&mine).unwrap(), file_identity(&other).unwrap(), "失败后仍是同一个硬链接文件");
+        assert!(!env.game().join("dxgi.dll").exists());
+        env.install(files, json!({})).await.unwrap();
+        assert_eq!(std::fs::read(&mine).unwrap(), b"preset");
+        assert_eq!(std::fs::read(&other).unwrap(), b"shared");
+    }
+
+    /// `SPT_Runtime` 是指向 `SPT` 的交接点时，新旧清单路径不同但指向同一个文件，不能当旧文件删掉
+    #[tokio::test]
+    async fn aliased_server_dir_does_not_delete_the_new_files() {
+        let env = Env::new("alias", "SPT");
+        let game = env.game();
+        env.install(&[("SPT/user/mods/Demo/Demo.dll", SERVER)], forge("1.0.0")).await.unwrap();
+        let alias = game.join("SPT_Runtime");
+        std::fs::create_dir_all(&alias).unwrap();
+        create_junction(&game.join("SPT"), &alias).unwrap();
+        let done = env.install(&[("SPT/user/mods/Demo/Demo.dll", b"MZ..BSJB..SPTarkov.DI..v2")], forge("2.0.0")).await.unwrap();
+        assert!(done.removed_files.is_empty());
+        assert_eq!(std::fs::read(game.join(r"SPT\user\mods\Demo\Demo.dll")).unwrap(), b"MZ..BSJB..SPTarkov.DI..v2");
+        remove_link(&alias).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disabled_mods_are_upgraded_in_place_and_stay_disabled() {
+        for base in ["SPT", "SPT_Runtime"] {
+            let env = Env::new("disabled", base);
+            let game = env.game();
+            env.install(
+                &[
+                    ("BepInEx/plugins/Demo/Demo.dll", CLIENT),
+                    ("BepInEx/plugins/Demo/old.dll", CLIENT),
+                    ("SPT/user/mods/OldServer/OldServer.dll", SERVER),
+                ],
+                forge("1.0.0"),
+            )
+            .await
+            .unwrap();
+            toggle_mod(&env.main, "client", "Demo", false).await.unwrap();
+            toggle_mod(&env.main, "server", "OldServer", false).await.unwrap();
+
+            let v2: &[(&str, &[u8])] = &[
+                ("BepInEx/plugins/Demo/Demo.dll", b"MZ..BSJB..BepInEx..UnityEngine..v2"),
+                ("SPT/user/mods/NewServer/NewServer.dll", SERVER),
+            ];
+            // 失败时停用目录同样还原
+            let before = snapshot(&game);
+            let pack = env.package(v2).await;
+            let held = lock_source(&pack, "NewServer.dll");
+            install_to_project(&env.paths, &pack, &env.main, "Demo", "Demo.zip", &forge("2.0.0")).await.unwrap_err();
+            drop(held);
+            assert_eq!(snapshot(&game), before);
+
+            let done = env.install(v2, forge("2.0.0")).await.unwrap();
+            let disabled = game.join(r"BepInEx\plugins_disabled\Demo");
+            assert_eq!(std::fs::read(disabled.join("Demo.dll")).unwrap(), b"MZ..BSJB..BepInEx..UnityEngine..v2");
+            assert!(!disabled.join("old.dll").exists());
+            assert!(!game.join(r"BepInEx\plugins\Demo").exists(), "不能在启用目录里多出一份");
+            // 服务端改了名：新文件夹跟随旧版的停用状态
+            let dis_mods = game.join(base).join(r"user\dis_mods");
+            assert!(dis_mods.join(r"NewServer\NewServer.dll").exists() && !dis_mods.join("OldServer").exists());
+            assert!(!game.join(base).join(r"user\mods\NewServer").exists());
+            assert!(done.note.contains("停用状态"), "{}", done.note);
+
+            // 清单仍记录启用时的路径，之后可以正常启用和卸载
+            assert!(files_of(&env.manifests().await[0]).contains(&r"BepInEx\plugins\Demo\Demo.dll"));
+            toggle_mod(&env.main, "client", "Demo", true).await.unwrap();
+            uninstall_component(&env.paths, &env.main, "client", "Demo", true, true).await.unwrap();
+            uninstall_component(&env.paths, &env.main, "server", "NewServer", false, true).await.unwrap();
+            assert!(env.manifests().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_files_are_kept_and_listed() {
+        let env = Env::new("unsure", "SPT");
+        let game = env.game();
+        env.install(
+            &[
+                ("BepInEx/plugins/Demo/Demo.dll", CLIENT),
+                ("BepInEx/plugins/Demo/data.json", b"{}"),
+                ("BepInEx/plugins/Demo/untouched.json", b"{}"),
+                ("BepInEx/core/tool.dll", CLIENT),
+            ],
+            forge("1.0.0"),
+        )
+        .await
+        .unwrap();
+        let edited = put(&game, r"BepInEx\plugins\Demo\data.json", b"{\"mine\":1}");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&edited).unwrap().set_modified(later).unwrap();
+        let done = env.install(&[("BepInEx/plugins/Demo/Demo.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo\untouched.json"]);
+        assert!(edited.exists() && game.join(r"BepInEx\core\tool.dll").exists());
+        let reason = |path: &str| done.retained_files.iter().find(|f| f.path == path).unwrap().reason.clone();
+        assert_eq!(reason(r"BepInEx\plugins\Demo\data.json"), "安装后改动过");
+        assert!(reason(r"BepInEx\core\tool.dll").contains("不在模组目录"));
+        // 下一次升级时安装时间已经更新，仍然要记得这个文件是用户改过的
+        env.install(&[("BepInEx/plugins/Demo/Demo.dll", CLIENT)], forge("3.0.0")).await.unwrap();
+        assert!(edited.exists());
+    }
+
+    /// 只按名称匹配到的 Forge 编号可能是别的模组，不能据此删文件，也不能据此判断停用状态
+    #[tokio::test]
+    async fn name_matched_mods_never_delete_files() {
+        let env = Env::new("fuzzy", "SPT");
+        env.install(&[("BepInEx/plugins/SAIN/SAIN.dll", CLIENT)], forge("1.0.0")).await.unwrap();
+        toggle_mod(&env.main, "client", "SAIN", false).await.unwrap();
+        let done = env.install(&[("BepInEx/plugins/Addon.dll", CLIENT)], json!({ "forgeId": "77" })).await.unwrap();
+        assert!(done.removed_files.is_empty());
+        assert!(env.game().join(r"BepInEx\plugins_disabled\SAIN\SAIN.dll").exists());
+        assert!(env.game().join(r"BepInEx\plugins\Addon.dll").exists());
+        assert!(done.note.contains("无法确认"), "{}", done.note);
+    }
+
+    #[tokio::test]
+    async fn patch_only_archives_do_not_wipe_the_mod() {
+        let env = Env::new("patch", "SPT");
+        env.install(&[("BepInEx/plugins/Demo/Demo.dll", CLIENT)], forge("1.0.0")).await.unwrap();
+        let done = env
+            .install(&[("BepInEx/plugins/Demo/fix.bundle", b"asset")], forge("1.0.1"))
+            .await
+            .unwrap();
+        assert!(env.game().join(r"BepInEx\plugins\Demo\Demo.dll").exists());
+        assert!(done.retained_files[0].reason.contains("补丁包"), "{}", done.note);
+        // 之后装完整的新版本时照常清理
+        let full = env.install(&[("BepInEx/plugins/Demo2.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert_eq!(full.removed_files.len(), 2, "{}", full.note);
+        assert!(!env.game().join(r"BepInEx\plugins\Demo").exists());
+    }
+
+    #[tokio::test]
+    async fn locked_old_files_do_not_fail_the_upgrade() {
+        let env = Env::new("locked", "SPT");
+        env.install(&[("BepInEx/plugins/Old.dll", CLIENT)], forge("1.0.0")).await.unwrap();
+        let old = env.game().join(r"BepInEx\plugins\Old.dll");
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap();
+        let done = env.install(&[("BepInEx/plugins/New.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert!(old.exists() && done.removed_files.is_empty());
+        assert!(done.retained_files[0].reason.contains("正被占用"));
+        drop(held);
+        // 下次升级会再试一次
+        let again = env.install(&[("BepInEx/plugins/New.dll", CLIENT)], forge("2.1.0")).await.unwrap();
+        assert_eq!(again.removed_files, vec![r"BepInEx\plugins\Old.dll"]);
+        assert!(!old.exists());
+        env.assert_no_transactions();
+    }
+
+    #[tokio::test]
+    async fn client_only_side_is_cleaned_too() {
+        let env = Env::new("clientonly", "");
+        let v1: &[(&str, &[u8])] =
+            &[("BepInEx/plugins/Old.dll", CLIENT), ("SPT/user/mods/Demo/Demo.dll", SERVER)];
+        let v2: &[(&str, &[u8])] =
+            &[("BepInEx/plugins/New.dll", CLIENT), ("SPT/user/mods/Demo/Demo.dll", SERVER)];
+        assert!(env.install(v1, forge("1.0.0")).await.unwrap().skipped_server);
+        let done = env.install(v2, forge("2.0.0")).await.unwrap();
+        assert!(done.skipped_server);
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Old.dll"]);
+        assert_eq!(env.manifests().await.len(), 1);
+    }
+
+    impl Env {
+        /// 在压缩包目录里放一个包，并像列表页那样缓存分析结果
+        async fn archive(&self, name: &str, files: &[(&str, &[u8])]) -> Analysis {
+            let analysis = self.package(files).await;
+            let file = put(&self.paths.default_archive_dir(), name, name.as_bytes());
+            let cache = json!({ "name": name, "analysis": analysis_summary(&analysis) });
+            Library::new(&self.paths).analysis(&file, Some(cache)).await.unwrap();
+            analysis
+        }
+
+        /// 记下这个包来自 Forge（从 Forge 下载或手动关联时都会写）
+        async fn record(&self, name: &str, id: &str, version: &str) {
+            let dir = self.paths.default_archive_dir();
+            let text = dir.to_string_lossy().to_string();
+            Library::new(&self.paths).remember(&text, id, version, &dir.join(name)).await.unwrap();
+        }
+
+        /// 与压缩包列表的安装命令相同：来源只看下载记录
+        async fn install_listed(&self, name: &str, analysis: &Analysis, hint: Value) -> AppResult<InstallResult> {
+            let dir = self.paths.default_archive_dir().to_string_lossy().to_string();
+            let extra = archive_source(&Library::new(&self.paths).downloads(&dir).await, name, Some(&hint));
+            install_to_project(&self.paths, analysis, &self.main, "Demo", name, &extra).await
+        }
+    }
+
+    #[tokio::test]
+    async fn list_installs_take_the_source_from_the_download_record() {
+        let env = Env::new("listed", "SPT");
+        let old = env.game().join(r"BepInEx\plugins\Demo.dll");
+        let v1 = env.archive("demo-1.zip", &[("BepInEx/plugins/Demo.dll", CLIENT)]).await;
+        let v2 = env.archive("Demo-2.zip", &[("BepInEx/plugins/Demo2.dll", CLIENT)]).await;
+        let v3 = env.archive("Demo-3.zip", &[("BepInEx/plugins/Demo3.dll", CLIENT)]).await;
+        env.record("demo-1.zip", "77", "1.0.0").await;
+        env.record("Demo-2.zip", "77", "2.0.0").await;
+
+        // 界面按名称猜的编号与记录不同：以记录为准，也不借用它的名称
+        env.install_listed("demo-1.zip", &v1, json!({ "id": 5, "name": "别的模组" })).await.unwrap();
+        let m = &env.manifests().await[0];
+        assert_eq!((&m["forgeId"], &m["forgeVersion"], &m["forgeName"]), (&json!(77), &json!("1.0.0"), &Value::Null));
+
+        let done = env.install_listed("Demo-2.zip", &v2, json!({ "id": 77, "name": "Demo Mod" })).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo.dll"]);
+        assert!(!old.exists());
+        let manifests = env.manifests().await;
+        assert_eq!((manifests.len(), &manifests[0]["forgeName"]), (1, &json!("Demo Mod")));
+
+        // 没有下载记录的包：名称匹配到的编号不可靠，不记编号也不删文件
+        let done = env.install_listed("Demo-3.zip", &v3, json!({ "id": 77, "name": "Demo Mod" })).await.unwrap();
+        assert!(done.removed_files.is_empty() && env.game().join(r"BepInEx\plugins\Demo2.dll").exists());
+        let manifests = env.manifests().await;
+        assert!(manifests.iter().any(|m| m["archive"] == "Demo-3.zip" && m["forgeId"].is_null()));
+
+        // 下载后文件被换过：记录失效
+        put(&env.paths.default_archive_dir(), "Demo-2.zip", b"replaced by another file");
+        let dir = env.paths.default_archive_dir().to_string_lossy().to_string();
+        assert_eq!(archive_source(&Library::new(&env.paths).downloads(&dir).await, "Demo-2.zip", None), json!({}));
+    }
+
+    /// 以前从列表安装的清单没有编号，升级时按下载记录补认；任何一处对不上都不补认
+    #[tokio::test]
+    async fn unmarked_installs_are_recognised_by_the_download_record() {
+        for case in ["ok", "recorded later", "file changed", "other mod", "not analysed"] {
+            let env = Env::new("unmarked", "SPT");
+            let files: &[(&str, &[u8])] = &[("BepInEx/plugins/Demo.dll", CLIENT)];
+            let v1 = env.archive("Demo-1.zip", files).await;
+            if case != "recorded later" {
+                env.record("Demo-1.zip", "77", "1.0.0").await;
+            }
+            install_to_project(&env.paths, &v1, &env.main, "Demo", "Demo-1.zip", &json!({})).await.unwrap();
+            match case {
+                "recorded later" => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    env.record("Demo-1.zip", "77", "1.0.0").await;
+                }
+                "file changed" => {
+                    put(&env.paths.default_archive_dir(), "Demo-1.zip", b"replaced by another file");
+                }
+                // 另一个同名的包：里面的模组项和清单对不上
+                "other mod" => {
+                    env.archive("Demo-1.zip", &[("BepInEx/plugins/Unrelated.dll", CLIENT)]).await;
+                    env.record("Demo-1.zip", "77", "1.0.0").await;
+                    let file = env.paths.manifest_dir("main").join(format!("{}.json", env.manifests().await[0]["id"].as_str().unwrap()));
+                    let mut manifest = env.manifests().await.remove(0);
+                    manifest["installedAt"] = json!("2999-01-01T00:00:00.000Z");
+                    write_json(file, &manifest).await.unwrap();
+                }
+                "not analysed" => {
+                    for entry in std::fs::read_dir(env.paths.data_dir.join("library")).unwrap().flatten() {
+                        if entry.file_name().to_string_lossy().starts_with("analysis-") {
+                            std::fs::remove_file(entry.path()).unwrap();
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            // 失败时旧清单原样不动，不会留下补认的编号
+            let v2 = env.package(&[("BepInEx/plugins/Demo2.dll", CLIENT)]).await;
+            let before = (snapshot(&env.game()), snapshot(&env.paths.manifest_root));
+            let held = lock_source(&v2, "Demo2.dll");
+            install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo-2.zip", &forge("2.0.0")).await.unwrap_err();
+            drop(held);
+            assert_eq!((snapshot(&env.game()), snapshot(&env.paths.manifest_root)), before, "{case}");
+
+            let done = install_to_project(&env.paths, &v2, &env.main, "Demo", "Demo-2.zip", &forge("2.0.0")).await.unwrap();
+            let cleaned = case == "ok";
+            assert_eq!(env.game().join(r"BepInEx\plugins\Demo.dll").exists(), !cleaned, "{case}");
+            assert_eq!(done.removed_files.len(), usize::from(cleaned), "{case}");
+            assert_eq!(env.manifests().await.len(), if cleaned { 1 } else { 2 }, "{case}");
+        }
+    }
+
+    /// 同一个 Forge 模组把客户端和服务端分成两个包发布：后装的不能把先装的当旧版删掉
+    #[tokio::test]
+    async fn separately_published_halves_do_not_replace_each_other() {
+        let env = Env::new("halves", "SPT");
+        let game = env.game();
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], forge("1.0.0")).await.unwrap();
+        let done = env.install(&[("SPT/user/mods/Demo/Demo.dll", SERVER)], forge("1.0.0")).await.unwrap();
+        assert!(done.removed_files.is_empty() && done.retained_files.is_empty());
+        assert!(done.note.contains("客户端部分没有改动"), "{}", done.note);
+        assert!(game.join(r"BepInEx\plugins\Demo.dll").exists());
+        assert_eq!(env.manifests().await.len(), 2);
+
+        // 升级其中一半：只清理这一半的旧文件
+        let done = env.install(&[("BepInEx/plugins/Demo2.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert_eq!(done.removed_files, vec![r"BepInEx\plugins\Demo.dll"]);
+        assert!(game.join(r"SPT\user\mods\Demo\Demo.dll").exists());
+        // 之后合成一个包发布：两半都被取代
+        let both: &[(&str, &[u8])] = &[("BepInEx/plugins/Demo3.dll", CLIENT), ("SPT/user/mods/Demo3/Demo3.dll", SERVER)];
+        assert_eq!(env.install(both, forge("3.0.0")).await.unwrap().removed_files.len(), 2);
+        assert_eq!(env.manifests().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn upgrades_keep_the_dependency_mark() {
+        let env = Env::new("depfor", "SPT");
+        let mut extra = forge("1.0.0");
+        extra["depFor"] = json!({ "id": "9", "name": "Parent" });
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], extra).await.unwrap();
+        env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        let manifests = env.manifests().await;
+        assert_eq!((manifests.len(), &manifests[0]["depFor"]["name"]), (1, &json!("Parent")));
+    }
+
+    #[tokio::test]
+    async fn every_side_reports_its_own_result() {
+        let env = Env::new("sides", "SPT");
+        let pack = env.package(&[("BepInEx/plugins/Demo.dll", CLIENT)]).await;
+        let both = [env.main.clone(), env.fika.clone()];
+        let fika_dll = put(Path::new(&env.fika.path), r"BepInEx\plugins\Demo.dll", b"old");
+        let run = |targets: Vec<Project>| {
+            let (paths, pack) = (env.paths.clone(), pack.clone());
+            async move { install_to_sides(&paths, &pack, &targets, "Demo", "Demo.zip", &json!({}), None).await }
+        };
+
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&fika_dll).unwrap();
+        let report = run(both.to_vec()).await;
+        let text = report.error.unwrap();
+        assert!(text.contains("主端已安装 1 个文件") && text.contains("Fika 端安装失败"), "{text}");
+        assert_eq!((report.rows[0]["ok"].clone(), report.rows[1]["ok"].clone()), (json!(true), json!(false)));
+
+        // 前面的端失败：后面的端不动
+        let report = run(vec![env.fika.clone(), env.main.clone()]).await;
+        assert!(report.error.unwrap().contains("主端没有安装，保持原样"));
+        assert_eq!(report.rows[1]["skipped"], json!(true));
+
+        // 只装一端时不提另一端
+        let report = run(vec![env.fika.clone()]).await;
+        let text = report.error.unwrap();
+        assert!(!text.contains("主端") && !text.contains("Fika 端"), "{text}");
+        drop(held);
+
+        let report = run(both.to_vec()).await;
+        assert!(report.error.is_none());
+        assert!(report.rows.iter().all(|r| r["ok"] == json!(true) && r["filesWritten"] == json!(1)));
+        assert_eq!(report.rows[1]["projectName"], json!("Fika 端"));
+        assert!(read_json_safe(env.paths.manifest_dir("headless").join(format!("{}.json", report.rows[1]["manifestId"].as_str().unwrap()))).await.is_some());
     }
 }

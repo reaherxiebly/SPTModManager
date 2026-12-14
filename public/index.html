@@ -32,7 +32,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/vendor/m3e/fallback-tokens.css">
-<link rel="stylesheet" href="/styles.css?v=2.16.0">
+<link rel="stylesheet" href="/styles.css?v=2.17.0">
 <script type="module" src="/vendor/m3e/m3e.js"></script>
 </head>
 <body>
@@ -909,9 +909,9 @@
 <div id="dropOverlay" aria-hidden="true"><div><svg class="ic"><use href="#i-upload"/></svg><b>松开即可安装</b><span>支持 zip / 7z / rar 压缩包、插件 DLL 或已解压的模组文件夹</span></div></div>
 </m3e-theme>
 
-<script src="/shell.js?v=2.16.0"></script>
-<script src="/compat.js?v=2.16.0"></script>
-<script src="/api.js?v=2.16.0"></script>
+<script src="/shell.js?v=2.17.0"></script>
+<script src="/compat.js?v=2.17.0"></script>
+<script src="/api.js?v=2.17.0"></script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
@@ -954,7 +954,7 @@ const SIDE_LABEL = { main: '主端', headless: 'Fika 端' };
 const sideLabel = which => SIDE_LABEL[which] || which;
 // 安装结果「主端 12 文件、Fika 端 3 文件（该端没有服务端，只装了客户端部分）」
 const SKIPPED_SERVER_NOTE = '（该端没有 SPT 服务端，只装了客户端部分）';
-const installedText = list => (list || []).map(i => `${i.projectName || sideLabel(i.project)} ${i.filesWritten} 文件${i.skippedServer ? SKIPPED_SERVER_NOTE : ''}`).join('、');
+const installedText = list => (list || []).map(i => `${i.projectName || sideLabel(i.project)} ${i.filesWritten} 文件${i.skippedServer ? SKIPPED_SERVER_NOTE : ''}${i.note ? `（${i.note}）` : ''}`).join('、');
 window.installedText = installedText;
 const endLabel = sideLabel;
 const PART_LABEL = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
@@ -1156,6 +1156,7 @@ let instanceCardInited = false;
 async function loadState() {
   const previousHeadless = state?.headlessPath;
   state = await api('/api/state');
+  (state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
   if (previousHeadless !== state.headlessPath || !state.headlessEnabled) clearHealthReport();
   $('#appVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
   if ($('#brandVer')) $('#brandVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
@@ -2984,7 +2985,7 @@ $('#btnInstallGo').addEventListener('click', async () => {
     for (const res of r.results) {
       log(`✔ ${up.archive} → ${sideLabel(res.project)}: 写入 ${res.filesWritten} 个文件${res.skippedServer ? SKIPPED_SERVER_NOTE : ''}` +
         (res.serverKeys.length ? ` | 服务端: ${res.serverKeys.join(', ')}` : '') +
-        (res.clientKeys.length ? ` | 客户端: ${res.clientKeys.join(', ')}` : ''), 'ok');
+        (res.clientKeys.length ? ` | 客户端: ${res.clientKeys.join(', ')}` : '') + (res.note ? ` | ${res.note}` : ''), 'ok');
     }
     $('#installModal').classList.remove('show');
     if (pendingUpload === up) pendingUpload = null;
@@ -3391,7 +3392,7 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
   try {
     const r = await api('/api/forge/install', { method: 'POST', body: JSON.stringify({ id: String(id), version, targets, force, confirmExisting:true, withDependencies: depsChoice === 'with' }) });
     for (const d of r.dependencies || []) {
-      if (d.ok) log(`✔ 前置 ${d.name} v${d.version} 下载并安装完成`, 'ok');
+      if (d.ok) log(`✔ 前置 ${d.name} v${d.version} 下载并安装完成 → ${installedText(d.installed)}`, 'ok');
       else log(`⚠ 前置 ${d.name}${d.version ? ' v' + d.version : ''}: ${d.error}`, 'warn');
     }
     if (r.compatMismatch) {
@@ -3414,6 +3415,6 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
 // ---------------- 启动 ----------------
 loadState().then(() => { log('就绪。', 'ok'); pollProcs(); watchDownloads(); if (!state.mainPath) document.querySelector('[data-page=setup]').click(); });
 </script>
-<script src="/workflows.js?v=2.16.0"></script>
+<script src="/workflows.js?v=2.17.0"></script>
 </body>
 </html>

@@ -20,6 +20,8 @@
 | `detect.rs` | 目录探测、SPT 版本识别、模组扫描，服务端模组名称从日志富化 |
 | `archive.rs` | 解压（系统 tar → 内置 ZIP（GBK 文件名）→ 7-Zip）、结构识别（按程序集引用分拣 DLL、包中包、多组件合并）、安装状态、写入 |
 | `download.rs` | 下载器：断点续传、自动重试、并发抢连、代理与 GitHub 镜像、文件头识别、下载任务列表与连接测试 |
+| `install_tx.rs` | 模组安装事务：备份、日志、回滚、中断后的恢复 |
+| `upgrade.rs` | 升级时的写入位置（启用 / 停用目录）与旧文件清理判断 |
 | `mods.rs` | 启用、禁用、卸载、安装清单 |
 | `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
 | `forge.rs` / `forge_ops.rs` | Forge API、缓存、图标代理；依赖解析与下载安装 |
@@ -40,6 +42,8 @@
 - **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换，用 View Transitions 做过渡；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏，错误另弹出提示。页内标签（「安装 SPT」的安装方式、「在线模组库」的搜索内容与汉化工具）写作 `[data-tabs="组"]` 内的 `[data-tab]` 按钮加 `[data-tab-panel="组:名"]` 面板（同名面板可以有多个），由 `shell.js` 切换，支持左右方向键；切换时在标签栏上派发 `tabchange` 事件（`detail: { group, name }`），页面脚本据此刷新内容。主题、布局、日志面板开关与高度、可折叠卡片、页内标签的状态保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`。
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
+- **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
+- **模组来源**：只有清单里的 `forgeVersion` 非空才算来源可靠，可以据此清理旧文件。它来自 Forge 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -136,8 +140,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 - 推送 `vX.Y.Z` 标签：核对标签与版本号一致 → 测试 → 打包 → 创建 GitHub Release 并上传 4 个文件。Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标题`，其余为正文）；该文件不存在时用 `docs/changelog/vX.Y.Z.md`。重新运行会覆盖同名附件。
 
 ```powershell
-git tag v2.16.0
-git push origin v2.16.0
+git tag v2.17.0
+git push origin v2.17.0
 ```
 
 云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
@@ -150,6 +154,7 @@ git push origin v2.16.0
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.17.0](changelog/v2.17.0.md) | 2026-12-14 | 模组安装失败自动恢复原样，中断后下次启动自动恢复；升级时清理旧版遗留文件，保留用户配置并列出拿不准的文件 |
 | [v2.16.0](changelog/v2.16.0.md) | 2026-12-14 | 安装 SPT 后自动设为主端并能查找本机已装的 SPT；新增「Fika 联机」「汉化」页，合并重复设置与「安装到」选择；修正多处误导提示；SPT 4.0 / 4.1 / 5.0 兼容修复，明确不支持 3.x |
 | [v2.15.3](changelog/v2.15.3.md) | 2026-12-14 | 修复安装 SPT 时四段和五段 EFT 版本号误报不匹配的问题 |
 | [v2.15.2](changelog/v2.15.2.md) | 2026-12-14 | 优化 Material 3 单选、多选、复选框与下拉菜单的交互和动效 |

@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.16.0";
+pub const APP_VERSION: &str = "2.17.0";
 
 /// 16 位十六进制随机 id（对应旧实现 crypto.randomBytes(8).toString('hex')）。
 pub fn uid() -> String {
@@ -309,7 +309,7 @@ pub async fn copy_file_retry_dxgi(from: &Path, to: &Path) -> AppResult<()> {
     // 目标若是与其他目录共享的硬链接，先解除，避免把另一端一起改掉。
     break_hard_link(to);
     let mut last_err: Option<std::io::Error> = None;
-    let mut delay_ms = 300u64;
+    let mut delay_ms = if cfg!(test) { 10u64 } else { 300 };
     for _ in 0..4 {
         match tokio::fs::copy(&from, &to).await {
             Ok(_) => return Ok(()),
@@ -575,17 +575,57 @@ pub fn contains_real(a: &Path, b: &Path) -> bool {
     contains(a, b) || contains(&real_path(a), &real_path(b))
 }
 
-/// 文件的硬链接数（读取失败时返回 1）。
-pub fn hard_link_count(path: &Path) -> u32 {
+/// 文件在磁盘上的身份：（卷序列号，文件编号）与硬链接数。硬链接的各个名字身份相同。
+pub fn file_identity(path: &Path) -> Option<((u32, u64), u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-    let Ok(file) = std::fs::File::open(path) else { return 1 };
+    let file = std::fs::File::open(path).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    match unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) } {
-        Ok(()) => info.nNumberOfLinks.max(1),
-        Err(_) => 1,
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+    Some(((info.dwVolumeSerialNumber, index), info.nNumberOfLinks.max(1)))
+}
+
+/// 文件的硬链接数（读取失败时返回 1）。
+pub fn hard_link_count(path: &Path) -> u32 {
+    file_identity(path).map(|(_, links)| links).unwrap_or(1)
+}
+
+/// 同一文件在本卷上的全部硬链接路径（含 `path` 自己）；文件系统不支持时为空。
+pub fn hard_link_names(path: &Path) -> Vec<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileNameW, FindNextFileNameW};
+    let real = real_path(path);
+    // 系统返回的是不带盘符的路径（`\Games\SPT\x.ini`），按真实路径的盘符拼回
+    let Some(Component::Prefix(prefix)) = real.components().next() else { return Vec::new() };
+    let volume = prefix.as_os_str().to_os_string();
+    let wide: Vec<u16> = real.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut out = Vec::new();
+    let mut push = |buf: &[u16], len: u32| {
+        let end = buf.iter().take(len as usize).position(|c| *c == 0).unwrap_or(len as usize);
+        let mut full = volume.clone();
+        full.push(std::ffi::OsString::from_wide(&buf[..end]));
+        out.push(PathBuf::from(full));
+    };
+    const CAP: usize = 32_768;
+    let mut buf = vec![0u16; CAP];
+    unsafe {
+        let mut len = CAP as u32;
+        let Ok(find) = FindFirstFileNameW(PCWSTR(wide.as_ptr()), 0, &mut len, PWSTR(buf.as_mut_ptr())) else {
+            return Vec::new();
+        };
+        loop {
+            push(&buf, len.min(CAP as u32));
+            len = CAP as u32;
+            if FindNextFileNameW(find, &mut len, PWSTR(buf.as_mut_ptr())).is_err() {
+                break;
+            }
+        }
+        let _ = FindClose(find);
     }
+    out
 }
 
 /// 目标文件若与其他目录共享硬链接，先删除本目录这一份链接再写入，
