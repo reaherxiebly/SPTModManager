@@ -27,7 +27,7 @@ futures-util = "0.3"
 # system-proxy：读取 Windows「Internet 设置」里的系统代理（Clash / v2rayN 等的系统代理模式）。
 # 关闭默认特性时它不会自动启用，缺失会导致浏览器能下而管理器直连 GitHub 失败。
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "system-proxy"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # 解码未声明 UTF-8 的 ZIP 文件名（国内打包工具常用 GBK）。
 encoding_rs = "0.8"
 walkdir = "2"
