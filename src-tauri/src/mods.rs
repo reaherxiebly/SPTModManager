@@ -14,6 +14,7 @@ use crate::util::{
     write_json,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub async fn location_of(root: &Path, component: &str, enabled: bool) -> PathBuf {
@@ -283,11 +284,18 @@ pub async fn uninstall_mod(
     let base = server_base_name(&root).await;
     let containers = ModContainers::new(&root, &base);
     let mut skipped: Vec<String> = Vec::new();
+    let mut kept_for_others: Vec<String> = Vec::new();
     match manifest_used {
         Some((manifest_file, manifest)) => {
+            // 同一目录里其他模组的清单也列着的文件（共用的前置库、共用配置等）不删，免得卸载 A 弄坏 B
+            let claimed = files_claimed_by_others(&manifest_dir, &root, &manifest_file).await;
             if let Some(files) = manifest.get("files").and_then(|v| v.as_array()) {
                 for file in files {
                     let Some(rel) = file.as_str() else { continue };
+                    if claimed.contains(&crate::util::win_key(rel)) {
+                        kept_for_others.push(rel.to_string());
+                        continue;
+                    }
                     let target = assert_inside(&root, &root.join(rel))?;
                     // 路径上有用户用交接点 / 符号链接共享的目录：组件本身是链接时只删链接，
                     // 其他共享目录（例如实例与主端共享的游戏数据）里的文件保持不动
@@ -362,7 +370,28 @@ pub async fn uninstall_mod(
             }
         }
     }
-    Ok(json!({ "removed": removed, "skippedShared": skipped }))
+    Ok(json!({ "removed": removed, "skippedShared": skipped, "keptForOthers": kept_for_others }))
+}
+
+/// 本目录其他安装清单列出的文件（`win_key` 形式），`exclude` 是正在卸载的清单。
+/// 读不了的清单跳过；只看属于当前目录的清单，与 `uninstall_mod` 选清单的规则一致。
+async fn files_claimed_by_others(manifest_dir: &Path, root: &Path, exclude: &Path) -> HashSet<String> {
+    let mut claimed = HashSet::new();
+    let Ok(mut entries) = tokio::fs::read_dir(manifest_dir).await else { return claimed };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path == exclude || path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(manifest) = read_json_safe(&path).await else { continue };
+        if !manifest_matches_project(&manifest, root) {
+            continue;
+        }
+        if let Some(files) = manifest.get("files").and_then(Value::as_array) {
+            claimed.extend(files.iter().filter_map(Value::as_str).map(crate::util::win_key));
+        }
+    }
+    claimed
 }
 
 /// 删除一个模组项：是链接（交接点 / 符号链接）时只删链接本身，不碰它指向的共享内容。
@@ -625,6 +654,54 @@ mod component_tests {
         uninstall_component(&paths, &project, "client", "DemoExtra", true, true).await?;
         assert!(!file.exists());
         tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_mod_keeps_files_other_mods_still_list() -> AppResult<()> {
+        let root = std::env::temp_dir().join(format!("spt-uninstall-shared-{}", uid()));
+        let game = root.join("game");
+        let paths = Paths::new(root.clone(), root.join("data"));
+        let project = Project {
+            id: "main".into(), path: game.to_string_lossy().into(),
+            name: "test".into(), kind: "main".into(),
+        };
+        let a_only = r"BepInEx\plugins\ModA\ModA.dll";
+        let b_only = r"BepInEx\plugins\ModB\ModB.dll";
+        // 两个模组都带了同一个前置库和同一份配置
+        let shared_lib = r"BepInEx\plugins\CommonLib.dll";
+        let shared_cfg = r"BepInEx\config\common.cfg";
+        for rel in [a_only, b_only, shared_lib, shared_cfg] {
+            let path = game.join(rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            tokio::fs::write(path, b"x").await?;
+        }
+        let dir = paths.manifest_dir("main");
+        tokio::fs::create_dir_all(&dir).await?;
+        let a = dir.join("a.json");
+        let b = dir.join("b.json");
+        write_json(&a, &json!({ "clientKeys": ["ModA"], "files": [a_only, shared_lib, shared_cfg] })).await?;
+        // 大小写和斜杠写法不同也要认出是同一个文件
+        write_json(&b, &json!({
+            "clientKeys": ["ModB"],
+            "files": [b_only, "BepInEx/plugins/commonlib.dll", "BepInEx/config/Common.cfg"],
+        })).await?;
+
+        let result = uninstall_mod(&paths, &project, "client", "ModA").await?;
+        let gone_a = !game.join(a_only).exists();
+        let lib_kept = game.join(shared_lib).exists();
+        let cfg_kept = game.join(shared_cfg).exists();
+        let a_manifest_gone = !a.exists();
+        // B 卸载时这些文件不再被别人列着，应当删掉
+        uninstall_mod(&paths, &project, "client", "ModB").await?;
+        let lib_gone_after_b = !game.join(shared_lib).exists();
+        let _ = tokio::fs::remove_dir_all(&root).await;
+
+        assert!(gone_a, "{result}");
+        assert!(lib_kept && cfg_kept, "ModB 仍在用的文件被删了: {result}");
+        assert_eq!(result["keptForOthers"], json!([shared_lib, shared_cfg]));
+        assert!(a_manifest_gone);
+        assert!(lib_gone_after_b);
         Ok(())
     }
 
