@@ -1199,7 +1199,9 @@ async function loadState() {
   // Headless 运行方式：没有 Fika 端时不能启用
   $('#headlessRunHint').hidden = hasFika;
   $('#headlessOpts').classList.toggle('is-disabled', !hasFika);
-  $('#headlessEnabled').disabled = !hasFika;
+  // Fika 端里没有 Headless（FikaHeadlessManager.exe / Fika.Headless 插件）时勾上也启动不了：不让勾选，已勾选的仍可取消
+  const headlessInstalled = !!state.headless?.detected?.isHeadless;
+  $('#headlessEnabled').disabled = !hasFika || (!headlessInstalled && !state.headlessEnabled);
   $('#headlessOnGameExit').disabled = !hasFika || !state.headlessEnabled;
   const enabledBadge = $('#headlessEnabledState');
   enabledBadge.textContent = state.headlessEnabled ? '已勾选' : '未勾选';
@@ -1210,7 +1212,9 @@ async function loadState() {
   $('#btnLaunchHeadless').hidden = !state.headlessEnabled;
   // 启动界面的「启动 Fika Headless」勾选框与 Headless 步骤：没有 Fika 端时都不显示；未勾选时步骤标为「已跳过」
   $('#launchHeadlessOpt').hidden = !hasFika;
-  $('#launchHeadlessHint').textContent = state.headlessEnabled ? '服务端就绪后自动启动 Headless 客户端' : '未勾选：只启动服务端和主端启动器';
+  $('#launchHeadlessHint').textContent = !headlessInstalled ? 'Fika 端未检测到 Headless，请先在「Fika 联机」页安装'
+    : state.headlessEnabled ? '服务端就绪后自动启动 Headless 客户端' : '未勾选：只启动服务端和主端启动器';
+  $('#launchHeadlessHint').classList.toggle('warn-text', !headlessInstalled);
   $('#stageHeadless').hidden = !hasFika;
   $('#stageHeadless').classList.toggle('skipped', !state.headlessEnabled);
   $('#stageHeadlessTag').textContent = state.headlessEnabled ? '' : '已跳过';

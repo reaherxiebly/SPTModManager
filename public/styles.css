@@ -893,6 +893,13 @@ label.chk:has(> input:disabled) { cursor: not-allowed; color: var(--dim); }
   [data-layout="side"] .shell-foot { align-items: center; }
   [data-layout="side"] .theme-btn { width: 60px; justify-content: center; padding: 11px 10px; }
 }
+/* 收起的导航轨在矮窗口（最小 720 高）下放不下 9 个目的地，最后的「设置」会被底部主题按钮挡住、需要滚动：收紧间距 */
+@media (max-width: 1280px) and (max-height: 800px) {
+  [data-layout="side"] #nav { gap: 2px; padding-block: 4px; }
+  [data-layout="side"] #nav .nav-divider { margin: 4px auto; }
+  [data-layout="side"] #nav button[data-page] { gap: 6px; padding: 5px 0 3px; }
+  [data-layout="side"] .shell-foot { padding-block: 8px 10px; }
+}
 
 @keyframes popIn { from { opacity: 0; transform: translateY(-6px) scale(.96); } to { opacity: 1; transform: none; } }
 
@@ -1068,6 +1075,7 @@ label.chk.launch-opt:hover:not(:has(> input:disabled)) { border-color: var(--md-
 .launch-opt-text b { font-size: 13.5px; font-weight: 600; color: inherit; }
 .launch-opt-text small { font-size: 12px; color: var(--muted); }
 label.chk.launch-opt:has(> input:checked) .launch-opt-text small { color: inherit; opacity: .8; }
+.launch-opt-text small.warn-text { color: var(--warn); opacity: 1; }
 .setting-text b .badge { margin-left: 6px; font-size: 11.5px; vertical-align: 1px; }
 .setting-text b .badge:not(.on) { color: var(--muted); }
 #launchProgress { margin: 4px 0 0; }

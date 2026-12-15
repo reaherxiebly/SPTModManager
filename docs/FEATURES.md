@@ -54,6 +54,7 @@
 ### 2. 直接启动
 - **启动流程面板**（界面整理）：按实际启动顺序列出 ① 服务端（`SPT.Server.exe`）→ ② Headless（`FikaHeadlessManager.exe`）→ ③ 主端启动器（`SPT.Launcher.exe`）→ ④ 主端游戏，每一步显示运行状态和 PID，并有各自的「启动」「停止」按钮；正在运行的步骤编号变为绿色。游戏只能停止，仍通过主端启动器进入。
   - **启动 Fika Headless**：一键启动按钮旁的勾选框，设置了 Fika 端才显示。勾选后一键启动按「服务端 → Headless → 主端启动器」进行；不勾选只启动服务端和主端启动器，Headless 一步标为「已跳过」、单独的「启动」按钮也隐藏。勾选状态保存在配置里，下次打开仍然有效；启动流程进行中也可以改，到 Headless 那一步时按当时的勾选决定。
+  - Fika 端里没检测到 Headless（`FikaHeadlessManager.exe` 或 Fika.Headless 插件）时勾选框不能勾选，并提示先到「Fika 联机」页安装；之前已勾选的仍可取消。
   - 没有设置 Fika 端时不显示 Headless 一步和这个勾选框。
   - 「一键启动游戏」按钮旁的说明会按当前配置列出实际要启动的组件。
 - **服务端选择**：检测到 Fika 服务端模组时，只使用独立 Fika 端的 `SPT.Server.exe`，不启动主端服务端，且不依赖 Headless 开关或 `FikaHeadlessManager.exe` 是否存在。未检测到 Fika 时使用主端服务端。Fika 端只是 Headless 客户端（没有 Fika 服务端模组）时回到主端服务端；Fika 端目录缺失或缺少服务端程序时在启动面板显示错误。当前使用哪一端的服务端、服务端目录在哪，可展开面板底部的「启动与停止说明」查看。
