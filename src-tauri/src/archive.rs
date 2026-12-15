@@ -1393,6 +1393,21 @@ pub async fn install_to_project_filtered(
         targets.push(target);
     }
     let written: Vec<String> = incoming.files.iter().map(|(_, rel)| rel.clone()).collect();
+    // 别的模组清单里也有、这次会被覆盖的文件，装完后告诉用户（只用于提示，读不到清单不影响安装）
+    let overlaps = {
+        let owners = upgrade::owners_of(paths, project, &old, forge_id, written.iter().map(String::as_str))
+            .await
+            .unwrap_or_default();
+        let mut by_owner: Vec<(String, Vec<String>)> = Vec::new();
+        for (rel, target) in written.iter().zip(&targets) {
+            let Some(owner) = owners.get(&upgrade::real_key(target)) else { continue };
+            match by_owner.iter_mut().find(|(name, _)| name == owner) {
+                Some((_, files)) => files.push(rel.clone()),
+                None => by_owner.push((owner.clone(), vec![rel.clone()])),
+            }
+        }
+        by_owner
+    };
     let stale = upgrade::plan_stale(StaleInput {
         paths,
         project,
@@ -1472,6 +1487,13 @@ pub async fn install_to_project_filtered(
     if other_half {
         let side = if sides.contains("server") { "客户端" } else { "服务端" };
         notes.push(format!("这个压缩包不含{side}部分，之前单独安装的{side}部分没有改动"));
+    }
+    for (owner, files) in &overlaps {
+        notes.push(format!(
+            "{} 个文件「{owner}」也装在同一位置，已换成这次安装的版本：{}",
+            files.len(),
+            brief(files)
+        ));
     }
     if !removed_files.is_empty() {
         notes.push(format!("清理了 {} 个旧版遗留文件", removed_files.len()));
@@ -2295,6 +2317,30 @@ mod upgrade_tests {
         let manifests = env.manifests().await;
         let mine = manifests.iter().find(|m| m["id"] != "other").unwrap();
         assert!(!files_of(mine).contains(&lib), "归别的模组的文件不应留在本模组清单里");
+    }
+
+    #[tokio::test]
+    async fn overwriting_another_mods_file_is_reported() {
+        let env = Env::new("overlap", "SPT");
+        let lib = r"BepInEx\plugins\Common\lib.dll";
+        put(&env.game(), lib, b"from other mod");
+        write_json(
+            env.paths.manifest_dir("main").join("other.json"),
+            &json!({ "id": "other", "name": "另一个模组", "clientKeys": ["Common"], "files": [lib.to_uppercase().replace('\\', "/")], "projectPath": env.main.path }),
+        )
+        .await
+        .unwrap();
+        let done = env
+            .install(&[("BepInEx/plugins/Demo.dll", CLIENT), ("BepInEx/plugins/Common/lib.dll", CLIENT)], forge("1.0.0"))
+            .await
+            .unwrap();
+        assert!(done.note.contains("1 个文件「另一个模组」也装在同一位置"), "{}", done.note);
+        assert!(done.note.contains(lib), "{}", done.note);
+        assert_eq!(std::fs::read(env.game().join(lib)).unwrap(), CLIENT);
+
+        // 升级自己时，旧版本的文件不算「别的模组」
+        let again = env.install(&[("BepInEx/plugins/Demo.dll", CLIENT)], forge("2.0.0")).await.unwrap();
+        assert!(!again.note.contains("Demo.dll"), "{}", again.note);
     }
 
     #[tokio::test]

@@ -434,7 +434,7 @@ pub fn is_user_config(rel: &str) -> bool {
         && ["config", "setting", "preset", "preference"].iter().any(|word| name.contains(word))
 }
 
-fn real_key(path: &Path) -> String {
+pub fn real_key(path: &Path) -> String {
     // 只解析上级目录：文件自己是符号链接时，要比较的是链接所在的位置
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) => win_key(&real_path(parent).join(name).to_string_lossy()),
@@ -582,30 +582,42 @@ async fn other_owners<'a>(
     input: &StaleInput<'_>,
     candidates: impl Iterator<Item = &'a str>,
 ) -> AppResult<HashMap<String, String>> {
+    owners_of(input.paths, input.project, input.old, input.forge_id, candidates).await
+}
+
+/// 哪些文件（按实际位置）还记在别的模组清单里：实际位置 → 那个模组的名字。
+/// `old` 是这次要被取代的旧清单，不算「别的模组」；其他端里同一个 Forge 模组也不算。
+pub async fn owners_of<'a>(
+    paths: &Paths,
+    project: &Project,
+    old: &[OldVersion],
+    forge_id: Option<u64>,
+    candidates: impl Iterator<Item = &'a str>,
+) -> AppResult<HashMap<String, String>> {
     let names: HashSet<String> = candidates
         .filter_map(|rel| Path::new(rel).file_name().map(|n| n.to_string_lossy().to_lowercase()))
         .collect();
-    let replaced: HashSet<&PathBuf> = input.old.iter().map(|o| &o.file).collect();
-    let config = load_config(input.paths).await;
+    let replaced: HashSet<&PathBuf> = old.iter().map(|o| &o.file).collect();
+    let config = load_config(paths).await;
     let mut out = HashMap::new();
-    let mut projects = vec![input.project.id.clone()];
-    if let Ok(mut entries) = tokio::fs::read_dir(&input.paths.manifest_root).await {
+    let mut projects = vec![project.id.clone()];
+    if let Ok(mut entries) = tokio::fs::read_dir(&paths.manifest_root).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let id = entry.file_name().to_string_lossy().to_string();
-            if id != input.project.id && entry.path().is_dir() {
+            if id != project.id && entry.path().is_dir() {
                 projects.push(id);
             }
         }
     }
     for id in projects {
-        let current = id == input.project.id;
+        let current = id == project.id;
         let default_root = if current {
-            Some(input.project.path.clone())
+            Some(project.path.clone())
         } else {
             project_from_config(&config, &id).map(|p| p.path)
         };
-        for (file, manifest) in read_dir_manifests(&input.paths.manifest_dir(&id)).await? {
-            let same_mod = input.forge_id.is_some() && manifest.get("forgeId").and_then(Value::as_u64) == input.forge_id;
+        for (file, manifest) in read_dir_manifests(&paths.manifest_dir(&id)).await? {
+            let same_mod = forge_id.is_some() && manifest.get("forgeId").and_then(Value::as_u64) == forge_id;
             if replaced.contains(&file) || (!current && same_mod) {
                 continue;
             }
