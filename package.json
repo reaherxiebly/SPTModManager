@@ -11,7 +11,7 @@
     "build:debug": "tauri build --debug"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.4",
+    "@tauri-apps/cli": "^2.13.0",
     "esbuild": "^0.28.2"
   },
   "dependencies": {
