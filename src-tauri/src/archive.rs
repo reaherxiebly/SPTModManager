@@ -232,10 +232,8 @@ fn is_unsafe_archive_path(name: &str) -> bool {
         .any(|segment| segment == "..")
 }
 
-fn extract_zip_entry_to_file(
-    entry: &mut zip::read::ZipFile<'_>,
-    target: &Path,
-) -> std::io::Result<()> {
+/// 参数写成任意 `Read`，不绑定 zip 库的条目类型（zip 3 起 `ZipFile` 多了读取器类型参数）
+fn extract_zip_entry_to_file(entry: &mut impl std::io::Read, target: &Path) -> std::io::Result<()> {
     let mut out = std::fs::File::create(target)?;
     std::io::copy(entry, &mut out)?;
     Ok(())
