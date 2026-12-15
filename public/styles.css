@@ -1048,6 +1048,28 @@ m3e-card.launch-panel {
 .launch-hero { display: flex; align-items: center; gap: 16px 24px; flex-wrap: wrap; margin-bottom: 22px; }
 .launch-seq { flex: 1 1 280px; min-width: 0; font-size: 13px; line-height: 1.65; color: var(--muted); max-width: 56ch; }
 .launch-seq b { display: block; color: var(--strong); font-size: 14px; font-weight: 600; }
+/* 一键启动旁的「启动 Fika Headless」勾选：整块可点，勾选后换成次要容器色，一眼看出这次会不会带上 Headless */
+label.chk.launch-opt {
+  margin-left: auto;
+  padding: 8px 18px 8px 12px;
+  gap: 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-lg);
+  background: var(--surface-card);
+  transition: background-color var(--spring-effects), border-color var(--spring-effects);
+}
+label.chk.launch-opt:has(> input:checked) {
+  border-color: transparent;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+label.chk.launch-opt:hover:not(:has(> input:disabled)) { border-color: var(--md-sys-color-outline); }
+.launch-opt-text { display: grid; gap: 1px; line-height: 1.4; }
+.launch-opt-text b { font-size: 13.5px; font-weight: 600; color: inherit; }
+.launch-opt-text small { font-size: 12px; color: var(--muted); }
+label.chk.launch-opt:has(> input:checked) .launch-opt-text small { color: inherit; opacity: .8; }
+.setting-text b .badge { margin-left: 6px; font-size: 11.5px; vertical-align: 1px; }
+.setting-text b .badge:not(.on) { color: var(--muted); }
 #launchProgress { margin: 4px 0 0; }
 #launchProgress[hidden] { display: none; }
 .pipeline { list-style: none; counter-reset: stage; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 14px; margin: 0; }

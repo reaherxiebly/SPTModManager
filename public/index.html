@@ -328,11 +328,11 @@
 
       <m3e-card variant="outlined" class="card" id="headlessRunCard"><div slot="content">
         <h2 class="step-title"><span class="step-no">3</span>Headless 运行方式</h2>
-        <p class="analysis" id="headlessRunHint" hidden>先在第 1 步设置 Fika 端，才能启用 Headless 客户端。</p>
+        <p class="analysis" id="headlessRunHint" hidden>先在第 1 步设置 Fika 端，才能启动 Headless 客户端。</p>
         <div class="setting-list" id="headlessOpts">
           <div class="setting-row">
-            <div class="setting-text"><b>启用 Headless 客户端</b><span>开启后，一键启动会在服务端就绪后启动 Headless，也可以在「概览 / 启动」里单独启动；本页第 4 步显示健康检查。关闭只停用 Headless 客户端，不影响 Fika 服务端的选择和 Fika 端的模组管理。</span></div>
-            <m3e-switch id="headlessEnabled" icons="selected" aria-label="启用 Headless 客户端"></m3e-switch>
+            <div class="setting-text"><b>启动 Headless <span class="badge" id="headlessEnabledState"></span></b><span>在「概览 / 启动」的一键启动按钮旁勾选「启动 Fika Headless」：勾选时服务端就绪后自动启动 Headless，不勾选只启动服务端和主端启动器。不影响 Fika 服务端的选择和 Fika 端的模组管理。</span></div>
+            <m3e-button variant="outlined" size="small" data-goto="overview">到启动界面</m3e-button>
           </div>
           <div class="setting-row">
             <div class="setting-text"><b>游戏退出后</b><span>主端游戏退出约 5 秒后处理 Headless 管理器和客户端；当前服务端保持运行。</span></div>
@@ -369,6 +369,11 @@
             <span id="launchStep" role="status">服务端就绪后会自动继续，最后在启动器中进入游戏。</span>
             <m3e-linear-progress-indicator id="launchProgress" variant="wavy" mode="indeterminate" aria-label="正在启动" hidden></m3e-linear-progress-indicator>
           </div>
+          <!-- 是否带上 Headless：勾选后一键启动在服务端就绪后启动 Headless；只在设置了 Fika 端时显示 -->
+          <label class="chk launch-opt" id="launchHeadlessOpt" hidden>
+            <input type="checkbox" id="headlessEnabled" aria-describedby="launchHeadlessHint">
+            <span class="launch-opt-text"><b>启动 Fika Headless</b><small id="launchHeadlessHint">服务端就绪后自动启动 Headless 客户端</small></span>
+          </label>
         </div>
         <ol class="pipeline" aria-label="启动顺序">
           <li class="stage" id="stageServer">
@@ -421,7 +426,8 @@
             <ul class="footnotes">
               <li id="serverRouteNote">服务端从哪一端启动取决于是否检测到 Fika。</li>
               <li>停止时先请求进程正常退出，没有响应的会被强制结束；对局中停止可能丢失未结算的进度。</li>
-              <li>是否启动 Headless、游戏退出后是否自动停止它，在「<button type="button" class="link-btn" data-goto="fika">Fika 联机</button>」页设置；当前服务端始终保持运行。</li>
+              <li>勾选「启动 Fika Headless」时，一键启动按 服务端 → Headless → 启动器 的顺序进行；不勾选只启动服务端和主端启动器。勾选状态会保存，下次打开仍然有效。</li>
+              <li>游戏退出后是否自动停止 Headless，在「<button type="button" class="link-btn" data-goto="fika">Fika 联机</button>」页设置；当前服务端始终保持运行。</li>
             </ul>
           </details>
         </div>
@@ -1157,7 +1163,7 @@ async function loadState() {
   const previousHeadless = state?.headlessPath;
   state = await api('/api/state');
   (state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
-  if (previousHeadless !== state.headlessPath || !state.headlessEnabled) clearHealthReport();
+  if (previousHeadless !== state.headlessPath) clearHealthReport();
   $('#appVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
   if ($('#brandVer')) $('#brandVer').textContent = state.appVersion ? 'v' + state.appVersion : '';
   const mp = $('#mainPath');
@@ -1195,9 +1201,16 @@ async function loadState() {
   $('#headlessOpts').classList.toggle('is-disabled', !hasFika);
   $('#headlessEnabled').disabled = !hasFika;
   $('#headlessOnGameExit').disabled = !hasFika || !state.headlessEnabled;
-  $('#healthCard').hidden = !(state.headlessEnabled && hasFika);
+  const enabledBadge = $('#headlessEnabledState');
+  enabledBadge.textContent = state.headlessEnabled ? '已勾选' : '未勾选';
+  enabledBadge.className = 'badge' + (state.headlessEnabled ? ' on' : '');
+  enabledBadge.hidden = !hasFika;
+  // 健康检查：勾选了启动 Headless，或 Fika 端里装有 Headless 插件时显示；只是这次不带 Headless 启动时不隐藏
+  $('#healthCard').hidden = !(hasFika && (state.headlessEnabled || state.headless?.detected?.isHeadless));
   $('#btnLaunchHeadless').hidden = !state.headlessEnabled;
-  // 启动流程：没有 Fika 端时不显示 Headless 步骤；已关闭时标为「已跳过」
+  // 启动界面的「启动 Fika Headless」勾选框与 Headless 步骤：没有 Fika 端时都不显示；未勾选时步骤标为「已跳过」
+  $('#launchHeadlessOpt').hidden = !hasFika;
+  $('#launchHeadlessHint').textContent = state.headlessEnabled ? '服务端就绪后自动启动 Headless 客户端' : '未勾选：只启动服务端和主端启动器';
   $('#stageHeadless').hidden = !hasFika;
   $('#stageHeadless').classList.toggle('skipped', !state.headlessEnabled);
   $('#stageHeadlessTag').textContent = state.headlessEnabled ? '' : '已跳过';
@@ -1250,7 +1263,9 @@ document.addEventListener('click', e => {
   if (!confirm('清空 Fika 端目录？\n只是不再管理该目录，不会删除任何文件。')) return;
   saveConfig({ headlessPath: '', headlessEnabled: false }, '已清空 Fika 端目录，之后只管理主端');
 });
-$('#headlessEnabled').addEventListener('change', e => saveConfig({ headlessEnabled: e.target.checked }, e.target.checked ? '已启用 Headless 客户端' : '已停用 Headless 客户端，Fika 服务端选择不受影响'));
+$('#headlessEnabled').addEventListener('change', e => saveConfig({ headlessEnabled: e.target.checked }, e.target.checked
+  ? '已勾选启动 Fika Headless：一键启动会在服务端就绪后启动 Headless'
+  : '已取消启动 Fika Headless：一键启动只启动服务端和主端启动器，Fika 服务端选择不受影响'));
 
 // ---------------- 网络与下载 ----------------
 const netValues = () => ({ downloadProxy: $('#netProxy').value.trim(), githubMirror: $('#netMirror').value.trim() });
