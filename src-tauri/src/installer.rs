@@ -392,7 +392,7 @@ impl Installer {
                     }
                     tokio::fs::copy(&from, &to).await?;
                     count += 1;
-                    if count % 200 == 0 {
+                    if count.is_multiple_of(200) {
                         log(format!("已复制 {count} 个文件"));
                     }
                 }

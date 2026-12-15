@@ -59,8 +59,10 @@ pub fn read_values() -> AppResult<Map<String, Value>> {
                 let text = String::from_utf16_lossy(
                     &value
                         .bytes
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect::<Vec<u16>>(),
                 );
                 json!(text
@@ -73,8 +75,10 @@ pub fn read_values() -> AppResult<Map<String, Value>> {
                 let text = String::from_utf16_lossy(
                     &value
                         .bytes
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect::<Vec<u16>>(),
                 );
                 json!(text.trim_end_matches('\0'))
@@ -217,10 +221,8 @@ pub async fn apply_display_prefs(paths: &Paths, config: &Config) -> bool {
         if !root.is_empty() {
             for base in ["SPT_Runtime", "SPT"] {
                 let file = Path::new(root).join(base).join(GRAPHICS_INI_REL);
-                if file.exists() {
-                    if set_ini_fullscreen_mode(&file, ini_mode).await.is_ok() {
-                        ini_applied = true;
-                    }
+                if file.exists() && set_ini_fullscreen_mode(&file, ini_mode).await.is_ok() {
+                    ini_applied = true;
                 }
             }
         }
