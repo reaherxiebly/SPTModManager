@@ -81,7 +81,7 @@ SPTModManager\
 **前置条件**
 
 - Windows 10 / 11 x64
-- Rust stable（MSVC 工具链），`rust-version >= 1.77`；本机为 cargo 1.98
+- Rust stable（MSVC 工具链），`rust-version >= 1.88`（Cargo.lock 里锁定的依赖最低要求 1.88）；本机为 cargo 1.98
 - WebView2 运行时（Win11 和大部分 Win10 已内置）
 - Node.js：用于运行 Tauri CLI，以及（仅在升级组件库时）用 esbuild 打包 `@m3e/web`
 
