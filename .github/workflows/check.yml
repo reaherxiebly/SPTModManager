@@ -1,4 +1,4 @@
-# PR 自动检查：版本号、界面脚本语法和单元测试。不打包，安装包只在合并到 main 后编译（见 release.yml）
+# PR 自动检查：版本号、界面脚本语法、clippy 代码检查和单元测试。不打包，安装包只在合并到 main 后编译（见 release.yml）
 name: 检查
 
 on:
@@ -35,12 +35,18 @@ jobs:
         run: Remove-Item -LiteralPath .cargo/config.toml -Force -ErrorAction SilentlyContinue
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       # 与 release.yml 用同一个 shared-key，可以直接用上 main 发布时编译好的依赖
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           shared-key: windows
+
+      # 任何 clippy 警告都会让检查失败。新版 Rust 偶尔会加新规则，届时按提示修改即可
+      - name: Rust 代码检查（clippy）
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
 
       - name: Rust 单元测试
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib

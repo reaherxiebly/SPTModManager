@@ -1,4 +1,4 @@
-SPT 模组管理器 v2.17.1  |  Windows 10 / 11 x64
+SPT 模组管理器 v2.18.0  |  Windows 10 / 11 x64
 https://github.com/reaherxiebly/SPTModManager/releases/latest
 
 一、选择一个版本
@@ -11,6 +11,7 @@ https://github.com/reaherxiebly/SPTModManager/releases/latest
 已有 SPT：进入「安装 SPT」，选择「已装好 SPT」，点击「查找已安装的 SPT」后设为主端，也可以手动选择目录。
 尚未安装：按「安装 SPT」中的向导操作。装好后管理器会自动设为主端；用官方安装器时，回到管理器窗口会自动查找新装的目录。
 单机玩家只需设置主端。使用 Fika / Headless 时，到「Fika 联机」页创建或选择 Fika 端目录并安装 Fika 组件。
+需要 Headless 时，在「概览 / 启动」的一键启动按钮旁勾选「启动 Fika Headless」；不勾选只启动服务端和启动器。
 
 三、安装第一个模组
 1. 关闭游戏、服务端和启动器，备份存档和准备修改的模组。

@@ -264,7 +264,7 @@ impl Net {
         let mut map = lock(&self.tasks);
         map.retain(|_, t| t.finished.map(|f| f.elapsed() < Duration::from_secs(1800)).unwrap_or(true));
         let mut list: Vec<(&String, &Task)> = map.iter().collect();
-        list.sort_by(|a, b| b.1.started.cmp(&a.1.started));
+        list.sort_by_key(|item| std::cmp::Reverse(item.1.started));
         list.into_iter()
             .map(|(key, t)| {
                 json!({
@@ -1238,7 +1238,7 @@ fn disposition_name(headers: &HeaderMap) -> Option<String> {
 }
 
 fn url_file_name(url: &reqwest::Url) -> Option<String> {
-    let segment = url.path_segments()?.filter(|s| !s.is_empty()).last()?;
+    let segment = url.path_segments()?.rfind(|s| !s.is_empty())?;
     let name = percent_decode(segment);
     (!name.is_empty()).then_some(name)
 }

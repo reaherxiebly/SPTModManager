@@ -1339,6 +1339,7 @@ fn manifest_name_better(manifest_name: &str, key: &str) -> bool {
 /// 压缩包与 Forge 模组信息的一致性检查：
 /// - 分析名/客户端/服务端键与 Forge 模组名（或版本文件名线索）模糊匹配；
 /// - 文件名中包含 Forge 模组名的关键词则视为一致。
+///
 /// 无法判断时返回 true（不阻挠用户手动关联）。
 fn archive_matches_forge(
     analysis: &crate::archive::Analysis,
@@ -1376,7 +1377,7 @@ fn archive_matches_forge(
         }
     }
     // 版本号线索
-    if !version.is_empty() && hay.contains(&version) {
+    if !version.is_empty() && hay.contains(version) {
         matched = true;
     }
     matched
@@ -2340,21 +2341,19 @@ pub async fn launch(state: tauri::State<'_, AppState>, body: Value) -> AppResult
         }));
     }
     let mut prefs_restored = false;
-    if target == "launcher" {
-        if prefs::apply_display_prefs(&state.paths, &config).await {
-            prefs_restored = true;
-            state
-                .monitor
-                .notify(
-                    if config.headless_path.is_empty() {
-                        "已按设置应用主端显示模式"
-                    } else {
-                        "已恢复主端画面设置 (防止 Headless 端改成窗口化)"
-                    },
-                    "ok",
-                )
-                .await;
-        }
+    if target == "launcher" && prefs::apply_display_prefs(&state.paths, &config).await {
+        prefs_restored = true;
+        state
+            .monitor
+            .notify(
+                if config.headless_path.is_empty() {
+                    "已按设置应用主端显示模式"
+                } else {
+                    "已恢复主端画面设置 (防止 Headless 端改成窗口化)"
+                },
+                "ok",
+            )
+            .await;
     }
     if target == "server" {
         let root = PathBuf::from(spec.get("root").and_then(|v| v.as_str()).unwrap_or(""));

@@ -1287,6 +1287,7 @@ async fn check_archive_is_text_localization(paths: &Paths, archive: &Path) -> bo
     has_json && !has_binary_or_pkg
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_mod_archive_install(
     paths: &Paths,
     config: &Config,

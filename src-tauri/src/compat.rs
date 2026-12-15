@@ -108,11 +108,9 @@ pub fn parse_spt_range(text: &str) -> Option<Compat> {
                     break;
                 }
             }
-            for part in parts.iter().skip(length) {
-                if let Some(value) = part {
-                    if !WILD.is_match(value) {
-                        return None;
-                    }
+            for value in parts.iter().skip(length).flatten() {
+                if !WILD.is_match(value) {
+                    return None;
                 }
             }
             let v: [u32; 3] = [
@@ -171,8 +169,8 @@ pub fn parse_spt_range(text: &str) -> Option<Compat> {
                         };
                         let mut hi = v;
                         hi[i] += 1;
-                        for j in (i + 1)..3 {
-                            hi[j] = 0;
+                        for part in hi.iter_mut().skip(i + 1) {
+                            *part = 0;
                         }
                         upper(&mut range, hi, true);
                     }

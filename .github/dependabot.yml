@@ -1,0 +1,36 @@
+# 依赖更新：每月检查一次，有新版本时自动开 PR，走 check.yml 的自动检查。
+# 小版本和补丁合成一个 PR；大版本可能有不兼容改动，单独开，需要在 Windows 上实测后再合并。
+# 这些 PR 不改版本号，合并后不会发布（见 release.yml）。
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      rust-minor:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "依赖"
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "依赖"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "依赖"
