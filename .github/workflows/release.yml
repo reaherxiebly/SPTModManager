@@ -26,7 +26,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: plan
         name: 核对版本号和标签
         shell: pwsh
@@ -54,13 +54,13 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # .cargo/config.toml 把 crates.io 换成国内 rsproxy 镜像，GitHub 云端直连官方源更快更稳
       - name: 使用 crates.io 官方源
         run: Remove-Item -LiteralPath .cargo/config.toml -Force -ErrorAction SilentlyContinue
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
           cache: npm
@@ -82,7 +82,7 @@ jobs:
         run: ./scripts/package-release.ps1 -OutDir dist
 
       - name: 上传构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SPTModManager-${{ github.sha }}
           path: dist/*
