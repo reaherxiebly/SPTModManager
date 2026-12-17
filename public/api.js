@@ -41,6 +41,7 @@
 
     // 模组
     if (path === '/api/mods') return invoke('list_mods', { project: query.project || 'main' });
+    if (path === '/api/mods/export') return invoke('export_mod_list', { project: body.project || 'main' });
     if (path === '/api/manifests/compat') return invoke('set_manifest_compat', { body });
     if (path === '/api/mods/toggle') return invoke('toggle_mod', { body });
     if (path === '/api/mods/uninstall') return invoke('uninstall_mod', { body });

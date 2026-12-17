@@ -788,6 +788,7 @@
             </div>
             <div class="mods-toolbar-actions">
               <m3e-button variant="tonal" size="small" id="btnModsAnalyze">分析未识别的压缩包</m3e-button>
+              <m3e-button variant="outlined" size="small" id="btnModsExport" title="把当前端的模组名称、版本、来源和开关状态保存成 JSON 文件，不含模组文件和本机路径">导出模组清单</m3e-button>
               <m3e-button variant="outlined" size="small" id="btnModsRefresh">刷新列表</m3e-button>
             </div>
           </div>
@@ -2368,6 +2369,19 @@ async function refreshModList() {
   autoAnalyzeAll();
 }
 $('#btnModsRefresh').addEventListener('click', refreshModList);
+$('#btnModsExport').addEventListener('click', async () => {
+  const [project] = currentModSlot().split('-');
+  const btn = $('#btnModsExport');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/mods/export', { method: 'POST', body: JSON.stringify({ project }) });
+    if (r.path) log(`已导出 ${r.count} 个模组的清单：${r.path}`, 'ok');
+  } catch (e) {
+    log('导出模组清单失败: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
 $('#btnModsAnalyze').addEventListener('click', async () => {
   const un = archives.filter(f => !analysisCache[f.name] && f.size <= 300 * 1048576);
   if (!un.length) return log('所有压缩包均已分析完毕', 'info');

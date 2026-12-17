@@ -226,6 +226,40 @@ pub async fn browse_directory(path: String) -> AppResult<Value> {
 
 // ---------------------------------------------------------------- 模组
 
+/// 把某个端的模组清单导出成 JSON 文件（只含名称、版本、来源和开关状态）。
+/// 用户在保存对话框里取消时返回空路径。
+#[tauri::command]
+pub async fn export_mod_list(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let which = if project.is_empty() { "main".to_string() } else { project };
+    let target = require_project(&config, &which)?;
+    let root = Path::new(&target.path);
+    let detected = detect_project(&target.path).await;
+    let mut rows = scan_server_mods(&target.path).await;
+    rows.extend(scan_client_mods(&target.path).await);
+    let manifests: Vec<Value> = crate::mods::read_manifests(&state.paths, &target.id)
+        .await
+        .into_iter()
+        .filter(|m| crate::mods::manifest_matches_project(m, root))
+        .collect();
+    let exported_at = crate::util::now_iso();
+    let list = crate::modlist::build(&target.name, &detected.spt_version, APP_VERSION, &exported_at, &manifests, &rows);
+    let count = list["mods"].as_array().map_or(0, Vec::len) + list["unmanaged"].as_array().map_or(0, Vec::len);
+    let file_name = format!("模组清单-{}-{}.json", sanitize_name(&target.name), exported_at.get(..10).unwrap_or(""));
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("导出模组清单")
+            .set_file_name(&file_name)
+            .add_filter("JSON", &["json"])
+            .save_file()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    let Some(path) = picked else { return Ok(json!({ "path": "" })) };
+    write_json(&path, &list).await?;
+    Ok(json!({ "path": path.to_string_lossy(), "count": count }))
+}
+
 #[tauri::command]
 pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
