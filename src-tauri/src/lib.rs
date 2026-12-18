@@ -22,6 +22,7 @@ mod installer;
 mod jobs;
 mod library;
 mod localization;
+mod modlist;
 mod mods;
 mod monitor;
 mod paths;
@@ -82,6 +83,7 @@ pub fn run() {
             commands::prefs_snapshot,
             commands::browse_directory,
             commands::list_mods,
+            commands::export_mod_list,
             commands::set_manifest_compat,
             commands::toggle_mod,
             commands::uninstall_mod,
