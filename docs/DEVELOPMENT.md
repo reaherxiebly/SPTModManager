@@ -169,6 +169,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.19.1](changelog/v2.19.1.md) | 2026-12-18 | 修复设置了 Fika Headless 端时，恢复画面设置快照会把设置写成空文本或编码字符；快照改存原始数据，旧格式快照不再用于恢复 |
 | [v2.19.0](changelog/v2.19.0.md) | 2026-12-18 | 模组管理页新增「导出模组清单」；安装时覆盖了别的模组的文件，在安装结果里说明；依赖升级（zip 9、md-5 / sha2 0.11、winreg 0.55、rfd 0.18 等），最低 Rust 版本 1.89 |
 | [v2.18.0](changelog/v2.18.0.md) | 2026-12-15 | 「概览 / 启动」新增「启动 Fika Headless」勾选框，取代 Fika 联机页的开关；卸载模组时保留其他模组还在用的文件；修复内置解压重试写出不完整文件；PR 检查加入 clippy，新增 Dependabot |
 | [v2.17.1](changelog/v2.17.1.md) | 2026-12-14 | 修复下载记录和分析缓存偶尔无故失效，导致重复下载、升级时认不出旧版 |
