@@ -32,7 +32,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/vendor/m3e/fallback-tokens.css">
-<link rel="stylesheet" href="/styles.css?v=2.19.0">
+<link rel="stylesheet" href="/styles.css?v=2.19.1">
 <script type="module" src="/vendor/m3e/m3e.js"></script>
 </head>
 <body>
@@ -916,9 +916,9 @@
 <div id="dropOverlay" aria-hidden="true"><div><svg class="ic"><use href="#i-upload"/></svg><b>松开即可安装</b><span>支持 zip / 7z / rar 压缩包、插件 DLL 或已解压的模组文件夹</span></div></div>
 </m3e-theme>
 
-<script src="/shell.js?v=2.19.0"></script>
-<script src="/compat.js?v=2.19.0"></script>
-<script src="/api.js?v=2.19.0"></script>
+<script src="/shell.js?v=2.19.1"></script>
+<script src="/compat.js?v=2.19.1"></script>
+<script src="/api.js?v=2.19.1"></script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
@@ -3449,6 +3449,6 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
 // ---------------- 启动 ----------------
 loadState().then(() => { log('就绪。', 'ok'); pollProcs(); watchDownloads(); if (!state.mainPath) document.querySelector('[data-page=setup]').click(); });
 </script>
-<script src="/workflows.js?v=2.19.0"></script>
+<script src="/workflows.js?v=2.19.1"></script>
 </body>
 </html>
