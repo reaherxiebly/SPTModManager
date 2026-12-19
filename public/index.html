@@ -32,7 +32,7 @@
   })();
 </script>
 <link rel="stylesheet" href="/vendor/m3e/fallback-tokens.css">
-<link rel="stylesheet" href="/styles.css?v=2.19.1">
+<link rel="stylesheet" href="/styles.css?v=2.20.0">
 <script type="module" src="/vendor/m3e/m3e.js"></script>
 </head>
 <body>
@@ -829,6 +829,7 @@
       <div class="dock-resizer" id="logResizer" role="separator" aria-label="日志面板高度" aria-controls="log" tabindex="0" title="拖动调整日志面板高度"></div>
       <div class="dock-head">
         <b>日志</b><span class="mono" id="logCount"></span>
+        <m3e-button variant="tonal" size="extra-small" id="logUpload" title="填写遇到的问题并上传脱敏后的日志文件"><svg slot="icon" class="ic"><use href="#i-upload"/></svg>上报</m3e-button>
         <m3e-button variant="text" size="extra-small" id="logCopy">复制</m3e-button>
         <m3e-button variant="text" size="extra-small" id="logClear">清空</m3e-button>
         <m3e-icon-button id="logClose" size="extra-small" title="收起日志（Ctrl+`）" aria-label="收起日志"><svg class="ic" style="width:15px;height:15px"><use href="#i-chev"/></svg></m3e-icon-button>
@@ -841,6 +842,99 @@
       <span class="sb-right" id="sbVer"></span>
     </footer>
   </main>
+</div>
+
+<!-- 问题上报模态框 -->
+<div class="modal-mask" id="reportModal">
+  <m3e-focus-trap class="modal report-modal" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+    <div class="report-head">
+      <div>
+        <h3 id="reportTitle">上报问题</h3>
+        <p class="report-sub">平时不会主动收集或上传任何数据，仅在点击「提交上报」时发送</p>
+      </div>
+      <m3e-icon-button id="btnReportCloseX" size="extra-small" title="关闭" aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></m3e-icon-button>
+    </div>
+
+    <!-- 填写与选文件视图 -->
+    <div id="reportFormView">
+      <div class="row">
+        <label>问题类型</label>
+        <div class="report-chips" id="reportCatChips" role="radiogroup" aria-label="问题类型">
+          <button type="button" role="radio" aria-checked="true" data-cat="startup" class="active">启动 / 闪退</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="mods">模组问题</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="install">安装 SPT</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="fika">Fika 联机</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="download">下载 / 网络</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="localization">汉化</button>
+          <button type="button" role="radio" aria-checked="false" data-cat="ui">其他</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="report-label-bar">
+          <label for="reportSummary">遇到什么问题 <span class="req">*</span></label>
+          <span class="mono report-char" id="reportSummaryCount">0 / 120</span>
+        </div>
+        <input type="text" id="reportSummary" maxlength="120" placeholder="一句话说明现象，例如：一键启动服务端后闪退">
+      </div>
+
+      <div class="row">
+        <label for="reportDesc">详细描述与复现步骤（选填）</label>
+        <textarea id="reportDesc" rows="3" placeholder="触发前做了哪些操作？有没有具体的错误提示？"></textarea>
+      </div>
+
+      <div class="row">
+        <label for="reportContact">联系方式（选填）</label>
+        <input type="text" id="reportContact" maxlength="80" placeholder="QQ / 邮箱 / GitHub ID，留空则匿名提交">
+      </div>
+
+      <div class="row report-files-section">
+        <div class="report-files-head">
+          <label>附带日志文件</label>
+          <span class="mono" id="reportSizeHint">正在扫描…</span>
+          <div class="report-files-tools">
+            <m3e-button variant="text" size="extra-small" id="reportPickCore">仅核心</m3e-button>
+            <m3e-button variant="text" size="extra-small" id="reportPickAll">全选</m3e-button>
+            <m3e-button variant="text" size="extra-small" id="reportPickNone">全不选</m3e-button>
+            <m3e-button variant="tonal" size="extra-small" id="btnReportAddFile" title="额外添加其他本地日志文件（.log/.txt/.json/.ini/.cfg）">+ 添加文件</m3e-button>
+          </div>
+        </div>
+        <div class="report-extra-list" id="reportExtraList" hidden></div>
+        <div class="report-file-list" id="reportFileList"></div>
+        <p class="report-privacy-note">
+          自动脱敏 Windows 用户名、代理密码与令牌；绝不包含存档（<code>user\profiles</code>）、凭据（<code>credentials</code>）和证书。
+        </p>
+      </div>
+
+      <div class="report-feedback" id="reportResult" role="status" aria-live="polite" hidden></div>
+      <m3e-linear-progress-indicator id="reportProgress" variant="wavy" mode="indeterminate" style="display:none"></m3e-linear-progress-indicator>
+
+      <div class="actions report-actions">
+        <div class="report-actions-left">
+          <m3e-button variant="text" size="small" id="btnReportOpenDir" title="在资源管理器打开本地日志目录"><svg slot="icon" class="ic"><use href="#i-folder"/></svg>日志目录</m3e-button>
+          <m3e-button variant="text" size="small" id="btnReportExport" title="无网络时导出脱敏 ZIP 到本地">导出本地包</m3e-button>
+        </div>
+        <m3e-button variant="text" size="small" id="btnReportCancel" data-modal-cancel>取消</m3e-button>
+        <m3e-button variant="filled" size="small" id="btnReportSubmit"><svg slot="icon" class="ic"><use href="#i-upload"/></svg>提交上报</m3e-button>
+      </div>
+    </div>
+
+    <!-- 上报成功回执视图 -->
+    <div id="reportSuccessView" class="report-success" hidden>
+      <div class="report-success-icon" aria-hidden="true"><svg class="ic"><use href="#i-check"/></svg></div>
+      <h4>问题与日志已上报</h4>
+      <p class="report-success-desc" id="reportSuccessMeta"></p>
+      <div class="report-receipt">
+        <span class="report-receipt-label">回执编号</span>
+        <code id="reportIdCode"></code>
+        <m3e-button variant="tonal" size="extra-small" id="btnCopyReportId">复制</m3e-button>
+      </div>
+      <div class="actions">
+        <m3e-button variant="text" size="small" id="btnReportAnother">继续上报</m3e-button>
+        <m3e-button variant="filled" size="small" id="btnReportDone">完成</m3e-button>
+      </div>
+    </div>
+  </m3e-focus-trap>
 </div>
 
 <!-- 文件夹浏览模态框 -->
@@ -916,9 +1010,9 @@
 <div id="dropOverlay" aria-hidden="true"><div><svg class="ic"><use href="#i-upload"/></svg><b>松开即可安装</b><span>支持 zip / 7z / rar 压缩包、插件 DLL 或已解压的模组文件夹</span></div></div>
 </m3e-theme>
 
-<script src="/shell.js?v=2.19.1"></script>
-<script src="/compat.js?v=2.19.1"></script>
-<script src="/api.js?v=2.19.1"></script>
+<script src="/shell.js?v=2.20.0"></script>
+<script src="/compat.js?v=2.20.0"></script>
+<script src="/api.js?v=2.20.0"></script>
 <script>
 'use strict';
 const $ = s => document.querySelector(s);
@@ -1100,17 +1194,302 @@ document.addEventListener('focusout', e => { if (e.target.closest('.compat-more'
 document.addEventListener('scroll', hideSptTip, true);
 
 // ---------------- 日志 ----------------
-// 日志显示在底部日志面板；最新一条同步到状态栏，错误另弹出提示 (见 shell.js)
+// 日志显示在底部日志面板，并微批持久化到本地 logs/ 目录；平时不主动上传任何数据。
 const LOG_MAX = 2000;
+const logBuffer = [];
+let logFlushQueue = [];
+let logFlushTimer = null;
+let logFlushing = false;
+function flushClientLogs() {
+  if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
+  if (logFlushing || !logFlushQueue.length) return;
+  const batch = logFlushQueue.splice(0, 50);
+  logFlushing = true;
+  // 注意：此处禁止调用 log()，以免日志写入失败时陷入无限递归。
+  api('/api/logs/append', { method: 'POST', body: JSON.stringify({ entries: batch }) })
+    .catch(() => {})
+    .finally(() => {
+      logFlushing = false;
+      if (logFlushQueue.length) logFlushTimer = setTimeout(flushClientLogs, 250);
+    });
+}
 function log(msg, cls = 'info') {
   const el = $('#log');
+  const text = String(msg ?? '');
   const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 32; // 正在翻看旧日志时不强制滚到底
-  el.insertAdjacentHTML('beforeend', `<div class="${cls}">[${time}] ${esc(msg)}</div>`);
+  el.insertAdjacentHTML('beforeend', `<div class="${cls}">[${time}] ${esc(text)}</div>`);
   while (el.childElementCount > LOG_MAX) el.firstElementChild.remove();
   if (atBottom) el.scrollTop = el.scrollHeight;
-  window.uiShell?.onLog(time, String(msg ?? ''), cls);
+  logBuffer.push(`[${time}] [${cls.toUpperCase()}] ${text}`);
+  if (logBuffer.length > LOG_MAX) logBuffer.splice(0, logBuffer.length - LOG_MAX);
+  window.uiShell?.onLog(time, text, cls);
+  if (logFlushQueue.length < 500) {
+    logFlushQueue.push({ level: cls, message: text });
+    if (cls === 'err' || cls === 'warn' || logFlushQueue.length >= 20) flushClientLogs();
+    else if (!logFlushTimer) logFlushTimer = setTimeout(flushClientLogs, 250);
+  }
 }
+window.addEventListener('error', e => {
+  const where = e.filename ? ` @ ${e.filename}:${e.lineno}:${e.colno}` : '';
+  log(`未捕获界面异常: ${e.message || '未知错误'}${where}`, 'err');
+});
+window.addEventListener('unhandledrejection', e => {
+  const reason = e.reason;
+  const text = reason instanceof Error ? (reason.stack || reason.message) : String(reason ?? '未知原因');
+  log(`未处理的异步异常: ${text}`, 'err');
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushClientLogs(); });
+window.addEventListener('beforeunload', flushClientLogs);
+
+// ---------------- 日志上报弹窗 ----------------
+const REPORT_GROUPS = {
+  manager: '管理器日志与环境',
+  main: '主端 SPT',
+  headless: 'Fika / Headless 端',
+  unity: 'Unity 引擎日志（较大，可选）',
+};
+let reportCandidates = [];
+let reportExtraFiles = [];
+let reportCategory = 'startup';
+let reportBusy = false;
+
+function fmtReportSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  if (n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return n + ' B';
+}
+function selectedReportIds() {
+  const autoIds = [...document.querySelectorAll('#reportFileList input[data-report-id]:checked')].map(c => c.dataset.reportId);
+  const extraIds = reportExtraFiles.map(x => x.id);
+  return [...autoIds, ...extraIds];
+}
+function updateReportSizeHint() {
+  const ids = new Set(selectedReportIds());
+  let total = 0;
+  const all = [...reportCandidates, ...reportExtraFiles];
+  for (const item of all) {
+    if (ids.has(item.id)) total += Number(item.cappedSize || item.size || 0);
+  }
+  $('#reportSizeHint').textContent = `已选 ${ids.size}/${all.length} 项 · 约 ${fmtReportSize(total)}`;
+}
+function renderReportExtraFiles() {
+  const box = $('#reportExtraList');
+  if (!reportExtraFiles.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    updateReportSizeHint();
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = reportExtraFiles.map(item =>
+    `<span class="report-extra-chip" title="${esc(item.note || '')}"><b>${esc(item.label)}</b><small>${esc(fmtReportSize(item.size))}</small><button type="button" data-remove-extra="${esc(item.id)}" aria-label="移除 ${esc(item.label)}"><svg class="ic"><use href="#i-x"/></svg></button></span>`
+  ).join('');
+  box.querySelectorAll('[data-remove-extra]').forEach(btn => btn.addEventListener('click', () => {
+    reportExtraFiles = reportExtraFiles.filter(x => x.id !== btn.dataset.removeExtra);
+    renderReportExtraFiles();
+  }));
+  updateReportSizeHint();
+}
+function renderReportFileItem(item) {
+  const meta = [item.size ? fmtReportSize(item.size) : '', item.mtime, item.note].filter(Boolean).join(' · ');
+  return `<label class="report-item"><input type="checkbox" data-report-id="${esc(item.id)}"${item.defaultChecked ? ' checked' : ''}><span class="ri-body"><b>${esc(item.label)}</b><small>${esc(meta)}</small></span></label>`;
+}
+function renderReportFiles() {
+  const box = $('#reportFileList');
+  if (!reportCandidates.length) {
+    box.innerHTML = '<div class="empty">未发现自动扫描的日志文件，可点击上方「+ 添加文件」手动附带</div>';
+    updateReportSizeHint();
+    return;
+  }
+  const byGroup = {};
+  for (const item of reportCandidates) (byGroup[item.group] ||= []).push(item);
+  const parts = [];
+  for (const g of ['manager', 'main', 'headless', 'unity']) {
+    const list = byGroup[g];
+    if (!list?.length) continue;
+    const title = REPORT_GROUPS[g] || g;
+    if (g === 'unity') {
+      parts.push(`<details class="report-group report-group-fold"><summary>${esc(title)}（${list.length} 项）</summary><div class="report-group-items">${list.map(renderReportFileItem).join('')}</div></details>`);
+    } else {
+      parts.push(`<div class="report-group"><h4>${esc(title)}</h4><div class="report-group-items">${list.map(renderReportFileItem).join('')}</div></div>`);
+    }
+  }
+  box.innerHTML = parts.join('');
+  box.querySelectorAll('input[data-report-id]').forEach(c => c.addEventListener('change', updateReportSizeHint));
+  updateReportSizeHint();
+}
+function reportPayload() {
+  return {
+    category: reportCategory,
+    title: $('#reportSummary').value.trim(),
+    description: $('#reportDesc').value.trim(),
+    contact: $('#reportContact').value.trim(),
+    selectedIds: selectedReportIds(),
+    uiLog: logBuffer.join('\n'),
+  };
+}
+function setReportView(mode) {
+  $('#reportFormView').hidden = mode !== 'form';
+  $('#reportSuccessView').hidden = mode !== 'success';
+}
+function showReportFeedback(msg, kind = '') {
+  const el = $('#reportResult');
+  if (!msg) { el.hidden = true; el.textContent = ''; el.className = 'report-feedback'; return; }
+  el.hidden = false;
+  el.className = 'report-feedback' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+}
+function setReportBusy(busy) {
+  reportBusy = busy;
+  $('#btnReportSubmit').disabled = busy;
+  $('#btnReportExport').disabled = busy;
+  $('#btnReportCancel').disabled = busy;
+  $('#btnReportAddFile').disabled = busy;
+  $('#btnReportCloseX').disabled = busy;
+  $('#reportProgress').style.display = busy ? '' : 'none';
+}
+function selectReportCategory(cat) {
+  reportCategory = cat || 'startup';
+  document.querySelectorAll('#reportCatChips button[data-cat]').forEach(b => {
+    const on = b.dataset.cat === reportCategory;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+}
+function closeReportModal() {
+  if (!reportBusy) $('#reportModal').classList.remove('show');
+}
+async function openReportModal() {
+  flushClientLogs();
+  setReportView('form');
+  showReportFeedback('');
+  $('#reportSummaryCount').textContent = `${$('#reportSummary').value.length} / 120`;
+  $('#reportFileList').innerHTML = '<div class="empty">正在扫描管理器与 SPT 日志文件…</div>';
+  $('#reportSizeHint').textContent = '正在扫描…';
+  $('#reportModal').classList.add('show');
+  try {
+    const r = await api('/api/diagnostics/scan', {
+      method: 'POST',
+      body: JSON.stringify({ uiLogLen: logBuffer.join('\n').length }),
+    });
+    reportCandidates = r.items || [];
+    renderReportFiles();
+    renderReportExtraFiles();
+  } catch (e) {
+    $('#reportFileList').innerHTML = `<div class="empty">扫描失败: ${esc(e.message)}</div>`;
+    $('#reportSizeHint').textContent = '扫描失败';
+    log('扫描诊断文件失败: ' + e.message, 'err');
+  }
+}
+$('#reportCatChips')?.addEventListener('click', e => {
+  const b = e.target.closest('button[data-cat]');
+  if (b) selectReportCategory(b.dataset.cat);
+});
+$('#reportSummary')?.addEventListener('input', e => {
+  $('#reportSummaryCount').textContent = `${e.target.value.length} / 120`;
+});
+$('#logUpload')?.addEventListener('click', openReportModal);
+$('#logClear')?.addEventListener('click', () => { logBuffer.length = 0; });
+$('#btnReportCancel')?.addEventListener('click', closeReportModal);
+$('#btnReportCloseX')?.addEventListener('click', closeReportModal);
+$('#btnReportDone')?.addEventListener('click', closeReportModal);
+$('#btnReportAnother')?.addEventListener('click', () => {
+  $('#reportSummary').value = '';
+  $('#reportDesc').value = '';
+  $('#reportSummaryCount').textContent = '0 / 120';
+  reportExtraFiles = [];
+  renderReportExtraFiles();
+  setReportView('form');
+  showReportFeedback('');
+  $('#reportSummary').focus();
+});
+$('#btnReportOpenDir')?.addEventListener('click', async () => {
+  try {
+    const r = await api('/api/logs/open-dir', { method: 'POST' });
+    log('已打开日志目录: ' + (r.path || ''), 'info');
+  } catch (e) { log('打开日志目录失败: ' + e.message, 'err'); }
+});
+$('#btnReportAddFile')?.addEventListener('click', async () => {
+  if (reportBusy) return;
+  try {
+    const r = await api('/api/diagnostics/pick-files', { method: 'POST' });
+    const items = r.items || [];
+    if (items.length) {
+      reportExtraFiles.push(...items);
+      renderReportExtraFiles();
+    }
+    if (r.skipped?.length) {
+      showReportFeedback('已跳过以下文件：' + r.skipped.join('、'), 'warn');
+    }
+  } catch (e) {
+    showReportFeedback('添加文件失败：' + e.message, 'err');
+    log('添加日志文件失败: ' + e.message, 'err');
+  }
+});
+$('#reportPickCore')?.addEventListener('click', () => {
+  const defaults = new Map(reportCandidates.map(x => [x.id, !!x.defaultChecked]));
+  document.querySelectorAll('#reportFileList input[data-report-id]').forEach(c => { c.checked = !!defaults.get(c.dataset.reportId); });
+  updateReportSizeHint();
+});
+$('#reportPickAll')?.addEventListener('click', () => {
+  document.querySelectorAll('#reportFileList input[data-report-id]').forEach(c => { c.checked = true; });
+  updateReportSizeHint();
+});
+$('#reportPickNone')?.addEventListener('click', () => {
+  document.querySelectorAll('#reportFileList input[data-report-id]').forEach(c => { c.checked = false; });
+  updateReportSizeHint();
+});
+$('#btnReportExport')?.addEventListener('click', async () => {
+  if (reportBusy) return;
+  const payload = reportPayload();
+  if (!payload.selectedIds.length) return showReportFeedback('请至少勾选或添加一个日志文件。', 'err');
+  setReportBusy(true);
+  showReportFeedback('');
+  try {
+    const r = await api('/api/diagnostics/export', { method: 'POST', body: JSON.stringify(payload) });
+    if (r.path) {
+      showReportFeedback(`已导出本地诊断包（${r.fileCount} 个文件，${fmtReportSize(r.size)}）：${r.path}`, 'ok');
+      log(`✔ 诊断包已导出到本地: ${r.path}`, 'ok');
+    }
+  } catch (e) {
+    showReportFeedback('导出失败：' + e.message, 'err');
+    log('导出诊断包失败: ' + e.message, 'err');
+  } finally { setReportBusy(false); }
+});
+$('#btnReportSubmit')?.addEventListener('click', async () => {
+  if (reportBusy) return;
+  const payload = reportPayload();
+  if (!payload.title) {
+    showReportFeedback('请先简述遇到的问题。', 'err');
+    $('#reportSummary').focus();
+    return;
+  }
+  if (!payload.selectedIds.length) {
+    showReportFeedback('请至少勾选或添加一个日志文件。', 'err');
+    return;
+  }
+  setReportBusy(true);
+  showReportFeedback('正在脱敏打包并上传，请稍候…');
+  try {
+    const r = await api('/api/diagnostics/upload', { method: 'POST', body: JSON.stringify(payload) });
+    const id = r.reportId || '';
+    $('#reportIdCode').textContent = id;
+    $('#reportSuccessMeta').textContent = `已打包上传 ${r.fileCount} 个脱敏文件（${fmtReportSize(r.size)}），开发者拉取汇总后会跟进处理。`;
+    const copyBtn = $('#btnCopyReportId');
+    copyBtn.textContent = '复制';
+    copyBtn.onclick = async () => {
+      try { await navigator.clipboard.writeText(id); copyBtn.textContent = '已复制'; } catch {}
+    };
+    setReportView('success');
+    log(`✔ 问题日志已上报，回执编号: ${id}`, 'ok');
+  } catch (e) {
+    showReportFeedback('上传失败：' + e.message + '（也可点击左下角「导出本地包」离线保存）', 'err');
+    log('上传问题日志失败: ' + e.message, 'err');
+  } finally { setReportBusy(false); }
+});
 
 // ---------------- 导航 ----------------
 async function openModsPage(slot) {
@@ -1299,8 +1678,12 @@ $('#netTest').addEventListener('click', async () => {
       ? '<div class="warnbox">无法连接 GitHub：大部分 Forge 模组会下载失败或很慢。请填写代理（加速器的 HTTP 端口），或设置 GitHub 下载镜像后再测试。</div>'
       : (r.results || []).every(x => x.ok) ? '<div class="analysis" style="color:var(--on)">全部连通，可以正常下载。</div>' : '';
     $('#netResults').innerHTML = rows.join('') + advice;
+    const failedNet = (r.results || []).filter(x => !x.ok).map(x => x.name);
+    if (failedNet.length) log(`网络测试完成，${failedNet.length} 项未连通：${failedNet.join('、')}`, 'warn');
+    else log(`网络测试完成，${(r.results || []).length} 项全部连通`, 'ok');
   } catch (e) {
     $('#netResults').innerHTML = `<div class="errbox">${esc(e.message)}</div>`;
+    log('网络测试失败: ' + e.message, 'err');
   } finally { btn.disabled = false; }
 });
 
@@ -1440,6 +1823,7 @@ async function browseTo(p, focusList = false) {
     list.innerHTML = `<div class="empty" role="alert">无法读取目录　${esc(err.message)}</div>`;
     up.dataset.parent = '';
     up.disabled = !p;
+    log('读取目录失败: ' + err.message, 'err');
     if (focusList) $('#btnBrowseCancel').focus();
   }
 }
@@ -1548,14 +1932,19 @@ function renderProcessState(p) {
   $('#runtimeBox').title = rtSummary + (rtAlert ? ' · ' + rtAlert : '');
   for (const e of p.events || []) if (!seenProcessEvents.has(e.id)) { seenProcessEvents.add(e.id); log(e.message, e.type); }
 }
+let pollProcsFailed = false;
 async function pollProcs() {
   if (pollingProcs) return;
   pollingProcs = true;
-  try { renderProcessState(await api('/api/procs')); }
+  try {
+    renderProcessState(await api('/api/procs'));
+    if (pollProcsFailed) { pollProcsFailed = false; log('进程检测已恢复', 'ok'); }
+  }
   catch (e) {
     $('#runtimeHint').textContent = '进程检测失败：' + e.message;
     $('#runtimeHint').classList.add('alert');
     document.querySelectorAll('[data-process]').forEach(b => b.disabled = true);
+    if (!pollProcsFailed) { pollProcsFailed = true; log('进程检测失败: ' + e.message, 'err'); }
   } finally { pollingProcs = false; }
 }
 async function controlProcesses(target, action) {
@@ -1718,6 +2107,7 @@ async function checkHeadless() {
     if (request !== healthRequest) return;
     badge.replaceChildren();
     area.innerHTML = `<div class="health-result">检查失败，${esc(e.message)}</div>`;
+    log('Fika Headless 健康检查失败: ' + e.message, 'err');
   } finally { if (request === healthRequest) button.disabled = false; }
 }
 $('#btnCheckIssues').addEventListener('click', checkHeadless);
@@ -1843,6 +2233,7 @@ async function loadArchives() {
   } catch (e) {
     $('#archiveCount').textContent = '';
     $('#archiveList').innerHTML = `<div class="empty">读取失败: ${esc(e.message)}</div>`;
+    log('读取压缩包列表失败: ' + e.message, 'err');
     renderArchiveActions();
   }
 }
@@ -2719,7 +3110,11 @@ async function applyModAction(op) {
     const result = await post('/api/mods/uninstall', {
       project, projectPath: path, component, key: part.key, scope: 'component', enabled: part.enabled, managed: !!part.managed,
     });
-    if (result.remaining) return log(`已卸载 ${part.key}，目录中仍有其他文件，已保留`, 'warn');
+    if (result.remaining) {
+      if (result.profileBackup) log(result.profileBackup, 'info');
+      return log(`已卸载 ${part.key}，目录中仍有其他文件，已保留`, 'warn');
+    }
+    if (result.profileBackup) log(result.profileBackup, 'info');
   } else {
     await post('/api/mods/toggle', { project, component, key: part.key, enable: kind === 'enable' });
   }
@@ -3185,6 +3580,7 @@ async function forgeBrowse(page) {
     $('#forgePageInfo').textContent = '加载失败';
     $('#forgeResults').innerHTML = '<div class="empty">' + esc(e.message) + '<m3e-button variant="tonal" size="small">重试</m3e-button></div>';
     $('#forgeResults m3e-button').addEventListener('click', () => forgeBrowse(page));
+    log('加载 Forge 模组列表失败: ' + e.message, 'err');
   } finally {
     if (request === forgeRequest) $('#forgeResults').setAttribute('aria-busy', 'false');
   }
@@ -3450,6 +3846,6 @@ async function doForgeInstall(id, version, force, depsChoice, targetsOverride) {
 // ---------------- 启动 ----------------
 loadState().then(() => { log('就绪。', 'ok'); pollProcs(); watchDownloads(); if (!state.mainPath) document.querySelector('[data-page=setup]').click(); });
 </script>
-<script src="/workflows.js?v=2.19.1"></script>
+<script src="/workflows.js?v=2.20.0"></script>
 </body>
 </html>

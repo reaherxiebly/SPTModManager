@@ -35,11 +35,15 @@ pub fn new_jobs() -> Jobs {
 pub async fn log_line(job: &JobRef, message: impl Into<String>) {
     let message = message.into();
     let stamp = chrono::Local::now().format("%H:%M:%S");
-    let mut guard = job.lock().await;
-    guard.logs.push(format!("[{stamp}] {message}"));
-    if guard.logs.len() > 800 {
-        guard.logs.remove(0);
-    }
+    let job_id = {
+        let mut guard = job.lock().await;
+        guard.logs.push(format!("[{stamp}] {message}"));
+        if guard.logs.len() > 800 {
+            guard.logs.remove(0);
+        }
+        guard.id.clone()
+    };
+    crate::applog::info("job", format!("[{job_id}] {message}"));
 }
 
 /// 启动后台任务，立即返回 jobId。
@@ -59,17 +63,21 @@ where
         prune_finished(&mut map).await;
         map.insert(id.clone(), Arc::clone(&job));
     }
+    crate::applog::info("job", format!("[{id}] started"));
     tokio::spawn(async move {
         let outcome = task(Arc::clone(&job)).await;
         let mut inner = job.lock().await;
+        let job_id = inner.id.clone();
         match outcome {
             Ok(value) => {
                 inner.status = "done".to_string();
                 inner.result = value;
+                crate::applog::info("job", format!("[{job_id}] done"));
             }
             Err(err) => {
                 inner.status = "error".to_string();
                 inner.logs.push(format!("错误: {}", err.error));
+                crate::applog::error("job", format!("[{job_id}] failed: {}", err.error));
                 inner.error = Some(err.error);
             }
         }

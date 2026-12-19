@@ -51,9 +51,11 @@ impl Monitor {
     }
 
     pub async fn notify(&self, message: impl Into<String>, kind: &str) {
+        let message = message.into();
+        crate::applog::log_level(kind, "monitor", &message);
         let mut events = self.events.lock().await;
         let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), events.len());
-        events.push(json!({ "id": id, "message": message.into(), "type": kind }));
+        events.push(json!({ "id": id, "message": message, "type": kind }));
         let len = events.len();
         if len > 30 {
             events.drain(0..len - 30);

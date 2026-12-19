@@ -116,6 +116,14 @@
     if (path === '/api/procs/control') return invoke('procs_control', { body });
     if (path === '/api/procs') return invoke('procs');
 
+    // 本地日志与诊断上报
+    if (path === '/api/logs/append') return invoke('append_client_log', { body });
+    if (path === '/api/logs/open-dir') return invoke('open_log_dir');
+    if (path === '/api/diagnostics/scan') return invoke('diagnostics_scan', { body });
+    if (path === '/api/diagnostics/pick-files') return invoke('diagnostics_pick_files');
+    if (path === '/api/diagnostics/upload') return invoke('diagnostics_upload', { body });
+    if (path === '/api/diagnostics/export') return invoke('diagnostics_export', { body });
+
     throw new Error('未实现的后端调用: ' + path);
   }
 

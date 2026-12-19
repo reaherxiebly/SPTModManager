@@ -152,6 +152,16 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
     }
     save_config(&state.paths, &config).await?;
     state.net.apply(crate::download::settings_from_config(&config));
+    crate::applog::info(
+        "config",
+        format!(
+            "已保存配置: main={} headless={} headlessEnabled={} displayMode={}",
+            !config.main_path.is_empty(),
+            !config.headless_path.is_empty(),
+            config.headless_enabled,
+            config.display_mode
+        ),
+    );
     if body.get("displayMode").is_some() && !config.display_mode.is_empty() {
         let paths = state.paths.clone();
         let config_clone = config.clone();
@@ -257,6 +267,7 @@ pub async fn export_mod_list(state: tauri::State<'_, AppState>, project: String)
     .map_err(|e| AppError::new(e.to_string()))?;
     let Some(path) = picked else { return Ok(json!({ "path": "" })) };
     write_json(&path, &list).await?;
+    crate::applog::info("mods", format!("已导出模组清单 ({count} 项): {}", path.display()));
     Ok(json!({ "path": path.to_string_lossy(), "count": count }))
 }
 
@@ -441,13 +452,15 @@ pub async fn toggle_mod(
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    crate::mods::toggle_mod(
-        &project,
-        body.get("component").and_then(|v| v.as_str()).unwrap_or(""),
-        body.get("key").and_then(|v| v.as_str()).unwrap_or(""),
-        body.get("enable").and_then(|v| v.as_bool()).unwrap_or(false),
-    )
-    .await
+    let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("");
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let enable = body.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
+    let res = crate::mods::toggle_mod(&project, component, key, enable).await;
+    match &res {
+        Ok(_) => crate::applog::info("mods", format!("切换模组状态: {} {}/{} -> enable={}", project.id, component, key, enable)),
+        Err(err) => crate::applog::error("mods", format!("切换模组状态失败: {} {}/{}: {}", project.id, component, key, err.error)),
+    }
+    res
 }
 
 #[tauri::command]
@@ -473,13 +486,17 @@ pub async fn uninstall_mod(
             body["managed"].as_bool().ok_or_else(|| AppError::new("缺少清单状态"))?,
         ).await;
     }
-    crate::mods::uninstall_mod(
-        &state.paths,
-        &project,
-        body.get("component").and_then(|v| v.as_str()).unwrap_or(""),
-        body.get("key").and_then(|v| v.as_str()).unwrap_or(""),
-    )
-    .await
+    let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("");
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let res = crate::mods::uninstall_mod(&state.paths, &project, component, key).await;
+    match &res {
+        Ok(v) => {
+            let n = v.get("removed").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+            crate::applog::info("mods", format!("已卸载模组: {} {}/{} (删除 {} 项)", project.id, component, key, n));
+        }
+        Err(err) => crate::applog::error("mods", format!("卸载模组失败: {} {}/{}: {}", project.id, component, key, err.error)),
+    }
+    res
 }
 
 #[tauri::command]
@@ -503,7 +520,10 @@ pub async fn batch_uninstall(
                 "removed": value.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
                 "profileBackup": value.get("profileBackup").cloned().unwrap_or(Value::Null),
             })),
-            Err(err) => results.push(json!({ "key": key, "ok": false, "error": err.error })),
+            Err(err) => {
+                crate::applog::error("mods", format!("批量卸载失败: {} {}/{}: {}", project.id, component, key, err.error));
+                results.push(json!({ "key": key, "ok": false, "error": err.error }));
+            }
         }
     }
     Ok(json!({ "results": results }))
@@ -1651,6 +1671,12 @@ pub async fn network_test(state: tauri::State<'_, AppState>, body: Option<Value>
         trial
     };
     let results = net.diagnose().await;
+    let bad = results.iter().filter(|x| x.get("ok").and_then(Value::as_bool) != Some(true)).count();
+    crate::applog::log_level(
+        if bad > 0 { "WARN" } else { "INFO" },
+        "network",
+        format!("网络连通性测试完成: 总计 {} 项, 异常 {} 项", results.len(), bad),
+    );
     let mode = match settings.proxy.as_str() {
         "" => "跟随系统代理".to_string(),
         "direct" => "直连（不使用代理）".to_string(),
@@ -2254,7 +2280,11 @@ pub async fn procs_control(state: tauri::State<'_, AppState>, body: Value) -> Ap
     let (server_target, _) = runtime_context(&config).await;
     let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("");
     let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    let result = operate(&config, &server_target, target, action).await?;
+    let result = operate(&config, &server_target, target, action).await;
+    if let Err(ref err) = result {
+        crate::applog::error("procs", format!("进程控制失败: target={target} action={action}: {}", err.error));
+    }
+    let result = result?;
     let label = if target == "server" {
         server_target.get("label").and_then(|v| v.as_str()).unwrap_or("当前服务端").to_string()
     } else {
@@ -2413,6 +2443,7 @@ pub async fn launch(state: tauri::State<'_, AppState>, body: Value) -> AppResult
             crate::util::normalize_path(&root).to_string_lossy().to_lowercase(),
             ServerSession { pid, started_at, baseline },
         );
+        crate::applog::info("launch", format!("已启动服务端 pid={pid}: {}", exe));
         return Ok(json!({
             "exe": exe,
             "pid": pid,
@@ -2420,6 +2451,7 @@ pub async fn launch(state: tauri::State<'_, AppState>, body: Value) -> AppResult
         }));
     }
     spawn_detached(&exe, Path::new(&exe).parent().unwrap_or(Path::new(".")))?;
+    crate::applog::info("launch", format!("已启动 {target}: {exe} (prefsRestored={prefs_restored})"));
     Ok(json!({ "exe": exe, "prefsRestored": prefs_restored }))
 }
 
@@ -2487,9 +2519,168 @@ pub async fn ping_server(host: String, port: u32) -> AppResult<Value> {
 pub async fn app_paths(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     Ok(json!({
         "dataDir": state.paths.data_dir.to_string_lossy(),
+        "logDir": state.paths.log_root.to_string_lossy(),
         "appDir": state.paths.app_dir.to_string_lossy(),
         "version": APP_VERSION,
         "startedAt": now_iso(),
+    }))
+}
+
+/// 接收前端日志面板的批量日志条目并落盘（仅本地保存）。
+#[tauri::command]
+pub async fn append_client_log(body: Value) -> AppResult<Value> {
+    let entries = body
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut written = 0usize;
+    for entry in entries.into_iter().take(50) {
+        let level = entry.get("level").and_then(Value::as_str).unwrap_or("info");
+        let raw = entry.get("message").and_then(Value::as_str).unwrap_or("");
+        if raw.is_empty() {
+            continue;
+        }
+        let clipped: String = raw.chars().take(4096).collect();
+        crate::applog::log_level(level, "ui", clipped);
+        written += 1;
+    }
+    Ok(json!({ "ok": true, "written": written }))
+}
+
+/// 在资源管理器中打开本地应用日志目录。
+#[tauri::command]
+pub async fn open_log_dir(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let dir = state.paths.log_root.clone();
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::new(format!("创建日志目录失败: {e}")))?;
+    std::process::Command::new("explorer.exe")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| AppError::new(format!("打开日志目录失败: {e}")))?;
+    Ok(json!({ "ok": true, "path": dir.to_string_lossy() }))
+}
+
+/// 允许用户通过系统文件对话框额外附带本地日志文件（受扩展名与敏感路径校验保护）。
+#[tauri::command]
+pub async fn diagnostics_pick_files() -> AppResult<Value> {
+    let picked = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("选择要附带的日志文件")
+            .add_filter("日志文件", &["log", "txt", "json", "jsonc", "ini", "cfg", "xml", "md"])
+            .pick_files()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    let Some(files) = picked else {
+        return Ok(json!({ "items": [], "skipped": [] }));
+    };
+    let (items, skipped) = crate::diagnostics::register_extra_files(files);
+    Ok(json!({ "items": items, "skipped": skipped }))
+}
+
+/// 扫描当前可上传的诊断文件清单（不含任意磁盘路径，前端只凭 id 勾选）。
+#[tauri::command]
+pub async fn diagnostics_scan(
+    state: tauri::State<'_, AppState>,
+    body: Option<Value>,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let ui_log_len = body
+        .as_ref()
+        .and_then(|v| v.get("uiLogLen"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let items: Vec<crate::diagnostics::CandidateView> =
+        crate::diagnostics::scan_candidates(&state.paths, &config, ui_log_len)
+            .into_iter()
+            .map(|c| c.view)
+            .collect();
+    Ok(json!({
+        "items": items,
+        "endpoint": crate::diagnostics::report_endpoint(),
+        "logDir": state.paths.log_root.to_string_lossy(),
+    }))
+}
+
+fn parse_report_form(body: &Value) -> crate::diagnostics::ReportForm {
+    let selected_ids = body
+        .get("selectedIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::diagnostics::ReportForm {
+        category: body.get("category").and_then(Value::as_str).unwrap_or("other").to_string(),
+        title: body.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+        description: body.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+        contact: body.get("contact").and_then(Value::as_str).unwrap_or("").to_string(),
+        selected_ids,
+        ui_log: body.get("uiLog").and_then(Value::as_str).unwrap_or("").to_string(),
+    }
+}
+
+/// 按用户勾选的文件脱敏打包并上传到 Cloudflare 专线。
+#[tauri::command]
+pub async fn diagnostics_upload(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let events = state.monitor.events.lock().await.clone();
+    let form = parse_report_form(&body);
+    let bundle = crate::diagnostics::build_bundle_zip(&state.paths, &config, events, &form).await?;
+    let res = crate::diagnostics::upload_bundle(state.net.api_client(), &bundle).await?;
+    Ok(json!({
+        "ok": true,
+        "reportId": res.get("reportId").cloned().unwrap_or(Value::Null),
+        "receivedAt": res.get("receivedAt").cloned().unwrap_or(Value::Null),
+        "size": res.get("size").cloned().unwrap_or(json!(bundle.zip_bytes.len())),
+        "sha256": res.get("sha256").cloned().unwrap_or(Value::Null),
+        "fileCount": bundle.file_count,
+    }))
+}
+
+/// 离线导出脱敏诊断 ZIP 到用户选择的本地位置。
+#[tauri::command]
+pub async fn diagnostics_export(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let events = state.monitor.events.lock().await.clone();
+    let mut form = parse_report_form(&body);
+    if form.title.trim().is_empty() {
+        form.title = "本地导出诊断包".to_string();
+    }
+    let bundle = crate::diagnostics::build_bundle_zip(&state.paths, &config, events, &form).await?;
+    let file_name = format!("spt-diagnostics-{}.zip", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("导出诊断日志包")
+            .set_file_name(&file_name)
+            .add_filter("ZIP", &["zip"])
+            .save_file()
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    let Some(path) = picked else { return Ok(json!({ "path": "" })) };
+    tokio::fs::write(&path, &bundle.zip_bytes)
+        .await
+        .map_err(|e| AppError::new(format!("保存诊断包失败: {e}")))?;
+    crate::applog::info(
+        "diagnostics",
+        format!("已离线导出诊断包 ({} 文件, {} bytes): {}", bundle.file_count, bundle.zip_bytes.len(), path.display()),
+    );
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "size": bundle.zip_bytes.len(),
+        "fileCount": bundle.file_count,
     }))
 }
 

@@ -1,14 +1,18 @@
 {
   "name": "spt-mod-manager",
   "private": true,
-  "version": "2.19.1",
+  "version": "2.20.0",
   "description": "SPT 模组管理器 - Tauri 桌面版",
   "scripts": {
     "build:ui": "node scripts/build-m3e.js",
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "build:debug": "tauri build --debug"
+    "build:debug": "tauri build --debug",
+    "reports:pull": "node scripts/reports.mjs pull",
+    "reports:summary": "node scripts/reports.mjs summary",
+    "reports:submit": "node scripts/reports.mjs submit",
+    "reports:ignore": "node scripts/reports.mjs ignore"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

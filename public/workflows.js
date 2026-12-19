@@ -286,7 +286,7 @@ async function loadSptReleases(force = false) {
       const n = k => setupSources[k]?.count ?? 0;
       log(`已加载 ${setupReleases.length} 个官方 SPT 版本（官方安装器清单 ${n('official')} 个、GitHub 发布页 ${n('github')} 个，同一版本只算一次）`, r.offline || setupWarning ? 'warn' : 'ok');
     }
-  } catch (e) { $('#setupReleaseInfo').textContent = e.message; }
+  } catch (e) { $('#setupReleaseInfo').textContent = e.message; log('加载官方 SPT 版本列表失败: ' + e.message, 'err'); }
   finally { setupReleaseLoading = false; setupButtons(); if (!setupReleases.length) syncSetupRequirements(); }
 }
 $('#setupReleaseRefresh').addEventListener('click', () => loadSptReleases(true));
@@ -416,7 +416,7 @@ async function findSptInstalls({ auto = false, force = false } = {}) {
       const fresh = sptFound.filter(x => !x.legacy && !x.isMain && !x.isHeadlessSide && isFresh(x));
       if (auto && fresh.length === 1 && !state?.mainPath) await adoptMain(fresh[0].path, true);
       else if (auto && fresh.length) log(`找到刚安装的 SPT：${fresh.map(x => x.path).join('、')}。在「安装 SPT」页点「设为主端」即可切换。`, 'ok');
-    } catch (e) { $('#setupFoundState').textContent = '查找失败：' + e.message; }
+    } catch (e) { $('#setupFoundState').textContent = '查找失败：' + e.message; log('查找本机 SPT 失败: ' + e.message, 'err'); }
     return sptFound;
   })();
   try { return await sptFinding; } finally { sptFinding = null; renderSptFound(); }
@@ -469,7 +469,7 @@ async function loadLanguage() {
       try { await post('/api/localization/restore', { project: p, id: b.dataset.restoreLanguage }); await loadLanguage(); log('原文已恢复', 'ok'); }
       catch (e) { log(e.message, 'err'); b.disabled = false; }
     }));
-  } catch (e) { $('#languageHistory').textContent = e.message; }
+  } catch (e) { $('#languageHistory').textContent = e.message; log('加载语言文件列表失败: ' + e.message, 'err'); }
 }
 $('#languageRefresh').addEventListener('click', loadLanguage);
 $('#languagePreview').addEventListener('click', async () => {
@@ -481,7 +481,7 @@ $('#languagePreview').addEventListener('click', async () => {
     if (p !== languageProject() || relativePath !== $('#languagePath').value.trim()) return;
     languagePlan = { ...r, project: p }; $('#languageApply').disabled = false;
     $('#languageChanges').innerHTML = '<p>将更新 ' + r.changed + ' 项文本，跳过 ' + r.skipped + ' 项未知键或非文本字段。最多预览 100 项。</p><table><thead><tr><th>键</th><th>原文</th><th>译文</th></tr></thead><tbody>' + r.changes.map(c => '<tr><td>' + esc(c.key) + '</td><td>' + esc(c.before) + '</td><td>' + esc(c.after) + '</td></tr>').join('') + '</tbody></table>';
-  } catch (e) { $('#languageChanges').textContent = e.message; }
+  } catch (e) { $('#languageChanges').textContent = e.message; log('预览汉化失败: ' + e.message, 'err'); }
 });
 $('#languageApply').addEventListener('click', async () => {
   if (!languagePlan) return;
@@ -552,7 +552,7 @@ $('#communityPick').addEventListener('click', async () => {
   try {
     const r = await post('/api/pick-archive', { kind: 'language' });
     if (r.path) { $('#communitySource').value = r.path; clearCommunityPlan(); }
-  } catch (e) { $('#communityProgress').textContent = e.message; }
+  } catch (e) { $('#communityProgress').textContent = e.message; log('选择社区汉化包失败: ' + e.message, 'err'); }
 });
 async function loadCommunityLanguage() {
   const project = languageProject();
@@ -564,12 +564,12 @@ async function loadCommunityLanguage() {
     document.querySelectorAll('[data-community-restore]').forEach(b => b.addEventListener('click', async () => {
       if (communityBusy) return;
       communityBusy = true; communityButtons();
-      try { await post('/api/community-language/restore', { project, id: b.dataset.communityRestore }); clearCommunityPlan(); await loadCommunityLanguage(); $('#communityProgress').textContent = '已恢复原文件，并移除该包新增的汉化文件。'; }
-      catch (e) { $('#communityProgress').textContent = e.message; }
+      try { await post('/api/community-language/restore', { project, id: b.dataset.communityRestore }); clearCommunityPlan(); await loadCommunityLanguage(); $('#communityProgress').textContent = '已恢复原文件，并移除该包新增的汉化文件。'; log('已撤销社区汉化包', 'ok'); }
+      catch (e) { $('#communityProgress').textContent = e.message; log('撤销社区汉化失败: ' + e.message, 'err'); }
       finally { communityBusy = false; communityButtons(); }
     }));
     communityButtons();
-  } catch (e) { if (project === languageProject()) $('#communityHistory').textContent = e.message; }
+  } catch (e) { if (project === languageProject()) { $('#communityHistory').textContent = e.message; log('加载社区汉化记录失败: ' + e.message, 'err'); } }
 }
 $('#communityPreview').addEventListener('click', async () => {
   if (communityBusy) return;
@@ -582,7 +582,7 @@ $('#communityPreview').addEventListener('click', async () => {
     if (revision !== communityRevision || project !== languageProject()) return;
     communityPlan = { ...r, project };
     $('#communityChanges').innerHTML = '<p>' + esc(r.source) + ' · ' + r.files.length + ' 个文件；目标：' + sideLabel(project) + '</p><table><thead><tr><th>安装到（相对游戏根目录）</th><th>操作</th></tr></thead><tbody>' + r.files.map(f => '<tr><td>' + esc(f.relativePath) + '</td><td>' + esc(f.action) + '</td></tr>').join('') + '</tbody></table>' + (r.ignored.length ? '<p>跳过说明或图片：' + r.ignored.map(esc).join('、') + '</p>' : '');
-  } catch (e) { $('#communityProgress').textContent = e.message; }
+  } catch (e) { $('#communityProgress').textContent = e.message; log('预览社区汉化失败: ' + e.message, 'err'); }
   finally { communityBusy = false; communityButtons(); }
 });
 $('#communityApply').addEventListener('click', async () => {
@@ -590,8 +590,8 @@ $('#communityApply').addEventListener('click', async () => {
   communityBusy = true; communityButtons();
   try {
     await post('/api/community-language/apply', { project: communityPlan.project, token: communityPlan.token });
-    clearCommunityPlan(); $('#communityProgress').textContent = '汉化已安装，原文件已备份；可在记录中撤销。'; await loadCommunityLanguage();
-  } catch (e) { clearCommunityPlan(); $('#communityProgress').textContent = e.message; }
+    clearCommunityPlan(); $('#communityProgress').textContent = '汉化已安装，原文件已备份；可在记录中撤销。'; log('社区汉化已安装（原文件已备份）', 'ok'); await loadCommunityLanguage();
+  } catch (e) { clearCommunityPlan(); $('#communityProgress').textContent = e.message; log('安装社区汉化失败: ' + e.message, 'err'); }
   finally { communityBusy = false; communityButtons(); }
 });
 
@@ -665,6 +665,7 @@ async function loadPrepCatalog(refresh = false, card = null) {
     if (refresh && card) $(prepProgressSel(card)).textContent = '已刷新 GitHub 最新版本信息。';
   } catch (e) {
     for (const def of PREP_CARDS) $(def.list).innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    log('加载官方组件清单失败: ' + e.message, 'err');
   }
 }
 window.loadPrepCatalog = loadPrepCatalog;

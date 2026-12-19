@@ -210,6 +210,10 @@ impl InstallTx {
             steps,
         };
         write_journal(dir, &journal).await?;
+        crate::applog::info(
+            "install_tx",
+            format!("开始安装事务: {} → {} ({} 步)", journal.mod_name, journal.project_name, journal.steps.len()),
+        );
         Ok(Self { dir: dir.to_path_buf(), plan, journal, unsaved, removal_start, manifest_start })
     }
 
@@ -271,6 +275,10 @@ impl InstallTx {
             return Err(err);
         }
         finish(&self.dir, &self.journal).await;
+        crate::applog::info(
+            "install_tx",
+            format!("提交安装事务: {} → {}", self.journal.mod_name, self.journal.project_name),
+        );
         Ok(())
     }
 
@@ -279,6 +287,21 @@ impl InstallTx {
         let problems = undo(&self.dir, &self.journal, None).await;
         if problems.is_empty() {
             rmrf(&self.dir).await;
+            crate::applog::warn(
+                "install_tx",
+                format!("已回滚安装事务: {} → {}", self.journal.mod_name, self.journal.project_name),
+            );
+        } else {
+            crate::applog::error(
+                "install_tx",
+                format!(
+                    "回滚安装事务 {} → {} 时有 {} 个文件未还原: {}",
+                    self.journal.mod_name,
+                    self.journal.project_name,
+                    problems.len(),
+                    brief(&problems)
+                ),
+            );
         }
         problems
     }
@@ -632,37 +655,41 @@ pub async fn recover_pending(paths: &Paths) -> Vec<Notice> {
     for dir in pending_dirs(paths).await {
         match recover_one(paths, &dir).await {
             Outcome::Clean => {}
-            Outcome::Restored(journal, kept) => out.push(Notice {
-                level: "warn",
-                text: format!(
+            Outcome::Restored(journal, kept) => {
+                let text = format!(
                     "上次安装「{}」到{}时中途退出，已恢复到安装前的状态，需要的话请重新安装。{}",
                     journal.mod_name,
                     journal.project_name,
                     kept.map(|p| format!("中断后有变动的文件另存在 {}", p.display())).unwrap_or_default()
-                ),
-            }),
-            Outcome::RootMissing(journal) => out.push(Notice {
-                level: "err",
-                text: format!(
+                );
+                crate::applog::warn("install_tx", &text);
+                out.push(Notice { level: "warn", text });
+            }
+            Outcome::RootMissing(journal) => {
+                let text = format!(
                     "上次安装「{}」时中途退出，但现在找不到目录 {}，还没有恢复。目录可用后重启管理器会自动恢复。",
                     journal.mod_name,
                     journal.root.display()
-                ),
-            }),
-            Outcome::Failed(journal, problems) => out.push(Notice {
-                level: "err",
-                text: format!(
+                );
+                crate::applog::error("install_tx", &text);
+                out.push(Notice { level: "err", text });
+            }
+            Outcome::Failed(journal, problems) => {
+                let text = format!(
                     "上次安装「{}」到{}时中途退出，有 {} 个文件没能恢复：{}。请关闭游戏和服务端后重启管理器，会自动再试。",
                     journal.mod_name,
                     journal.project_name,
                     problems.len(),
                     brief(&problems)
-                ),
-            }),
-            Outcome::Damaged => out.push(Notice {
-                level: "err",
-                text: format!("有一次中断的安装无法自动恢复（记录已损坏），被覆盖的原文件备份在 {}", dir.join(BACKUP_DIR).display()),
-            }),
+                );
+                crate::applog::error("install_tx", &text);
+                out.push(Notice { level: "err", text });
+            }
+            Outcome::Damaged => {
+                let text = format!("有一次中断的安装无法自动恢复（记录已损坏），被覆盖的原文件备份在 {}", dir.join(BACKUP_DIR).display());
+                crate::applog::error("install_tx", &text);
+                out.push(Notice { level: "err", text });
+            }
         }
     }
     out

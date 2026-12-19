@@ -8,6 +8,7 @@ packaging/portable/data/*
 !packaging/portable/data/forge-categories.json
 releases/
 .work/
+reports/
 *.log
 
 # 本地发布材料及开发环境

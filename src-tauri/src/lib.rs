@@ -4,12 +4,14 @@
 // 迁移自 Node 实现的辅助函数保留完整语义，部分暂未被命令层调用。
 #![allow(dead_code)]
 
+mod applog;
 mod archive;
 mod commands;
 mod community_loc;
 mod compat;
 mod config;
 mod detect;
+mod diagnostics;
 mod discover;
 mod download;
 mod error;
@@ -58,7 +60,18 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| app_dir.join("data"));
             let data_dir = paths::resolve_data_dir(&app_dir, &fallback);
+            let portable = app_dir.join("data").is_dir();
             let paths = paths::Paths::new(app_dir, data_dir);
+            applog::init(paths.log_root.clone());
+            applog::install_panic_hook(paths.log_root.clone());
+            applog::info(
+                "app",
+                format!(
+                    "启动 SPT 模组管理器 v{} (便携模式={})",
+                    util::APP_VERSION,
+                    portable
+                ),
+            );
             let state = state::AppState::new(paths.clone());
             let monitor = state.monitor.clone();
             let net = state.net.clone();
@@ -151,6 +164,12 @@ pub fn run() {
             commands::open_external,
             commands::ping_server,
             commands::app_paths,
+            commands::append_client_log,
+            commands::open_log_dir,
+            commands::diagnostics_scan,
+            commands::diagnostics_pick_files,
+            commands::diagnostics_upload,
+            commands::diagnostics_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -2147,6 +2147,143 @@ th.chk-col input, td.chk-col input { display: grid; }
 #log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 20px 14px; background: var(--surface-log); font: 11.5px/1.75 var(--mono); }
 #log > div { overflow-wrap: anywhere; }
 #log .ok { color: var(--on); } #log .err { color: var(--off); } #log .info { color: var(--muted); } #log .warn { color: var(--warn); }
+
+/* ================= 问题上报弹窗（M3E 风格） ================= */
+.modal.report-modal { width: 680px; }
+.report-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.report-head h3 { margin: 0 0 4px; }
+.report-sub { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.report-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.report-chips button {
+  padding: 6px 14px;
+  border-radius: var(--md-shape-full);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--spring-effects), border-color var(--spring-effects), color var(--spring-effects);
+}
+.report-chips button:hover:not(.active) { background: var(--hover); color: var(--strong); }
+.report-chips button.active {
+  border-color: transparent;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+}
+.report-label-bar { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.modal .row .report-label-bar label { margin-bottom: 0; }
+.report-label-bar .req { color: var(--off); }
+.report-char { font-size: 11px; color: var(--muted); }
+.report-modal textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 14px;
+  resize: vertical;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--surface-field);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-md);
+  box-sizing: border-box;
+  transition: border-color var(--spring-effects), box-shadow var(--spring-effects);
+}
+.report-modal textarea:focus { outline: none; border-color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); }
+.report-files-section { margin-bottom: 12px; }
+.report-files-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; }
+.modal .row .report-files-head label { margin-bottom: 0; }
+.report-files-head .mono { font-size: 11.5px; color: var(--muted); margin-right: auto; }
+.report-files-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.report-extra-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.report-extra-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-size: 12px;
+}
+.report-extra-chip b { font-weight: 500; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-extra-chip small { font-family: var(--mono); font-size: 11px; opacity: .8; }
+.report-extra-chip button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.report-extra-chip button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.report-extra-chip button svg { width: 13px; height: 13px; }
+.report-file-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--md-shape-lg);
+  background: var(--surface-card-sub);
+  display: grid;
+  gap: 12px;
+}
+.report-group h4, .report-group-fold > summary {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: .02em;
+}
+.report-group-fold > summary { cursor: pointer; user-select: none; margin-bottom: 0; }
+.report-group-fold[open] > summary { margin-bottom: 6px; }
+.report-group-items { display: grid; gap: 4px; }
+.modal .row .report-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--md-shape-sm);
+  cursor: pointer;
+  color: var(--text);
+  transition: background-color var(--spring-effects);
+}
+.modal .row .report-item:hover { background: var(--hover); }
+.modal .row .report-item:has(input:checked) { background: color-mix(in srgb, var(--md-sys-color-secondary-container) 45%, transparent); }
+.report-item input { margin-top: 3px; flex: none; }
+.report-item .ri-body { display: grid; gap: 2px; min-width: 0; }
+.report-item .ri-body b { font-size: 12.5px; font-weight: 500; color: var(--strong); overflow-wrap: anywhere; }
+.report-item .ri-body small { font-size: 11px; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; }
+.report-privacy-note { margin: 8px 2px 0; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+.report-privacy-note code { font-family: var(--mono); font-size: 11px; }
+.report-feedback { margin-top: 10px; padding: 10px 14px; border-radius: var(--md-shape-md); font-size: 12.5px; line-height: 1.55; background: var(--surface-card-sub); color: var(--text); overflow-wrap: anywhere; }
+.report-feedback.ok { background: var(--on-bg); color: var(--on); }
+.report-feedback.warn { background: var(--warn-bg); color: var(--warn); }
+.report-feedback.err { background: var(--off-bg); color: var(--off); }
+.report-actions-left { display: flex; align-items: center; gap: 4px; margin-right: auto; }
+.report-success { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 16px 0 0; }
+.report-success[hidden] { display: none; }
+.report-success-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--on-bg);
+  color: var(--on);
+}
+.report-success-icon svg { width: 26px; height: 26px; }
+.report-success h4 { margin: 4px 0 0; font-family: var(--font-display); font-size: 17px; color: var(--strong); }
+.report-success-desc { margin: 0; font-size: 13px; color: var(--muted); max-width: 440px; line-height: 1.55; }
+.report-receipt {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 12px;
+  padding: 8px 10px 8px 16px;
+  border-radius: var(--md-shape-full);
+  background: var(--surface-card-sub);
+  border: 1px solid var(--line);
+}
+.report-receipt-label { font-size: 12px; color: var(--muted); }
+.report-receipt code { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--strong); user-select: all; }
+.report-success .actions { width: 100%; justify-content: center; }
 #statusbar {
   flex: none;
   display: flex;

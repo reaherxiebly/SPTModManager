@@ -342,6 +342,7 @@ impl Net {
     pub async fn download(&self, req: DownloadRequest<'_>) -> AppResult<PathBuf> {
         let cancel = self.register(&req)?;
         let tracker = Tracker { net: self, key: req.key.clone(), cancel: cancel.clone(), log: req.log };
+        crate::applog::info("download", format!("[{}] 开始下载: {}", req.key, req.url));
         let result = self.run(&req, &tracker).await;
         let cancelled = cancel.load(Ordering::Relaxed) && result.is_err();
         tracker.update(|t| {
@@ -352,15 +353,18 @@ impl Net {
                     t.status = "done";
                     t.stage = "下载完成".to_string();
                     t.file = file_name_of(path);
+                    crate::applog::info("download", format!("[{}] 下载完成: {}", req.key, t.file));
                 }
                 Err(_) if cancelled => {
                     t.status = "cancelled";
                     t.stage = "已取消（已下载部分会保留，重试时从断点继续）".to_string();
+                    crate::applog::warn("download", format!("[{}] 下载已取消", req.key));
                 }
                 Err(err) => {
                     t.status = "error";
                     t.stage = "下载失败".to_string();
                     t.error = err.error.clone();
+                    crate::applog::error("download", format!("[{}] 下载失败: {}", req.key, err.error));
                 }
             }
         });
@@ -404,6 +408,10 @@ impl Net {
                         break;
                     }
                     let delay = wait.unwrap_or_else(|| backoff(round));
+                    crate::applog::warn(
+                        "download",
+                        format!("[{}] 第 {round}/{MAX_ROUNDS} 次失败，{} 秒后重试: {last}", req.key, delay.as_secs().max(1)),
+                    );
                     t.stage(format!(
                         "{last}；{} 秒后进行第 {}/{} 次尝试…",
                         delay.as_secs().max(1),

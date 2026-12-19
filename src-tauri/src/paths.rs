@@ -11,6 +11,8 @@ pub struct Paths {
     pub manifest_root: PathBuf,
     /// 进行中的模组安装：日志与被覆盖文件的备份。不放在 temp 里，避免没恢复就被当作过期文件清掉。
     pub transaction_root: PathBuf,
+    /// 持久化应用日志与崩溃日志目录（仅本地保存，不主动上传）。
+    pub log_root: PathBuf,
 }
 
 impl Paths {
@@ -19,7 +21,8 @@ impl Paths {
         let temp_root = data_dir.join("temp");
         let manifest_root = data_dir.join("manifests");
         let transaction_root = data_dir.join("transactions");
-        Self { app_dir, data_dir, config_path, temp_root, manifest_root, transaction_root }
+        let log_root = data_dir.join("logs");
+        Self { app_dir, data_dir, config_path, temp_root, manifest_root, transaction_root, log_root }
     }
 
     pub fn manifest_dir(&self, project: &str) -> PathBuf {
@@ -39,6 +42,7 @@ impl Paths {
         let _ = tokio::fs::create_dir_all(&self.data_dir).await;
         let _ = tokio::fs::create_dir_all(&self.temp_root).await;
         let _ = tokio::fs::create_dir_all(&self.manifest_root).await;
+        let _ = tokio::fs::create_dir_all(&self.log_root).await;
     }
 
     /// 清理超过 24 小时的临时文件。
