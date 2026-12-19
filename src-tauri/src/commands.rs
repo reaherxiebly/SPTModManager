@@ -501,6 +501,7 @@ pub async fn batch_uninstall(
                 "key": key,
                 "ok": true,
                 "removed": value.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                "profileBackup": value.get("profileBackup").cloned().unwrap_or(Value::Null),
             })),
             Err(err) => results.push(json!({ "key": key, "ok": false, "error": err.error })),
         }

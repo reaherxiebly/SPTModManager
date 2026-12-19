@@ -29,6 +29,7 @@ mod paths;
 mod prefs;
 mod prep;
 mod procs;
+mod profile_backup;
 mod server_probe;
 mod state;
 mod upgrade;

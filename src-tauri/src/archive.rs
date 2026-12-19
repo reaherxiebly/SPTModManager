@@ -1282,6 +1282,15 @@ pub async fn install_to_project_filtered(
     }
     // 从这里开始到提交或回滚，其他安装与中断恢复都要等待
     let _guard = install_tx::lock().await;
+    // 装服务端模组前先备份档案；备份失败不拦着安装，只在结果里提醒
+    let profile_note = if selected_parts.iter().any(|part| part_side(&part.rel_base) == "server") {
+        let label = if mod_name.is_empty() { archive_name } else { mod_name };
+        let backup =
+            crate::profile_backup::backup_profiles(paths, &project.id, &root, &format!("安装「{label}」前")).await;
+        crate::profile_backup::describe(&backup)
+    } else {
+        None
+    };
     let base = server_base_name(&root).await;
     let incoming = collect_incoming(&root, &base, &selected_parts)?;
 
@@ -1501,6 +1510,9 @@ pub async fn install_to_project_filtered(
     if !retained_files.is_empty() {
         let list: Vec<String> = retained_files.iter().map(|f| format!("{}（{}）", f.path, f.reason)).collect();
         notes.push(format!("保留了 {} 个新版不再包含的旧文件：{}", list.len(), brief(&list)));
+    }
+    if let Some(note) = profile_note {
+        notes.push(note);
     }
     let hollow: Vec<String> = stale
         .prune

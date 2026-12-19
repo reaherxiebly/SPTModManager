@@ -280,6 +280,24 @@ pub async fn uninstall_mod(
     if manifest_used.is_none() {
         manifest_used = fallback_manifest;
     }
+    // 卸载服务端模组前先备份档案：模组写进档案的数据卸载后可能让档案读不出来
+    let touches_server = component == "server"
+        || manifest_used
+            .as_ref()
+            .and_then(|(_, m)| m.get("serverKeys").and_then(Value::as_array))
+            .is_some_and(|keys| !keys.is_empty());
+    let profile_note = if touches_server {
+        let label = manifest_used
+            .as_ref()
+            .and_then(|(_, m)| m.get("name").and_then(Value::as_str))
+            .filter(|n| !n.is_empty())
+            .unwrap_or(key);
+        let backup =
+            crate::profile_backup::backup_profiles(paths, &project.id, &root, &format!("卸载「{label}」前")).await;
+        crate::profile_backup::describe(&backup)
+    } else {
+        None
+    };
 
     let base = server_base_name(&root).await;
     let containers = ModContainers::new(&root, &base);
@@ -370,7 +388,12 @@ pub async fn uninstall_mod(
             }
         }
     }
-    Ok(json!({ "removed": removed, "skippedShared": skipped, "keptForOthers": kept_for_others }))
+    Ok(json!({
+        "removed": removed,
+        "skippedShared": skipped,
+        "keptForOthers": kept_for_others,
+        "profileBackup": profile_note,
+    }))
 }
 
 /// 本目录其他安装清单列出的文件（`win_key` 形式），`exclude` 是正在卸载的清单。
