@@ -1,4 +1,4 @@
-SPT 模组管理器 v2.20.0  |  Windows 10 / 11 x64
+SPT 模组管理器 v2.21.0  |  Windows 10 / 11 x64
 https://github.com/reaherxiebly/SPTModManager/releases/latest
 
 一、选择一个版本
@@ -8,22 +8,22 @@ https://github.com/reaherxiebly/SPTModManager/releases/latest
 运行需要 WebView2。请自行准备正版游戏文件。管理器不包含游戏、SPT 或模组。
 
 二、设置目录
-已有 SPT：进入「安装 SPT」，选择「已装好 SPT」，点击「查找已安装的 SPT」后设为主端，也可以手动选择目录。
-尚未安装：按「安装 SPT」中的向导操作。装好后管理器会自动设为主端；用官方安装器时，回到管理器窗口会自动查找新装的目录。
-单机玩家只需设置主端。使用 Fika / Headless 时，到「Fika 联机」页创建或选择 Fika 端目录并安装 Fika 组件。
-需要 Headless 时，在「概览 / 启动」的一键启动按钮旁勾选「启动 Fika Headless」；不勾选只启动服务端和启动器。
+已有 SPT：第一次打开时在「启动」页点「我已经装好了」，再点「在本机查找」后设为主端，也可以手动选择目录。
+尚未安装：在「启动」页点「安装 SPT」，按向导操作。装好后管理器会自动设为主端；用官方安装器时，回到管理器窗口会自动查找新装的目录。
+单机玩家只需设置主端。使用 Fika / Headless 时，到「联机」页创建或选择 Fika 端目录并安装 Fika 组件。
+需要 Headless 时，在「启动」页打开「启动游戏」按钮旁的「同时启动 Headless」；关闭时只启动服务端和启动器。
 
 三、安装第一个模组
 1. 关闭游戏、服务端和启动器，备份存档和准备修改的模组。
-2. 打开「在线模组库」，按 SPT 版本搜索。Forge 查询无需个人 API Key。
+2. 打开「模组库」，按 SPT 版本搜索。Forge 查询无需个人 API Key。
 3. 核对兼容版本、前置依赖及作者的安装要求，选择目标端并安装。
-4. 在「模组管理」切换主端或 Fika 的服务端、客户端标签，查看已开启的组件。
-5. 回到「概览 / 启动」，点击「一键启动游戏」。
+4. 在「模组 → 已安装」查看主端和 Fika 端已开启的组件，点开一行可按组件开关。
+5. 回到「启动」页，点击「启动游戏」。
 
 四、遇到问题
 能搜索但无法下载：检查「设置 → 网络与下载」。也可从作者页面下载压缩包，拖进管理器窗口（任意页面）。
 安装后启动异常：先关闭最近添加的组件，再重试。卸载前请备份文件。
-Headless 无法连接：查看「Fika 联机」页的健康检查和本次启动日志。「上次启动已连接」只表示历史记录。
+Headless 无法连接：查看「联机」页的健康检查和本次启动日志。「最近一次启动已经连接」只表示历史记录。
 
 使用手册 https://github.com/reaherxiebly/SPTModManager/blob/main/docs/FEATURES.md
 问题反馈 https://github.com/reaherxiebly/SPTModManager/issues/new/choose

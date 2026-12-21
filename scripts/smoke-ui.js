@@ -124,8 +124,8 @@ function createReader(socket, initial) {
   console.log('title:', await evaluate('document.title'));
   console.log('api 类型:', await evaluate('typeof window.api'));
   console.log('__TAURI__:', await evaluate('typeof window.__TAURI__'));
-  console.log('导航项:', await evaluate('document.querySelectorAll("#nav [data-page]").length'));
-  console.log('可见页面:', await evaluate('[...document.querySelectorAll(".page")].filter(p=>p.offsetParent!==null).map(p=>p.id).join(",")'));
+  console.log('导航项:', await evaluate('document.querySelectorAll("#nav [data-go]").length'));
+  console.log('可见页面:', await evaluate('[...document.querySelectorAll(".screen")].filter(p=>!p.hidden).map(p=>p.id).join(",")'));
   console.log('app_state:', JSON.stringify(await evaluate('window.api("/api/state").then(r=>({v:r.appVersion,main:r.mainPath,archive:r.archiveDir,target:r.serverTarget&&r.serverTarget.label})).catch(e=>"ERR: "+e.message)')));
   console.log('procs:', JSON.stringify(await evaluate('window.api("/api/procs").then(r=>({game:r.game,server:r.server,groups:Object.keys(r.groups)})).catch(e=>"ERR: "+e.message)')));
   console.log('mods:', JSON.stringify(await evaluate('window.api("/api/mods?project=main").then(r=>({server:r.server.length,client:r.client.length,manifests:r.manifests.length})).catch(e=>"ERR: "+e.message)')));

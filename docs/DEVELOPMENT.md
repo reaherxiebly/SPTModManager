@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `styles.css` + `shell.js` + `api.js` + `compat.js` + `workflows.js` | 单页应用，无框架、无构建步骤。`styles.css` 是全部样式（深色 / 浅色两套主题变量）；`shell.js` 负责界面外壳（主题、导航布局切换、页面头部、日志面板、错误提示、弹窗键盘操作、页内标签），不调用后端；`api.js` 把原来的 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `mods.js` + `library.js` + `env.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`library.js`、`env.js` 分别是启动、模组、模组库，以及汉化 / 联机 / 安装 SPT / 设置 / 上报问题；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -39,7 +39,11 @@
 
 ### 设计要点
 
-- **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换，用 View Transitions 做过渡；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏，错误另弹出提示。页内标签（「安装 SPT」的安装方式、「在线模组库」的搜索内容与汉化工具）写作 `[data-tabs="组"]` 内的 `[data-tab]` 按钮加 `[data-tab-panel="组:名"]` 面板（同名面板可以有多个），由 `shell.js` 切换，支持左右方向键；切换时在标签栏上派发 `tabchange` 事件（`detail: { group, name }`），页面脚本据此刷新内容。主题、布局、日志面板开关与高度、可折叠卡片、页内标签的状态保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`。
+- **界面渲染**：每页一个渲染函数 `R.页面名`，状态变了调用 `rerender('页面名')`，同一帧内的多次请求合并成一次，隐藏的页面不渲染。渲染函数生成 HTML 字符串，由 `core.js` 的 `morph()` 与现有 DOM 比对后只改有变化的节点（列表项按 `data-key` 对应，正在输入的输入框不会被改写），所以开关、选中条等元素会保留下来，CSS 过渡能连续播放。带 `data-ind` 的容器（导航、标签、分段按钮）渲染后写入 `--x/--y/--w/--h`，选中条据此滑动。
+- **事件**：按钮写 `data-act="动作名"`，由 `on('动作名', (el, e) => …)` 注册；输入框写 `data-bind="对象.字段"`（`data-input` 输入时触发，`data-change` 改变时触发，`data-enter` 回车时触发）。没有逐个元素绑定的监听器，重新渲染不会丢事件。
+- **弹窗与提示**：确认用 `ask()`（返回 `true / false`），多选一用 `choose()`，选目录用 `pickFolder()`，都不用系统的 `confirm` / `prompt`。弹窗可以叠加，打开时页面其余部分设为 `inert`，焦点限制在弹窗内，关闭后回到打开它的按钮；操作进行中（`busy()` 为真）时 Esc 和点空白处不会关闭。`log(文字, 级别)` 写日志并按天落盘，`err` 级别同时弹出带「查看日志」的提示。
+- **动效**：过渡时长用 `--t1`（0.12 秒）、`--t2`（0.18 秒）、`--t3`（0.24 秒）三档；首次操作前不播放过渡，避免启动时闪动；系统开启「减少动画」时全部关闭。
+- **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏。主题、主题色、对比度、动画、导航位置、日志面板开关与高度保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`；`index.html` 里的内联脚本在首帧前读取这些值，避免主题闪烁。
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
@@ -63,7 +67,7 @@ SPTModManager\
 │  ├─ gen\schemas\           Tauri 生成的权限 schema
 │  ├─ src\                   Rust 源码（见上表）
 │  └─ target\                编译缓存与输出（构建时生成，已在 .gitignore 中；删除后下次需完整重新编译）
-├─ public\                   前端页面（由 Tauri 直接打包）：index.html、styles.css、shell.js、api.js 等
+├─ public\                   前端页面（由 Tauri 直接打包）：index.html、app.css、core.js、api.js 等
 ├─ scripts\                  端到端验证、截图、演示环境脚本（开发用，不打包）
 ├─ packaging\portable\       便携版模板：使用说明.txt + data\ 空骨架
 ├─ docs\                     功能说明、路线图、各版本更新说明与截图
@@ -83,13 +87,13 @@ SPTModManager\
 - Windows 10 / 11 x64
 - Rust stable（MSVC 工具链），`rust-version >= 1.89`（Cargo.lock 里锁定的依赖最低要求 1.89，来自 zip 9）；本机为 cargo 1.98
 - WebView2 运行时（Win11 和大部分 Win10 已内置）
-- Node.js：用于运行 Tauri CLI，以及（仅在升级组件库时）用 esbuild 打包 `@m3e/web`
+- Node.js：用于运行 Tauri CLI 和界面检查脚本
 
 **常用命令**
 
 ```powershell
-npm ci                             # 安装 @tauri-apps/cli、@m3e/web、esbuild
-npm run build:ui                   # 重新打包 public\vendor\m3e\（m3e.js + fallback-tokens.css，已随源码保存；只在升级 @m3e/web 或改默认主题色时需要）
+npm ci                             # 安装 @tauri-apps/cli
+node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会跑
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包
@@ -97,7 +101,7 @@ cargo test --manifest-path src-tauri\Cargo.toml --lib   # 后端单元测试
 cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings   # 代码检查，PR 检查也会跑
 ```
 
-release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9.2 MB（2.14.0，含约 544 KB 的 `@m3e/web` 组件包）。首次完整编译较慢，增量编译很快。
+release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
 ---
 
@@ -163,12 +167,14 @@ powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 
 ## 测试环境
 
-运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。`scripts/smoke-ui.js` 已按 v2.21.0 的新界面更新；`scripts/capture-screenshots.js` 和 `scripts/verify-2.9.0.js` 仍按旧界面的页面结构编写，用于新界面前需要改写。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
 
 ## 版本历史
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.21.0](changelog/v2.21.0.md) | 2026-12-21 | 全新界面：导航减为启动、模组、模组库、汉化、联机、设置 6 项；模组页一张表管理两端，开关立即生效可撤销；界面内弹窗取代系统对话框，出错原因就地显示；统一的短过渡。删除 `@m3e/web` 组件库与 `build:ui`。只改前端 |
+| [v2.20.0](changelog/v2.20.0.md) | 2026-12-19 | 日志按天落盘并记录崩溃堆栈，新增按需问题上报（脱敏、只在用户提交时上传）；装、卸服务端模组前自动备份 SPT 档案 |
 | [v2.19.1](changelog/v2.19.1.md) | 2026-12-18 | 修复设置了 Fika Headless 端时，恢复画面设置快照会把设置写成空文本或编码字符；快照改存原始数据，旧格式快照不再用于恢复 |
 | [v2.19.0](changelog/v2.19.0.md) | 2026-12-18 | 模组管理页新增「导出模组清单」；安装时覆盖了别的模组的文件，在安装结果里说明；依赖升级（zip 9、md-5 / sha2 0.11、winreg 0.55、rfd 0.18 等），最低 Rust 版本 1.89 |
 | [v2.18.0](changelog/v2.18.0.md) | 2026-12-15 | 「概览 / 启动」新增「启动 Fika Headless」勾选框，取代 Fika 联机页的开关；卸载模组时保留其他模组还在用的文件；修复内置解压重试写出不完整文件；PR 检查加入 clippy，新增 Dependabot |

@@ -1,5 +1,7 @@
 # 第三方前端组件声明
 
+> v2.21.0 起界面不再包含第三方前端组件。以下许可适用于 v2.14.0 – v2.20.0 随附的 `@m3e/web` 组件库及其依赖。
+
 以下许可分别适用于列出的前端依赖。
 
 ## @floating-ui/core 1.8.0 (MIT) · @floating-ui/dom 1.8.0 (MIT) · @floating-ui/utils 0.2.12 (MIT)

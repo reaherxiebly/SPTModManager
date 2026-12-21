@@ -1,5 +1,7 @@
 # Material Design 3 Expressive (M3E) 设计规范与组件库重构说明
 
+> **已停用**：本文记录 v2.14.0 – v2.20.0 使用的 Material 3 界面与 `@m3e/web` 组件库。v2.21.0 起界面全部重写，不再使用该组件库，现行结构见 [DEVELOPMENT.md](DEVELOPMENT.md)「技术架构」与「设计要点」。
+
 ## 1. 最新 Material Design 规范调研（2025–2026）
 
 Google 最新一代 Material Design 规范为 **Material Design 3 Expressive (M3E)**（基于 M3 演进，采用 2025 动态色彩引擎 `specVersion: "2025"`），核心规则包括：
