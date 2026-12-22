@@ -10,16 +10,16 @@
 
 适用于 **Windows 10 / 11 x64**，主要支持 SPT 4.1.x，兼容 4.0.x。运行需要 WebView2，无需安装 Node.js 或 Rust。请自行准备正版《逃离塔科夫》。发布包不包含游戏文件、SPT 或第三方模组。
 
-| v2.22.0 | 适用场景 | 如何使用 |
+| v2.23.0 | 适用场景 | 如何使用 |
 | --- | --- | --- |
-| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.22.0/SPTModManager-2.22.0-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
-| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.22.0/SPTModManager-2.22.0-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
+| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SPTModManager-2.23.0-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
+| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SPTModManager-2.23.0-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
 
-从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.22.0/SHA256SUMS.txt) 核对下载内容。
+从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SHA256SUMS.txt) 核对下载内容。
 
 ## 第一次使用
 
-可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.22.0/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
+可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
 
 1. 第一次打开时，「启动」页会提示还没有 SPT：已经装好的点「我已经装好了」，在本机查找或手动选择游戏目录；还没装的点「安装 SPT」跟随向导完成。
 2. 如果使用 Fika Headless，在「联机」页指定独立的 Fika 端目录，再在「启动」页打开「同时启动 Headless」。管理模组前请关闭游戏、服务端和启动器。
