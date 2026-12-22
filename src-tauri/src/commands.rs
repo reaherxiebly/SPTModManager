@@ -3037,3 +3037,119 @@ mod adopt_tests {
         assert_eq!(confirmed_source(&body), expected);
     }
 }
+
+// ---------------------------------------------------------------- 标签与译文
+
+/// 全部标签，以及每个模组有哪些标签。
+#[tauri::command]
+pub async fn mod_tags(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    crate::mod_meta::tags(&state.paths).await
+}
+
+/// 新建、修改、删除标签，或给一批模组加减标签。
+#[tauri::command]
+pub async fn mod_tags_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::mod_meta::tags_apply(&state.paths, &body).await
+}
+
+#[tauri::command]
+pub async fn translations(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    crate::mod_meta::translations(&state.paths).await
+}
+
+#[tauri::command]
+pub async fn translation_text(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    crate::mod_meta::translation_text(&state.paths, &id).await
+}
+
+#[tauri::command]
+pub async fn translations_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::mod_meta::save_translations(&state.paths, &body).await
+}
+
+// ---------------------------------------------------------------- AI
+
+#[tauri::command]
+pub async fn ai_config(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    Ok(crate::ai::config::load(&state.paths).await.view())
+}
+
+#[tauri::command]
+pub async fn ai_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::ai::config::save(&state.paths, &body).await
+}
+
+#[tauri::command]
+pub async fn ai_provider_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::ai::config::save_provider(&state.paths, &body).await
+}
+
+#[tauri::command]
+pub async fn ai_provider_delete(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    crate::ai::config::delete_provider(&state.paths, &id).await
+}
+
+/// 读取某个服务的模型列表（弹窗里还没保存的设置也可以）。
+#[tauri::command]
+pub async fn ai_models(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::ai::models(&state.paths, &state.net.settings(), &body).await
+}
+
+#[tauri::command]
+pub async fn ai_test(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::ai::test(&state.paths, &state.net.settings(), &body).await
+}
+
+/// 对话的一步。过程通过 `on_event` 逐条发给界面，返回值是这一步的完整结果。
+#[tauri::command]
+pub async fn ai_chat(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+    on_event: tauri::ipc::Channel<Value>,
+) -> AppResult<Value> {
+    let body = serde_json::from_value(body)?;
+    let mut emit = |event| {
+        let _ = on_event.send(serde_json::to_value(event).unwrap_or(Value::Null));
+    };
+    let turn = crate::ai::chat(&state.paths, &state.net.settings(), body, &mut emit).await?;
+    Ok(serde_json::to_value(turn)?)
+}
+
+#[tauri::command]
+pub async fn ai_cancel(run_id: String) -> AppResult<Value> {
+    crate::ai::cancel(&run_id);
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn ai_chats(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    crate::ai::chats::list(&state.paths).await
+}
+
+#[tauri::command]
+pub async fn ai_chat_load(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    crate::ai::chats::load(&state.paths, &id).await
+}
+
+#[tauri::command]
+pub async fn ai_chat_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::ai::chats::save(&state.paths, body).await
+}
+
+#[tauri::command]
+pub async fn ai_chat_delete(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    crate::ai::chats::delete(&state.paths, &id).await
+}
+
+/// AI 可以查看的日志（范围和脱敏规则与上报问题相同）。
+#[tauri::command]
+pub async fn ai_logs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    Ok(crate::ai::logs::sources(&state.paths, &config))
+}
+
+#[tauri::command]
+pub async fn ai_log_read(state: tauri::State<'_, AppState>, id: String, lines: usize, find: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    crate::ai::logs::read(&state.paths, &config, &id, lines, &find)
+}

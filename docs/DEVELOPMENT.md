@@ -30,6 +30,8 @@
 | `source.rs` | 来源编号（Forge 的数字，或 `github:作者/项目#文件种类`）以及它在清单里的字段 |
 | `links.rs` | 已装模组和来源的关联：读取、修改、按模组开关自动更新 |
 | `updates.rs` | 版本号比较、检查适配当前 SPT 的新版本、更新、Forge 搜索与同名匹配；两种来源共用的部分在这里 |
+| `mod_meta.rs` | 模组标签与说明译文的存储 |
+| `ai/` | AI 接入：`config.rs` 设置、`secret.rs` Key 加密（DPAPI）、`catalog.rs` 模型列表解析、`chat.rs` / `responses.rs` / `claude.rs` / `gemini.rs` 四种格式的请求与流式解析、`fix.rs` 按报错调整参数、`trim.rs` 上下文裁剪、`http.rs` 发送与 SSE、`chats.rs` 对话记录、`logs.rs` 脱敏日志 |
 | `procs.rs` | 进程识别与停止（Win32 原生） |
 | `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
@@ -62,6 +64,9 @@
   - **次数限制**：匿名每小时 60 次。每个项目只发一个请求，结果和恢复时间缓存在 `<数据目录>\library\github-cache.json`，恢复之前不再请求。解析规则变了要把 `SCHEMA` 加一，让旧缓存作废。
   - 下载后核对 GitHub 给出的 SHA-256；单个 DLL 会打包成 zip，内容变了，不核对。
 - **覆盖用户配置前先备份**：`archive::keep_replaced_configs` 在安装事务开始之前，把用户改过、又会被新版覆盖的配置复制到 `<数据目录>\config-backups\<端>\<时间>-<模组名>\`；复制失败就放弃安装。
+- **AI 分工**：后端 `ai_chat` 只负责一次请求（过程经 `tauri::ipc::Channel` 逐条发给界面，返回这一步的完整结果），循环在 `public/ai-chat.js`：把模型要的操作交给 `public/ai-tools.js` 执行，再带着结果发下一次。工具执行的都是界面已有的命令，和手动操作排同一个队。新增工具时写明 `level`：`read` 只查看、`mark` 改标签和译文、`change` 改动、`danger` 删除或来源不明；后两类要有 `plan()`，在询问用户之前检查参数并列出要做什么。工具的 `s` 给用户看，`d` 给模型看。
+- **AI 接口兼容**：服务商返回的原始内容（思考签名、加密的推理、不认识的字段）存在消息的 `raw` 里，同一个模型继续对话时原样带回；换了模型就按统一格式重新生成。各家不支持的参数不预先判断，先按标准发，被拒后由 `fix.rs` 看报错决定去掉或替换，用户在「额外参数」里自己加的不动。
+- **译文安全**：说明是 HTML，翻译前去掉全部属性换成编号，代码不发出去；译完按编号还原，原文里没有的标签一律拆掉，显示前仍经过 `sanitizeHtml()`。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -112,6 +117,7 @@ npm ci                             # 安装 @tauri-apps/cli
 node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会跑
 node scripts\check-design.js       # 功能与画板对照表检查，PR 检查也会跑
 node scripts\ui-preview\server.js  # 界面预览，见下文
+node scripts\smoke-ai.js           # 在 debug 程序里用本机的假 AI 服务走一遍四种格式，用法见文件开头
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包

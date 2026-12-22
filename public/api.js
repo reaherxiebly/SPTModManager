@@ -86,6 +86,28 @@
     if (path === '/api/forge/compat-check') return invoke('forge_compat');
     if (path === '/api/forge/install') return invoke('forge_install', { body });
 
+    // 标签与译文
+    if (path === '/api/tags') return invoke('mod_tags');
+    if (path === '/api/tags/apply') return invoke('mod_tags_apply', { body });
+    if (path === '/api/translations') return invoke('translations');
+    if (path === '/api/translations/text') return invoke('translation_text', { id: query.id || '' });
+    if (path === '/api/translations/save') return invoke('translations_save', { body });
+
+    // AI
+    if (path === '/api/ai/config') return invoke('ai_config');
+    if (path === '/api/ai/save') return invoke('ai_save', { body });
+    if (path === '/api/ai/provider') return invoke('ai_provider_save', { body });
+    if (path === '/api/ai/provider/delete') return invoke('ai_provider_delete', { id: body.id || '' });
+    if (path === '/api/ai/models') return invoke('ai_models', { body });
+    if (path === '/api/ai/test') return invoke('ai_test', { body });
+    if (path === '/api/ai/cancel') return invoke('ai_cancel', { runId: body.runId || '' });
+    if (path === '/api/ai/chats') return invoke('ai_chats');
+    if (path === '/api/ai/chat') return invoke('ai_chat_load', { id: query.id || '' });
+    if (path === '/api/ai/chat/save') return invoke('ai_chat_save', { body });
+    if (path === '/api/ai/chat/delete') return invoke('ai_chat_delete', { id: body.id || '' });
+    if (path === '/api/ai/logs') return invoke('ai_logs');
+    if (path === '/api/ai/log') return invoke('ai_log_read', { id: query.id || '', lines: Number(query.lines) || 200, find: query.find || '' });
+
     // 下载任务 / 网络诊断
     if (path === '/api/downloads') return invoke('download_tasks');
     if (path === '/api/downloads/cancel') return invoke('download_cancel', { body });
@@ -153,6 +175,14 @@
     }
   };
   window.api = api;
+
+  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
+  window.aiStream = async function (body, onEvent) {
+    if (!tauri.core || !tauri.core.Channel) throw new Error('Tauri 桥接不可用，请通过桌面应用启动');
+    const channel = new tauri.core.Channel();
+    channel.onmessage = onEvent;
+    try { return await invoke('ai_chat', { body, onEvent: channel }); } catch (err) { throw toError(err); }
+  };
 
   // 远程图片（Forge 图床有防盗链、部分简介插图也可能被墙）统一由后端取回并缓存，
   // 换成 data URL 显示。仅处理 http(s) 外链，不碰应用自身资源。
