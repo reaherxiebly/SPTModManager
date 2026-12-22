@@ -1,4 +1,4 @@
-// 在 mock-tauri.js 之上补一套有状态的模组 / 更新 / 关联数据。地址参数：nofika、running、offline、auto、nolink、dep、fail
+// 在 mock-tauri.js 之上补一套有状态的模组 / 更新 / 关联数据。地址参数：nofika、running、offline、auto、nolink、dep、fail、clash、many=数量（多装一批模组，看长列表）、tags（带几个标签）、scan=毫秒（扫描模组的耗时，看重新读取时会不会闪）
 (function () {
   'use strict';
   const Q = new URLSearchParams(location.search), has = k => Q.has(k), F = !has('nofika');
@@ -29,26 +29,34 @@
     ],
     headless: F ? [row('server', 'morebots', 'MoreBots', '1.2.0', { link: link(101, '1.2.0'), archive: 'MoreBots-1.2.0.zip' }), row('server', 'fika-server', 'Fika.Server', '2.0.1', { isFikaServer: true }), row('client', 'SAIN', 'SAIN', '4.1.2', { link: link(7, '4.1.2', true) })] : [],
   };
+  // 长列表：名字、版本号、适配情况长短不一，用来看滚动条和列宽
+  for (let i = 1; i <= Number(Q.get('many') || 0); i++) {
+    const name = ['Bot Placement', 'Classic Movement', 'Cooking Grenades', 'Dynamic Maps', "Acid's Very Long Progressive Bot System"][i % 5] + ' ' + i;
+    MODS.main.push(row(i % 3 ? 'client' : 'server', name.replace(/\W/g, ''), name, i % 4 ? `1.${i}.0` : '', { enabled: i % 6 > 0, author: i % 2 ? 'acidphantasm' : '', managed: i % 2 > 0, ...(i % 7 ? {} : { compat: '~4.0.0', compatRange: SptCompat.parseSptRange('~4.0.0') }) }));
+  }
   let running = has('running'), checkedAt = Date.now() - 3 * 3600e3, start = true, tasks = [], pathF = 'E:\\Games\\SPT-Headless';
   const ARCS = ['MoreBots-1.2.0.zip', 'SAIN-4.1.2.7z', 'LootingBots-1.4.2.zip'].map((name, i) => ({ name, size: 2400000 * (i + 1), mtime: i + 1 }));
   const arcLinks = {};
   const each = fn => { for (const end of ['main', 'headless']) for (const m of MODS[end]) fn(m, end); };
   const pickItems = items => { const out = []; each((m, end) => { if (items.some(i => i.project === end && i.component === m.component && i.key === m.key)) out.push(m); }); return out; };
   const LOG = window.__calls = [];
+  // clash=1：安装会覆盖其他模组的文件
+  window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
-    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.22.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
+    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.23.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
     procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; return p; },
     procs_control: async () => { running = false; return { state: await H.procs() }; },
     launch: () => { running = true; return { alreadyRunning: false }; },
-    list_mods: ({ project }) => { const l = clone(MODS[project] || []); return { server: l.filter(m => m.component === 'server'), client: l.filter(m => m.component !== 'server'), manifests: l.filter(m => m.managed && m.archive).map(m => ({ id: m.key, name: m.name, version: m.version, archive: m.archive, files: 4, installedAt: m.installedAt, forgeId: m.link?.id })) }; },
+    list_mods: async ({ project }) => { await wait(Number(Q.get('scan') || 0)); const l = clone(MODS[project] || []); return { server: l.filter(m => m.component === 'server'), client: l.filter(m => m.component !== 'server'), manifests: l.filter(m => m.managed && m.archive).map(m => ({ id: m.key, name: m.name, version: m.version, archive: m.archive, files: 4, installedAt: m.installedAt, forgeId: m.link?.id })) }; },
     list_archives: () => ({ dir: 'E:\\Games\\SPT\\downloads', files: clone(ARCS) }),
     archives_status: ({ body }) => ({ statuses: Object.fromEntries(body.items.map(i => [i.name, { main: { client: { x: null } } }])) }),
     analyze_archive: ({ body }) => ({ name: body.name, forge: arcLinks[body.name] || null, analysis: { name: body.name.replace(/[-.].*/, ''), version: '', serverKeys: /More/.test(body.name) ? ['morebots'] : [], clientKeys: [body.name.replace(/[-.].*/, '')], patcherKeys: [], compat: SptCompat.parseSptRange('~4.1.0'), parts: [] }, installed: { main: { client: { x: null } } } }),
     forge_link_archive: ({ body }) => { arcLinks[body.name] = { id: Number(body.id), name: body.modName, latestVersion: body.version, confidence: 'manual' }; return { ok: true, consistent: true }; },
     download_tasks: () => ({ tasks: clone(tasks) }), download_dismiss: ({ body }) => { tasks = tasks.filter(t => t.key !== body.key); return { ok: true }; },
     forge_mod: ({ id }) => { const f = FORGE[id]; if (has('offline')) throw { error: '连接超时' }; if (!f) throw { error: '找不到模组 ' + id }; return { mod: { id: Number(id), name: f.name, author: f.author, teaser: '示例简介', fika: true, detailUrl: 'https://forge.sp-tarkov.com/mod/' + id }, versions: clone(f.versions) }; },
-    forge_search: async ({ query }) => { await wait(300); if (has('offline')) throw { error: '连接超时' }; const q = query.trim().toLowerCase(), n = (/\/mod\/(\d+)|^(\d+)$/.exec(q) || []).slice(1).find(Boolean); if (!n && q.length < 2) return { results: [] }; return { results: Object.entries(FORGE).filter(([id, f]) => n ? id === n : f.name.toLowerCase().includes(q) || f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(q.replace(/[^a-z0-9]/g, '') || '-') || q.split(/\s+/).some(w => w.length > 3 && f.name.toLowerCase().includes(w))).map(([id, f]) => ({ id: Number(id), name: f.name, author: f.author, downloads: f.downloads })) }; },
+    open_external: () => ({ ok: true }),
+    forge_search: async ({ query }) => { await wait(300); if (has('offline')) throw { error: '连接超时' }; const q = query.trim().toLowerCase(), n = (/\/mod\/(\d+)|^(\d+)$/.exec(q) || []).slice(1).find(Boolean); if (!n && q.length < 2) return { results: [] }; return { results: Object.entries(FORGE).filter(([id, f]) => n ? id === n : f.name.toLowerCase().includes(q) || f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(q.replace(/[^a-z0-9]/g, '') || '-') || q.split(/\s+/).some(w => w.length > 3 && f.name.toLowerCase().includes(w))).map(([id, f]) => ({ id: Number(id), name: f.name, author: f.author, downloads: f.downloads, detailUrl: id === '55' ? '' : 'https://forge.sp-tarkov.com/mod/' + id })) }; },
     suggest_mod_links: async ({ body }) => { await wait(700); return { found: Object.fromEntries(body.items.map(i => { const nk = s => s.toLowerCase().replace(/[^a-z0-9]/g, ''); const hit = Object.entries(FORGE).map(([id, f]) => ({ id: Number(id), name: f.name, author: f.author, confidence: nk(f.name) === nk(i.name) ? 'exact' : nk(f.name).startsWith(nk(i.name)) ? 'high' : '' })).find(x => x.confidence); return [i.tag, hit || null]; })) }; },
     mod_updates: async ({ body }) => {
       await wait(body.maxAge ? 120 : 900);
@@ -63,6 +71,7 @@
     mod_update_needs: async ({ body }) => { await wait(has('dep') ? 1300 : 200); if (has('blind')) return { needs: [], unknown: body.items.map(i => i.id) }; return { unknown: [], needs: has('dep') && body.items.some(i => i.id === 101) ? body.items.filter(i => i.id === 101).map(i => ({ id: 20, name: 'BigBrain', version: '1.4.0', size: 260000, downloadable: true, conflict: false, depth: 0, fika: 'compatible', project: i.project, parentId: 101 })) : [] }; },
     forge_install: async ({ body }) => { await wait(900); return { ok: true, version: body.version, installed: body.targets.map(t => ({ project: t, filesWritten: 3 })) }; },
     mod_update: async ({ body }) => {
+      if (has('clash') && !body.onConflict) { await wait(300); return { ok: false, conflicts: window.__clash(FORGE[body.id].name, body.ends.map(e => e.project)) }; }
       if (running) throw { error: '请先关闭游戏、服务端和启动器，再更新模组' };
       const f = FORGE[body.id], v = body.ends[0].version, t = { key: `forge-${body.id}-${v}`, label: `${f.name} v${v}`, status: 'running', received: 0, total: 3000000, speed: 900000, host: 'github.com' };
       await wait(250); tasks = tasks.filter(x => x.key !== t.key).concat(t);
@@ -79,6 +88,7 @@
     install_upload: ({ body }) => { for (const t of body.targets) { const k = 'SAIN'; const old = MODS[t].find(m => m.key === k); if (old) { old.version = '4.2.0'; old.link = body.forgeVersion ? { id: body.forgeId, name: body.forgeName, version: body.forgeVersion, auto: false } : null; } } return { ok: true, results: body.targets.map(project => ({ project, filesWritten: 5 })) }; },
     cancel_upload: () => ({ ok: true }), append_client_log: () => ({ ok: true }), profile_backups: () => ({ backups: [] }), forge_icon: () => { throw { error: 'x' }; },
   };
+  if (has('tags')) H.mod_tags = () => ({ tags: [{ id: 't1', name: '画面', color: 'b' }, { id: 't2', name: '联机必备', color: 'g' }, { id: 't3', name: 'AI 与刷怪', color: 'r' }], mods: [{ id: 'e1', name: 'SAIN', keys: ['k:sain'], tags: ['t3', 't2'] }, { id: 'e2', name: 'MoreBots', keys: ['k:morebots'], tags: ['t3'] }, { id: 'e3', name: 'UI Fixes', keys: ['k:tyfonuifixes'], tags: ['t1'] }] });
   window.__TAURI__.core.invoke = async (cmd, args) => {
     LOG.push([cmd, args && args.body ? clone(args.body) : args]);
     if (H[cmd]) { await new Promise(r => setTimeout(r, 25)); return H[cmd](args || {}); }

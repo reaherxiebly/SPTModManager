@@ -62,7 +62,7 @@ function prepTable(card) {
   }).join('');
   return `<div class="tw"><table class="t pick"><thead><tr><th scope="col" style="width:4%"><br></th><th scope="col" style="width:52%">组件</th><th scope="col" style="width:13%">最新版本</th><th scope="col" style="width:20%">本地</th><th scope="col" class="r" style="width:11%">大小</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">暂时没有可用的组件</td></tr>'}</tbody></table></div>
   ${card === 'fika' && !hasFika() ? '<p class="dim" style="padding:10px 16px 0;font-size:12.5px">还没有 Fika 端：Fika 服务端和客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里。</p>' : ''}
-  <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${attr('disabled', !n || !!PREP.busy)}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${attr('disabled', !n || !!PREP.busy)}>${busy ? '<span class="spin"></span>正在安装' : '下载并安装'}</button></span></div>
+  <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${attr('disabled', !n || !!PREP.busy)}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${attr('disabled', !n || !!PREP.busy)}>${busy ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
   ${PREP.prog[card] ? `<pre class="prog" style="margin:0 16px 14px">${esc(PREP.prog[card])}</pre>` : ''}`;
 }
 
@@ -671,7 +671,7 @@ function reportHtml() {
   const noTitle = RP.tryTitle && !RP.title.trim(), noFiles = RP.tryFiles && !n;
   return `<header class="dh"><div><h2>上报问题</h2><p>只有点「提交」才会发送。平时不收集、不上传任何数据。</p></div><button type="button" class="icb bare" data-act="dlg-x" aria-label="关闭" title="关闭（Esc）"${attr('disabled', RP.busy)}>${ic('x')}</button></header>
   <div class="rpb"${RP.busy ? ' inert' : ''}><div class="rpl">
-  <div class="fl"><span>哪方面的问题</span><div class="row" style="gap:6px">${RP_CATS.map(([v, t]) => `<button type="button" class="chip" data-act="rp-cat" data-v="${v}" aria-pressed="${RP.cat === v}">${t}</button>`).join('')}</div></div>
+  <div class="fl"><span>哪方面的问题</span><div class="row" style="gap:6px">${RP_CATS.map(([v, t]) => `<button type="button" class="chip" data-act="rp-cat" data-v="${v}" aria-pressed="${RP.cat === v}">${lb(t)}</button>`).join('')}</div></div>
   <label class="fl"><span>遇到了什么问题<span class="end num">${RP.title.length} / 120</span></span><input type="text" class="fld${noTitle ? ' no' : ''}" data-af maxlength="120" placeholder="一句话说明，例如：一键启动后服务端闪退" data-bind="RPX.title" data-input="rp-in" data-k="title" value="${esc(RP.title)}">${noTitle ? '<span class="bad" role="alert">先用一句话说明遇到的问题</span>' : ''}</label>
   <label class="fl"><span>怎样会出现<span class="end">选填</span></span><textarea class="fld" rows="5" placeholder="出问题前做了什么？有没有看到错误提示？" data-bind="RPX.desc" data-input="rp-in" data-k="desc">${esc(RP.desc)}</textarea></label>
   <label class="fl"><span>怎么联系你<span class="end">选填</span></span><input type="text" class="fld" maxlength="80" placeholder="QQ、邮箱或 GitHub，不填就是匿名" data-bind="RPX.contact" data-input="rp-in" data-k="contact" value="${esc(RP.contact)}"></label>

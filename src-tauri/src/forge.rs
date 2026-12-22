@@ -234,10 +234,9 @@ impl Forge {
                 let wrapped: Vec<Value> =
                     categories.iter().map(|c| json!({ "category": c })).collect();
                 self.learn_categories(&wrapped).await?;
-                Ok(categories
-                    .iter()
-                    .map(|c| json!({ "id": c.get("id"), "title": c.get("title") }))
-                    .collect())
+                Ok(category_options(categories.iter().filter_map(|c| {
+                    Some((c.get("id")?.as_u64()?, c.get("title")?.as_str()?.to_string()))
+                })))
             }
             Err(err) => {
                 let cache_path = self.categories_cache_path().await;
@@ -245,10 +244,9 @@ impl Forge {
                     .await
                     .and_then(|v| v.as_object().cloned());
                 match cached {
-                    Some(cache) => Ok(cache
-                        .iter()
-                        .map(|(id, title)| json!({ "id": id.parse::<u64>().unwrap_or(0), "title": title }))
-                        .collect()),
+                    Some(cache) => Ok(category_options(
+                        cache.iter().filter_map(|(id, title)| Some((id.parse().ok()?, title.as_str()?.to_string()))),
+                    )),
                     None => Err(err),
                 }
             }
@@ -861,9 +859,28 @@ fn match_query(name: &str, key: &str) -> Option<String> {
     (query.len() >= 3).then_some(query)
 }
 
+/// 分类下拉框的选项，按名称排序。联网时按 Forge 返回的顺序、离线时按本地缓存的编号顺序，
+/// 两边不一样，断网后选项会换位置，所以统一排一次。
+fn category_options(items: impl Iterator<Item = (u64, String)>) -> Vec<Value> {
+    let mut list: Vec<(u64, String)> = items.filter(|(_, title)| !title.trim().is_empty()).collect();
+    list.sort_by_cached_key(|(id, title)| (title.to_lowercase(), *id));
+    list.into_iter().map(|(id, title)| json!({ "id": id, "title": title })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn category_options_are_the_same_online_and_offline() {
+        let row = |id: u64, title: &str| (id, title.to_string());
+        let online = category_options([row(9, "Weapons"), row(2, "bots"), row(11, "AI"), row(5, " ")].into_iter());
+        let offline = category_options([row(11, "AI"), row(2, "bots"), row(9, "Weapons")].into_iter());
+        assert_eq!(online, offline);
+        let titles: Vec<&str> = online.iter().filter_map(|c| c["title"].as_str()).collect();
+        assert_eq!(titles, ["AI", "bots", "Weapons"]);
+        assert_eq!(online[0]["id"], 11);
+    }
 
     #[test]
     fn match_query_strips_brackets_dots_and_side_suffixes() {

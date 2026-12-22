@@ -50,15 +50,21 @@
 - **事件**：按钮写 `data-act="动作名"`，由 `on('动作名', (el, e) => …)` 注册；输入框写 `data-bind="对象.字段"`（`data-input` 输入时触发，`data-change` 改变时触发，`data-enter` 回车时触发）。没有逐个元素绑定的监听器，重新渲染不会丢事件。
 - **弹窗与提示**：确认用 `ask()`（返回 `true / false`），多选一用 `choose()`，选目录用 `pickFolder()`，都不用系统的 `confirm` / `prompt`。弹窗可以叠加，打开时页面其余部分设为 `inert`，焦点限制在弹窗内，关闭后回到打开它的按钮；操作进行中（`busy()` 为真）时 Esc 和点空白处不会关闭。`log(文字, 级别)` 写日志并按天落盘，`err` 级别同时弹出带「查看日志」的提示。
 - **动效**：过渡时长用 `--t1`（0.12 秒）、`--t2`（0.18 秒）、`--t3`（0.24 秒）三档；首次操作前不播放过渡，避免启动时闪动；系统开启「减少动画」时全部关闭。
+- **尺寸稳定**：切换选项时，没被操作的控件不能移动或变宽。写界面时照这几条做，改完跑 `STEADY()`（见「界面预览」）：
+  - 下拉框用 `sel()`、分段按钮用 `seg()`，会按最长的选项和总数的位数留宽度；联网后才有选项的下拉框给 `sel()` 传固定宽度。选中后加粗的文字用 `lb()`，文字会变的按钮用 `hold(当前内容, [其他可能的文字])`。
+  - 按钮里放 `<span class="spin"></span>` 时，加载圈盖在文字上，按钮不变宽；要和文字一起显示就写 `class="spin on"`。
+  - 列表页的工具栏加 `mf` 类，顺序固定为搜索框、下拉框、分段按钮；表格加 `fx` 类，列宽固定，放不下的名称省略并写 `title`。没有结果时表头留着，提示放在表格下面。
+  - 滚动区的滚动条槽位一直留着，宽度在启动时量好写进 `--sb`，再从右边距里扣掉。能切换内容的弹窗加 `fix` 类，高度固定。
+  - 重新读取两端模组期间，显示用 `modsAt(端)`（会沿用上一次的结果），不要直接读 `D.mods`，否则列表和数量会闪成空的。
 - **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏。主题、主题色、对比度、动画、导航位置、日志面板开关与高度保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`；`index.html` 里的内联脚本在首帧前读取这些值，避免主题闪烁。
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
-- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装和「连同前置一起安装」会先解压全部压缩包、查完冲突才开始写。只看安装清单里记着的文件，内容相同的不算冲突。
+- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装、「连同前置一起安装」、GitHub 下载和模组更新会先解压全部压缩包、查完冲突才开始写；自动更新遇到冲突不安装，留给用户手动处理。只看安装清单里记着的文件，内容相同的不算冲突。
 - **模组来源**：只有清单里的 `forgeVersion` 或 `githubVersion` 非空才算来源可靠（`upgrade::is_confirmed`），可以据此清理旧文件。它来自 Forge 或 GitHub 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
 - **模组编号**：由后端解释。界面把编号当成不透明的值，比较时转成文字，传回后端时用原值；后端统一用 `source::Source` 解析，Forge 是数字（写成字符串也认），GitHub 是 `github:` 开头的文字；只对 Forge 有意义的命令用 `commands::mod_id_of`。
 - **模组关联**：有安装清单的模组，关联直接写在清单里（Forge：`forgeId` / `forgeName` / `forgeVersion`；GitHub：`githubId` / `githubRepo` / `githubFile` / `githubVersion`，两组只会有一组），和直接从那里安装的一样；没有清单的（手动拷进去的）记在 `<数据目录>\library\mod-links.json`，按「端 + 组件 + 目录名」对应，更新后有了清单就删掉。自动更新按来源编号记在同一个文件里，因为清单每次升级都会重写。用户说不清版本时记为 `?`，按旧版本处理。
-- **更新判断**：`updates::judge` 只认写明支持当前系列的版本，从中取版本号最高的；没有约束的版本不推荐，有正式版时不推荐测试版。作者换系列后重新编号、版本号反而变小时，改按发布时间判断。前端只展示后端给出的结论，不自己判断。版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。更新走 `perform_forge_install_each`，一次下载、按端安装各自原有的组件，每一端都经过安装事务。
+- **更新判断**：`updates::judge` 只认写明支持当前系列的版本，从中取版本号最高的；没有约束的版本不推荐，有正式版时不推荐测试版。作者换系列后重新编号、版本号反而变小时，改按发布时间判断。前端只展示后端给出的结论，不自己判断。版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。更新先用 `prepare_forge` / `GitHub::prepare_update` 准备好全部安装包，再按端安装各自原有的组件，每一端都经过安装事务。
 - **GitHub 来源**（`github.rs`）：Releases 没有结构化的适配信息，规则按真实项目的写法总结，改之前先看单元测试里的例子。
   - **文件种类**：文件名去掉扩展名、版本号、SPT 标记、编译哈希和 `beta`、`release` 这类词后剩下的部分。各版本里种类相同的是同一个文件；同一个项目的不同种类互不相干，也不互相当旧版本清理。
   - **SPT 版本**：依次看文件名、标签、标题；都没有时看说明文字，且只在通篇说的是同一个系列时才采信。SPT 大版本只认 3–6，免得把 `SPT-1.2.0` 里的模组版本当成 SPT 版本。
@@ -133,7 +139,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）。`flow.js` 是「模组更新」「关联来源」和 GitHub 下载的流程检查，用法和各流程对应的地址写在文件开头。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）。`flow.js` 是「模组更新」「关联来源」和 GitHub 下载的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -229,6 +235,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.23.0](changelog/v2.23.0.md) | 2026-12-22 | 关联来源的搜索结果可以在浏览器打开 Forge 页面；更新模组前先检查会覆盖的其他模组文件，自动更新遇到冲突不安装；界面尺寸稳定，切换时不移位、不闪空 |
 | [v2.22.0](changelog/v2.22.0.md) | 2026-12-22 | 模组更新检查与自动更新（Forge 或 GitHub 来源）；安装前列出会覆盖的其他模组文件；设置页恢复档案备份；标签与分类、模组说明翻译、AI 助手（默认关闭） |
 | [v2.21.0](changelog/v2.21.0.md) | 2026-12-21 | 全新界面：导航减为启动、模组、模组库、汉化、联机、设置 6 项；模组页一张表管理两端，开关立即生效可撤销；界面内弹窗取代系统对话框，出错原因就地显示；统一的短过渡。删除 `@m3e/web` 组件库与 `build:ui`。只改前端 |
 | [v2.20.0](changelog/v2.20.0.md) | 2026-12-19 | 日志按天落盘并记录崩溃堆栈，新增按需问题上报（脱敏、只在用户提交时上传）；装、卸服务端模组前自动备份 SPT 档案 |

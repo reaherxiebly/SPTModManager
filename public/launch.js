@@ -229,7 +229,7 @@ R.launch = function renderLaunch() {
   const hlTip = !F ? '' : !hlInstalled ? 'Fika 端没有检测到 Headless，先在「联机」页安装' : D.state.headlessEnabled ? '服务端就绪后自动启动 Headless 客户端' : '只启动服务端和启动器';
   const td = todoItems();
   const recents = recentInstalls(3);
-  const cnt = (w, side) => { const mc = D.mods[w]; const l = mc ? mc[side] || [] : []; return `<button type="button" class="lnk" data-act="go-mods-end" data-end="${w}"><span class="num">${l.filter(m => m.enabled).length} / ${l.length}</span> 启用</button>`; };
+  const cnt = (w, side) => { const mc = modsAt(w); const l = mc ? mc[side] || [] : []; return `<button type="button" class="lnk" data-act="go-mods-end" data-end="${w}"><span class="num">${l.filter(m => m.enabled).length} / ${l.length}</span> 启用</button>`; };
   const d = { m: detected('main'), f: detected('headless') };
   const fikaCell = x => !x ? '<span class="dim">目录无效</span>' : x.isFika ? `已安装${x.isHeadless ? '，含 Headless' : ''}` : '<span class="dim">未安装</span>';
   morph(el, `<header class="head"><h1>启动</h1><div class="end"><button type="button" class="btn gho" data-act="launch-help">启动与停止说明</button></div></header>
@@ -240,8 +240,8 @@ R.launch = function renderLaunch() {
   <section class="go"><div role="status"><h2>${esc(title)}</h2><p>${esc(text)}</p></div>
   <div class="acts">${LN.fail && !LN.running ? '<span class="row" style="gap:8px"><button type="button" class="btn" data-act="log-open">查看日志</button><button type="button" class="btn" data-act="report" data-cat="startup">上报问题</button></span>' : ''}
   ${F ? `<label class="lbl" title="${esc(hlTip)}">${sw(String(!!D.state.headlessEnabled), 'hl-toggle', '同时启动 Headless', '', { dis: hlDis || LN.running })}同时启动 Headless</label>` : ''}
-  ${showStop ? `<button type="button" class="btn xl" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri xl" data-act="launch-all"${attr('disabled', goOff)}>${LN.running ? '<span class="spin"></span>' : ic('play')}${LN.running ? '正在启动' : goT}</button>`}
-  ${LN.running ? `<button type="button" class="btn gho" data-act="launch-cancel">中断</button>` : ''}</div></section>
+  ${LN.running ? `<button type="button" class="btn gho" data-act="launch-cancel">中断</button>` : ''}
+  ${showStop ? `<button type="button" class="btn xl" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri xl" data-act="launch-all"${attr('disabled', goOff)}>${LN.running ? '<span class="spin on"></span>' : ic('play')}${LN.running ? '正在启动' : goT}</button>`}</div></section>
   <ol class="seq pan" aria-label="启动顺序">${steps}</ol>
   <div class="two">
   <div><section aria-labelledby="h-todo"><div class="sec"><h2 id="h-todo">建议处理</h2><span class="dim">不影响启动</span></div>
@@ -265,7 +265,7 @@ on('setup-have', () => go('setup', { method: 'existing' }));
 /** 最近安装：两端安装清单按时间倒序，同一模组同时装到两端时合并成一行 */
 function recentInstalls(n) {
   const all = [];
-  for (const w of ['main', 'headless']) for (const m of D.mods[w]?.manifests || []) if (m.installedAt) all.push({ ...m, end: w });
+  for (const w of ['main', 'headless']) for (const m of modsAt(w)?.manifests || []) if (m.installedAt) all.push({ ...m, end: w });
   all.sort((a, b) => Date.parse(b.installedAt) - Date.parse(a.installedAt));
   const out = [];
   for (const m of all) {
@@ -293,6 +293,6 @@ R.shell = function renderShell() {
     return `<li class="${gk.running && !gk.pausedCount ? 'on' : busy ? 'busy' : ''}" data-key="${k}" title="${esc(stepName(k))}：${PSTAT[gk.status] || '未运行'}"><span class="dot"></span><span>${k === 'server' ? '服务端' : esc(stepName(k))}</span><span>${busy && !gk.pausedCount ? '正在启动' : PSTAT[gk.status] || '未运行'}</span></li>`;
   }).join('');
   const stopNow = !LN.running && grp('server').running && (grp('launcher').running || grp('game').running);
-  morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri" data-act="launch-all"${attr('disabled', PS.busy || LN.running || !!grp('inactiveServer').count)}>${LN.running ? '<span class="spin"></span>正在启动' : ic('play') + '启动游戏'}</button>`}`);
+  morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri" data-act="launch-all"${attr('disabled', PS.busy || LN.running || !!grp('inactiveServer').count)}>${LN.running ? '<span class="spin on"></span>正在启动' : ic('play') + '启动游戏'}</button>`}`);
 };
 ENTER.launch = () => { loadReleasesForTip(); };

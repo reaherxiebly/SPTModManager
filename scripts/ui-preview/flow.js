@@ -11,6 +11,7 @@
 //   T.blind    /?blind=1           查不到前置时不自动更新，手动更新照常
 //   T.bare     /?nofika=1&nolink=1 没有 Fika 端、什么都没关联
 //   T.github   /?gh=1              GitHub 来源：需要确认、换文件、关联、从 GitHub 下载
+//   T.clash    /?gh=1&clash=1      新版会覆盖其他模组的文件：自动更新不装，手动更新和 GitHub 下载先问
 //   T.ghlimit  /?gh=1&limit=1      GitHub 限制查询时的提示（ghoff=1 是连不上 GitHub）
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
@@ -60,6 +61,24 @@
       ok('表格新版本', txt($$('.mods tr').find(r => /MoreBots/.test(r.textContent))));
       ok('没有错误', !LOGS.some(l => /出错|异常/.test(l.m)));
     }),
+    /* ?gh&clash */
+    clash: suite(async ok => {
+      await ready();
+      ok('自动更新不装，写明原因', await w(() => LOGS.some(l => /会改掉「Other Mod」的文件，没有自动更新/.test(l.m)) && !UP.run && !UP.busy));
+      ok('自动更新没有弹窗', !DLG.length && !calls('mod_update').some(b => b.onConflict));
+      const id = upView().news[0].id, updates = () => calls('mod_update').filter(b => String(b.id) === id), open = () => w(() => DLG.length === 1 && /和其他模组的文件冲突/.test(txt(top())));
+      runUpdates([id]); ok('手动更新先问', await open() && txt(top()));
+      inTop('[data-act=dlg-x]').click(); ok('取消后不再提交', await w(() => !UP.run && !DLG.length && /已取消/.test(UP.fail[id])) && !updates().some(b => b.onConflict));
+      runUpdates([id]); await open(); inTop('[data-v=skip]').click();
+      ok('选好后带着选择更新', await w(() => !UP.run && !UP.fail[id]) && updates().at(-1).onConflict === 'skip');
+      const n = calls('github_download').length;
+      openGet('Skwizzy/SPT-LootingBots'); await w(() => inTop('[data-act=gt-go]:not([disabled])')); inTop('[data-act=gt-go]').click();
+      ok('GitHub 下载先问', await open()); inTop('[data-act=dlg-x]').click();
+      ok('取消写日志', await w(() => LOGS.some(l => /已取消安装 Skwizzy/.test(l.m))) && calls('github_download').length === n + 1);
+      openGet('Skwizzy/SPT-LootingBots'); await w(() => inTop('[data-act=gt-go]:not([disabled])')); inTop('[data-act=gt-go]').click();
+      await open(); inTop('[data-v=overwrite]').click();
+      ok('覆盖后装好', await w(() => LOGS.some(l => /下载并安装完成/.test(l.m))) && calls('github_download').at(-1).onConflict === 'overwrite');
+    }),
     /* 默认 */
     link: suite(async ok => {
       await ready(); await w(() => !UP.run && !UP.busy && UP.res);
@@ -71,11 +90,16 @@
       ok('标题', txt('.dlg h2') + ' / ' + txt('.dlg .dh p'));
       ok('版本已自动选好', LK.ver === '1.2.0' && /和识别到的版本 1.2.0 一致/.test(txt('.dlg .db')));
       ok('预选单选框', $('.lkl input:checked')?.dataset.id === '8');
+      const web = () => { const b = $('.lkl [data-act=forge-web]'), n = calls('open_external').length, p = LK.pick?.id; b.click(); return w(() => calls('open_external').length > n).then(r => r && LK.pick?.id === p && calls('open_external').at(-1).url); };
+      ok('每条结果都能打开网页', $$('.lkl .lkr').length === $$('.lkl [data-act=forge-web]').length);
+      ok('打开网页不改变选择', /\/mod\/\d+$/.test(await web()));
       ok('没有警告', !/名称对不上/.test(txt('.dlg')));
       set($('[data-bind="LK.q"]'), 'https://forge.sp-tarkov.com/mod/55/raid-timer-plus');
       ok('粘贴链接', await w(() => !LK.load && LK.rows?.length === 1 && LK.rows[0].id === 55));
       ok('换搜索后取消原来的选择', !LK.pick && $('[data-act=lk-ok]').disabled);
-      await w(() => $('.lkl input')?.dataset.id === '55'); $('.lkl input').click(); await w(() => LK.vs && LK.pick);
+      await w(() => $('.lkl input')?.dataset.id === '55');
+      ok('结果里没有地址时按编号查', await web() === 'https://forge.sp-tarkov.com/mod/55' && !LK.pick);
+      $('.lkl input').click(); await w(() => LK.vs && LK.pick);
       ok('名称对不上时警告', /名称对不上/.test(txt('.dlg')));
       ok('版本要自己选', /没有识别出能对上的版本号/.test(txt('.dlg')) && $('[data-act=lk-ok]').disabled);
       set($('[data-bind="LK.q"]'), 'waypoints'); await w(() => !LK.load && $('.lkl input')?.dataset.id === '8');
