@@ -334,7 +334,11 @@ const toastBox = $('#toasts');
 let lastToast = { m: '', at: 0 };
 function placeToasts() {
   const foot = $('#foot').offsetHeight || 34;
-  toastBox.style.bottom = (foot + (LG.open ? LG.h : 0) + 14) + 'px';
+  let bottom = foot + (LG.open ? LG.h : 0) + 14;
+  // 压缩包的批量操作栏贴着底边时，提示放到它上面，不挡住按钮
+  const bar = $('.screen:not([hidden]) .act', APP)?.getBoundingClientRect(), app = APP.getBoundingClientRect();
+  if (bar?.height && bar.top < app.bottom - bottom && bar.bottom > app.bottom - bottom - toastBox.offsetHeight) bottom = Math.min(app.height - 120, Math.round(app.bottom - bar.top + 10));
+  toastBox.style.bottom = bottom + 'px';
 }
 function toast(msg, o = {}) {
   const k = o.k || 'ok', now = Date.now();
@@ -380,7 +384,11 @@ function openDlg(d) {
 }
 function drawDlg(d) {
   if (!d?.box?.isConnected) return;
+  const inside = d.box.contains(document.activeElement);
   morph(d.box, d.render());
+  // 刚点的按钮做完就消失或变灰时，焦点留在弹窗里，键盘才能接着用
+  const now = document.activeElement;
+  if (inside && d === topDlg() && (!d.box.contains(now) || now.disabled)) { d.box.tabIndex = -1; d.box.focus({ preventScroll: true }); }
   const h = d.box.querySelector('h2'); if (h) { h.id ||= 'dlg-h-' + DLG.indexOf(d); d.box.setAttribute('aria-labelledby', h.id); }
   d.box.className = 'dlg ' + (d.cls || '');
   syncIndIn(d.box);

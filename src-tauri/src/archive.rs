@@ -1429,6 +1429,8 @@ pub async fn install_to_project_filtered(
     })
     .await?;
 
+    let config_note = keep_replaced_configs(paths, project, &manifest, &old, &incoming, &targets).await?;
+
     let mut tx = InstallTx::begin(
         paths,
         install_tx::Plan {
@@ -1440,7 +1442,7 @@ pub async fn install_to_project_filtered(
             removals: stale.remove.iter().map(|(_, path)| path.clone()).collect(),
             prune: stale.prune.clone(),
             manifest: paths.manifest_dir(&project.id).join(format!("{manifest_id}.json")),
-            old_manifests: old.iter().map(|o| o.file.clone()).collect(),
+            old_manifests: old.iter().map(|o| o.file.clone()).filter(|f| !f.as_os_str().is_empty()).collect(),
         },
     )
     .await?;
@@ -1486,6 +1488,11 @@ pub async fn install_to_project_filtered(
         }
     };
 
+    // 这些模组项有清单了，不再需要单独记录的关联
+    let mut settled = crate::library::mod_keys(&manifest);
+    settled.extend(old.iter().filter(|o| o.file.as_os_str().is_empty()).flat_map(|o| crate::library::mod_keys(&o.manifest)));
+    crate::links::forget(paths, project, &settled).await;
+
     let mut notes = Vec::new();
     if !placement.kept_disabled.is_empty() {
         notes.push(format!("{} 当前是停用状态，已更新停用的文件，没有自动启用", brief(&placement.kept_disabled)));
@@ -1511,6 +1518,7 @@ pub async fn install_to_project_filtered(
         let list: Vec<String> = retained_files.iter().map(|f| format!("{}（{}）", f.path, f.reason)).collect();
         notes.push(format!("保留了 {} 个新版不再包含的旧文件：{}", list.len(), brief(&list)));
     }
+    notes.extend(config_note);
     if let Some(note) = profile_note {
         notes.push(note);
     }
@@ -1537,6 +1545,54 @@ pub async fn install_to_project_filtered(
         retained_files,
         note: notes.join("；"),
     })
+}
+
+/// 新版会覆盖同名的配置文件。用户改过的先复制一份到数据目录的 `config-backups\<端>\`，返回给用户看的说明。
+/// 备份不了就不安装：自动更新时没人盯着，不能悄悄丢掉用户的设置。
+async fn keep_replaced_configs(
+    paths: &Paths,
+    project: &Project,
+    manifest: &Value,
+    old: &[upgrade::OldVersion],
+    incoming: &Incoming,
+    targets: &[PathBuf],
+) -> AppResult<Option<String>> {
+    // 有安装记录的文件：安装时间之后没动过，说明还是模组自带的内容
+    let mut installed: HashMap<String, i64> = HashMap::new();
+    for version in old {
+        let time = version.manifest.get("installedAt").and_then(Value::as_str);
+        let Some(time) = time.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) else { continue };
+        for rel in version.files() {
+            let at = installed.entry(win_key(rel)).or_insert(0);
+            *at = (*at).max(time.timestamp_millis());
+        }
+    }
+    let dir = paths.data_dir.join("config-backups").join(&project.id).join(format!(
+        "{}-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        crate::util::sanitize_name(manifest["name"].as_str().unwrap_or(""))
+    ));
+    let mut kept = Vec::new();
+    for ((src, rel), target) in incoming.files.iter().zip(targets) {
+        if !upgrade::is_user_config(rel) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(target) else { continue };
+        let untouched = installed.get(&win_key(rel)).is_some_and(|at| install_tx::mtime_ms(&meta) <= at + 2_000);
+        if untouched || tokio::fs::read(target).await? == tokio::fs::read(src).await? {
+            continue;
+        }
+        let copy = dir.join(rel);
+        if let Some(parent) = copy.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::copy(target, &copy)
+            .await
+            .map_err(|err| AppError::new(format!("备份你改过的配置 {rel} 失败，没有安装: {err}")))?;
+        kept.push(rel.clone());
+    }
+    Ok((!kept.is_empty())
+        .then(|| format!("{} 个你改过的配置被新版覆盖，原文件已备份到 {}：{}", kept.len(), dir.display(), brief(&kept))))
 }
 
 /// 要写入的文件（来源，清单路径）与目录。清单路径相对游戏目录，按启用时的位置记录。
@@ -1609,8 +1665,7 @@ pub struct SidesReport {
     pub error: Option<String>,
 }
 
-/// 依次安装到各端。某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
-/// 每一端装没装上都写进结果。
+/// 依次安装到各端，每一端装同样的组件。
 pub async fn install_to_sides(
     paths: &Paths,
     analysis: &Analysis,
@@ -1620,10 +1675,24 @@ pub async fn install_to_sides(
     extra: &Value,
     component_filter: Option<&str>,
 ) -> SidesReport {
+    let targets: Vec<(Project, Option<&str>)> = targets.iter().map(|p| (p.clone(), component_filter)).collect();
+    install_to_each(paths, analysis, &targets, mod_name, archive_name, extra).await
+}
+
+/// 依次安装到各端，`targets` 为（端，只装哪一侧）。某一端失败时它自己会恢复原样，
+/// 后面的端不再安装，避免两端版本越差越远；每一端装没装上都写进结果。
+pub async fn install_to_each(
+    paths: &Paths,
+    analysis: &Analysis,
+    targets: &[(Project, Option<&str>)],
+    mod_name: &str,
+    archive_name: &str,
+    extra: &Value,
+) -> SidesReport {
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut first_error: Option<String> = None;
-    for project in targets {
+    for (project, component_filter) in targets {
         let mut row = json!({ "project": project.id, "projectId": project.id, "projectName": project.name });
         if first_error.is_some() {
             row["ok"] = json!(false);
@@ -1633,7 +1702,7 @@ pub async fn install_to_sides(
             rows.push(row);
             continue;
         }
-        match install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, component_filter)
+        match install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, *component_filter)
             .await
         {
             Ok(result) => {

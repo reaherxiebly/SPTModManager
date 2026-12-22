@@ -211,6 +211,7 @@ fn link_above(root: &Path, path: &Path) -> Option<PathBuf> {
 
 /// 将被本次安装取代的旧清单。
 pub struct OldVersion {
+    /// 清单文件。手动装的模组没有清单，`manifest` 是按现场文件合成的，这里为空
     pub file: PathBuf,
     pub manifest: Value,
 }
@@ -247,7 +248,7 @@ fn only_side(manifest: &Value, side: &str) -> bool {
         && strings(manifest, "files").all(|rel| is_server_rel(rel) == server)
 }
 
-async fn read_dir_manifests(dir: &Path) -> AppResult<Vec<(PathBuf, Value)>> {
+pub async fn read_dir_manifests(dir: &Path) -> AppResult<Vec<(PathBuf, Value)>> {
     use std::io::ErrorKind;
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
@@ -310,6 +311,9 @@ pub async fn old_versions(
     let mut manifests = read_dir_manifests(&paths.manifest_dir(&project.id)).await?;
     manifests.retain(|(_, m)| manifest_matches_project(m, Path::new(&project.path)));
     identify_by_download(paths, manifests.iter_mut().map(|(_, m)| m)).await;
+    let managed: HashSet<String> = manifests.iter().flat_map(|(_, m)| mod_keys(m)).collect();
+    let unmanaged = crate::links::unmanaged_versions(paths, project, forge_id, &managed).await;
+    manifests.extend(unmanaged.into_iter().map(|m| (PathBuf::new(), m)));
     for (file, manifest) in manifests {
         if manifest.get("forgeId").and_then(Value::as_u64) != Some(forge_id) {
             continue;
@@ -326,8 +330,10 @@ pub async fn old_versions(
 /// v2.16.0 及更早从压缩包列表安装时没有记下 Forge 编号，按下载记录补认。
 /// 只改读进内存的清单，安装成功后它们会被新清单取代，失败则保持原样。
 /// 要求：装的时候下载记录已经存在、压缩包至今没变过、清单里的模组项都来自这个压缩包。
-async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item = &mut Value>) {
-    let mut unknown: Vec<&mut Value> = manifests.filter(|m| !is_confirmed(m)).collect();
+pub async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item = &mut Value>) {
+    // 用户取消过关联的不再自动认回来
+    let unlinked = |m: &Value| m.get("forgeUnlinked").and_then(Value::as_bool) == Some(true);
+    let mut unknown: Vec<&mut Value> = manifests.filter(|m| !is_confirmed(m) && !unlinked(m)).collect();
     if unknown.is_empty() {
         return;
     }
@@ -360,7 +366,7 @@ async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item = &mu
 
 /// `forgeVersion` 只在从 Forge 下载安装或用户手动关联时写入；
 /// 只有 `forgeId` 的清单来自按名称匹配，可能匹配到别的模组。
-fn is_confirmed(manifest: &Value) -> bool {
+pub fn is_confirmed(manifest: &Value) -> bool {
     manifest.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
 }
 
@@ -534,6 +540,8 @@ pub async fn plan_stale(input: StaleInput<'_>) -> AppResult<StalePlan> {
             Some(("用户配置", true))
         } else if entry.is_none() {
             Some(("不在模组目录里，可能是游戏或其他工具的文件", true))
+        } else if !is_code(item.rel) && item.installed_at.is_none() {
+            Some(("没有安装记录，无法确认有没有改动过", true))
         } else if !is_code(item.rel) && modified() {
             Some(("安装后改动过", true))
         } else if link_above(root, &physical).is_some() {

@@ -23,6 +23,7 @@ mod instances;
 mod installer;
 mod jobs;
 mod library;
+mod links;
 mod localization;
 mod modlist;
 mod mods;
@@ -34,6 +35,7 @@ mod procs;
 mod profile_backup;
 mod server_probe;
 mod state;
+mod updates;
 mod upgrade;
 mod util;
 
@@ -127,6 +129,14 @@ pub fn run() {
             commands::forge_compat,
             commands::forge_icon,
             commands::forge_install,
+            commands::forge_search,
+            commands::mod_updates,
+            commands::mod_update_needs,
+            commands::mod_update,
+            commands::link_mod,
+            commands::unlink_mod,
+            commands::set_mod_auto_update,
+            commands::suggest_mod_links,
             commands::download_tasks,
             commands::download_cancel,
             commands::download_dismiss,

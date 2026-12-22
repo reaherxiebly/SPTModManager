@@ -504,7 +504,7 @@ ENTER.setup = opts => { if (opts?.method) SU.way = { existing: 'have', manual: '
 
 // ---------------- 设置 ----------------
 const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc: 'dir' };
-const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['log', '日志与上报'], ['look', '外观']];
+const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['upd', '模组更新'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
   const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录', archiveDir: '选择模组压缩包目录' }[k];
@@ -576,10 +576,15 @@ on('bak-restore', async el => {
   } catch (e) { log('恢复档案失败：' + e.message, 'err'); }
   finally { BAK.busy = false; await loadBackups(); }
 });
+on('upd-start', async el => {
+  const on = el.getAttribute('aria-checked') !== 'true';
+  el.setAttribute('aria-checked', String(on)); // 先滑过去，保存失败时 loadState 会改回来
+  await saveConfig({ checkModUpdates: on }, on ? '启动时会检查模组更新' : '启动时不再检查模组更新');
+});
 R.set = function renderSet() {
   const el = $('#scr-set');
   if (!D.state) return;
-  const s = D.state, F = hasFika(), d = { m: detected('main'), f: detected('headless') };
+  const s = D.state, F = hasFika(), d = { m: detected('main'), f: detected('headless') }, lkd = linkedItems();
   U.SEX = { disp: s.displayMode || '' };
   const net = SE.net, gh = net?.results?.find(x => /github\.com$/.test(x.host || ''));
   const netT = SE.nb ? '<small>正在测试，最长约 15 秒</small>' : SE.nerr ? `<small class="bad">${esc(SE.nerr)}</small>` : net ? `<small>${net.results.map(x => `${esc(x.name)} ${x.ok ? `<span class="ok"><span class="num">${x.ms}</span> ms</span>` : `<span class="bad">${esc(x.error || '连接失败')}</span>`}`).join('，')}${gh && !gh.ok ? '。连不上 GitHub 时大部分 Forge 模组会下载失败，建议填写代理或镜像' : net.results.every(x => x.ok) ? '，可以正常下载' : ''}${net.mode ? `（测试方式：${esc(net.mode)}）` : ''}</small>` : `<small>当前：${!s.downloadProxy ? '跟随系统代理' : /^direct$/i.test(s.downloadProxy) ? '直连' : '代理 ' + esc(s.downloadProxy)}${s.githubMirror ? '，已设置镜像' : ''}</small>`;
@@ -596,6 +601,9 @@ R.set = function renderSet() {
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${cur && newest && cmpVer(newest.version.split('.').map(Number), cur.split('.').map(Number)) > 0 ? `有新版本 <span class="num">${esc(newest.version)}</span>${seriesOf(newest.version) === seriesOf(cur) ? '，同系列内升级' : '，跨系列需要全新安装'}` : '安装新版本、换一个目录，或检查运行库'}</small></div><button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
   <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
+  <section id="set-upd" aria-labelledby="h-upd"><h2 id="h-upd">模组更新</h2><div class="pan">
+  <div class="opt"><div><b>启动时检查模组更新</b><small>只检查已经关联 Forge 的模组，<span class="num">6</span> 小时内检查过就不再联网</small></div>${sw(String(s.checkModUpdates !== false), 'upd-start', '启动时检查模组更新')}</div>
+  <div class="opt"><div><b>自动更新</b><small>已关联 <span class="num">${lkd.length}</span> 个模组，其中 <span class="num">${lkd.filter(it => it.links.some(l => l.auto)).length}</span> 个检查到新版本后会自动装好</small></div><button type="button" class="btn sm" data-act="up-open" data-tab="ok">管理…</button></div></div></section>
   <section id="set-bak" aria-labelledby="h-bak"><h2 id="h-bak">档案备份</h2><div class="pan">${bakRow('main')}${F ? bakRow('headless') : ''}</div></section>
   <section id="set-gfx" aria-labelledby="h-gfx"><h2 id="h-gfx">画面</h2><div class="pan">
   <div class="opt"><div><b>显示模式</b><small>选择后立即写入，下次启动主端生效，优先于快照</small></div>${sel('SEX.disp', [['', '跟随游戏内设置'], ['fullscreen', '独占全屏'], ['borderless', '无边框窗口化'], ['windowed', '窗口化']], s.displayMode || '', '显示模式')}</div>

@@ -246,7 +246,9 @@ R.lib = function renderLib() {
     const ins = (m.local?.installations || []).filter(i => i.state !== 'absent' && i.state !== 'unknown');
     const iv = ins.map(i => i.version).filter(Boolean)[0];
     const latest = m.latest?.version;
-    if (ins.length && iv && latest && cmpVer(latest.split('.').map(Number), iv.split('.').map(Number)) > 0) return `<span class="upd">可更新到 <span class="num">${esc(latest)}</span></span>`;
+    // 只有适配那一端 SPT 的新版本才算可以更新
+    const fit = [m.matchingVersion, m.latest].find(v => v?.version && ins.some(i => i.version && cmpModVer(v.version, i.version) > 0 && ['exact', 'series'].includes(compatLevel(v.compat, targetFamily(i.project)))));
+    if (fit) return `<span class="upd">可更新到 <span class="num">${esc(fit.version)}</span></span>`;
     if (ins.length) return `<span class="good">${ic('chk')}<span>已装${iv ? ` <span class="num">${esc(iv)}</span>` : ''}</span></span>`;
     const got = m.local?.downloads?.map(d => d.version)[0];
     if (got) return `已下载 <span class="num">${esc(got)}</span>`;
