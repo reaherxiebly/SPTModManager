@@ -184,9 +184,10 @@ pub fn recent_log_files(log_root: &Path, max_app: usize, max_crash: usize) -> (V
 /// 对日志、配置和报告文本做敏感信息脱敏。
 pub fn redact_sensitive(text: &str) -> String {
     static WIN_USER: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"(?i)([A-Z]:\\Users\\)([^\\/:*?<>|\r\n]+)").unwrap());
+        // JSON 文字里反斜杠是双写的，也要认；排除引号，路径以用户名结尾时不会吞掉后面的内容
+        Lazy::new(|| Regex::new(r#"(?i)([A-Z]:\\{1,2}Users\\{1,2})([^\\/:*?"<>|\r\n]+)"#).unwrap());
     static WIN_USER_FWD: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"(?i)([A-Z]:/Users/)([^\\/:*?<>|\r\n]+)").unwrap());
+        Lazy::new(|| Regex::new(r#"(?i)([A-Z]:/Users/)([^\\/:*?"<>|\r\n]+)"#).unwrap());
     static URL_CREDS: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"(?i)(https?|socks5h?)://([^:@\s/]+):([^@\s/]+)@").unwrap());
     static BEARER: Lazy<Regex> =
@@ -208,6 +209,7 @@ pub fn redact_sensitive(text: &str) -> String {
         let trimmed = profile.trim();
         if trimmed.len() > 3 {
             let escaped = trimmed.replace('\\', "/");
+            out = out.replace(&trimmed.replace('\\', r"\\"), r"C:\\Users\\<USER>");
             out = out.replace(trimmed, r"C:\Users\<USER>");
             out = out.replace(&escaped, "C:/Users/<USER>");
         }
@@ -251,6 +253,21 @@ mod tests {
         assert!(!out.contains("u:p@"), "should redact proxy creds in json: {out}");
         assert!(out.contains("ok=1"), "should keep harmless query param: {out}");
         assert!(out.contains("127.0.0.1:8080"), "should keep proxy host:port: {out}");
+    }
+
+    /// 交给 AI 的查询结果是 JSON 文字，反斜杠是双写的
+    #[test]
+    fn redacts_paths_inside_json_text() {
+        let raw = serde_json::json!({ "dir": r"C:\Users\Alice", "file": r"D:\Users\张 三\downloads\a.zip", "n": 1 }).to_string();
+        let out = redact_sensitive(&raw);
+        assert!(!out.contains("Alice") && !out.contains("张 三"), "{out}");
+        let back: serde_json::Value = serde_json::from_str(&out).expect("脱敏后仍是合法的 JSON");
+        assert_eq!(back["dir"], r"C:\Users\<USER>");
+        assert_eq!(back["file"], r"D:\Users\<USER>\downloads\a.zip");
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            let out = redact_sensitive(&serde_json::json!([format!(r"{home}\x")]).to_string());
+            assert_eq!(out, r#"["C:\\Users\\<USER>\\x"]"#);
+        }
     }
 
     #[test]

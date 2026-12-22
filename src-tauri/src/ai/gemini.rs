@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 fn part(p: &Part) -> Value {
     match p {
-        Part::Text { text } => json!({ "text": text }),
+        Part::Text { text, .. } => json!({ "text": text }),
         Part::Media { mime, data, .. } => json!({ "inlineData": { "mimeType": mime, "data": data } }),
     }
 }
@@ -46,12 +46,15 @@ pub fn build(req: &Req) -> Value {
             None => contents.push(json!({ "role": role, "parts": parts })),
         }
     };
+    // 只有原样回放的调用才带着 Gemini 自己的编号；别家的编号发过去和调用对不上
+    let mut native = false;
     for msg in req.messages {
         match msg {
             Msg::User { parts } => push("user", parts.iter().map(part).collect()),
             Msg::Assistant { raw: Some(raw), .. } if raw.tag == req.tag => {
                 // 从历史里打开的对话没有保存图片内容，带着空图片会被拒绝
                 let whole = |p: &&Value| p.get("inlineData").is_none_or(|d| d.get("data").is_some());
+                native = true;
                 push("model", raw.items.as_array().into_iter().flatten().filter(whole).cloned().collect())
             }
             Msg::Assistant { text, calls, .. } => {
@@ -60,6 +63,7 @@ pub fn build(req: &Req) -> Value {
                     parts.push(json!({ "text": text }));
                 }
                 parts.extend(calls.iter().map(|c| json!({ "functionCall": { "name": c.name, "args": c.args } })));
+                native = false;
                 push("model", parts);
             }
             Msg::Tool { results } => push(
@@ -70,7 +74,7 @@ pub fn build(req: &Req) -> Value {
                         let key = if r.error { "error" } else { "result" };
                         let mut response = json!({ "name": r.name, "response": { key: r.content } });
                         // 自己编的 id（见 finish）对方不认识，不带
-                        if !r.id.is_empty() && !r.id.starts_with("local_") {
+                        if native && !r.id.is_empty() && !r.id.starts_with("local_") {
                             response["id"] = json!(r.id);
                         }
                         json!({ "functionResponse": response })
@@ -145,9 +149,13 @@ fn signature(part: &Value) -> Option<&Value> {
 }
 
 impl Reader for GeminiReader {
-    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), String> {
-        if let Some(message) = super::http::error_text(data) {
-            return Err(message);
+    fn ended(&self) -> bool {
+        !self.stop.is_empty()
+    }
+
+    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), Refusal> {
+        if let Some(refusal) = super::http::refusal(data) {
+            return Err(refusal);
         }
         if let Some(u) = data.get("usageMetadata") {
             let n = |name: &str| u.get(name).and_then(Value::as_u64).unwrap_or(0);
@@ -180,8 +188,8 @@ impl Reader for GeminiReader {
                 emit(Event::Tool { name: call["name"].as_str().unwrap_or("").into() });
             }
             if let Some(inline) = part.get("inlineData") {
-                let get = |name: &str| inline.get(name).and_then(Value::as_str).unwrap_or("").to_string();
-                self.images.push(Image { mime: get("mimeType"), data: get("data") });
+                let get = |name: &str| inline.get(name).and_then(Value::as_str).unwrap_or("");
+                self.images.extend(image(get("mimeType"), get("data")));
             }
             // 连续的普通文字接成一段；带签名的单独保留
             let plain = |p: &Value| p.as_object().is_some_and(|m| m.len() == 1 && m.contains_key("text"));
@@ -222,6 +230,7 @@ impl Reader for GeminiReader {
             raw: Some(Raw { tag: tag.into(), items: json!(self.parts) }),
             usage: self.usage,
             stop: stop.into(),
+            cut: false,
         }
     }
 }

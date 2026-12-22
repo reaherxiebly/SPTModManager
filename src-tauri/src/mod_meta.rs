@@ -1,13 +1,14 @@
 //! 模组标签与说明译文：都是用户自己的整理结果，和模组文件无关，卸载或升级模组后仍然保留。
 //!
-//! 标签存在 `<data>/library/mod-meta.json`。每条记录带一组识别键：
-//! `f:<Forge ID>`（来源可靠）和 `k:<归一化后的模组项名>`，任何一个对得上就算同一个模组，
-//! 所以升级、改名或后来才关联到模组库的模组都能认出来。
+//! 标签存在 `<data>/library/mod-meta.json`。每条记录对应一个模组，带一组识别键：
+//! `f:<Forge ID>`（来源可靠的才有）、`k:<归一化后的组件名>`、`a:<小写的压缩包文件名>`。
+//! 哪个模组对应哪条记录由界面判断（public/tags.js 的 `tagEntries`），操作时用记录编号指明，
+//! 这里只在没有编号时按 Forge ID 或完全相同的组件兜底，不会把几个模组的记录混在一起。
 //! 译文存在 `<data>/translations/`：索引里是简介和说明的原文指纹，说明正文单独成文件。
 
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
-use crate::util::{norm_key, now_iso, read_json_safe, uid, write_json_atomic};
+use crate::util::{load_json, norm_key, now_iso, read_json_safe, uid, write_json_atomic};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -20,7 +21,7 @@ static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 /// 与界面的 `tc-*` 样式一一对应
 const COLORS: [&str; 8] = ["g", "b", "v", "r", "o", "y", "t", "s"];
 const MAX_NAME: usize = 24;
-const MAX_KEYS: usize = 60;
+const MAX_KEYS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tag {
@@ -33,9 +34,21 @@ pub struct Tag {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Entry {
+    pub id: String,
     pub keys: Vec<String>,
     pub name: String,
     pub tags: Vec<String>,
+}
+
+/// 界面传来的一个模组。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    /// 界面认出来的记录编号；没有就是还没打过标签
+    #[serde(rename = "ref")]
+    pub entry: String,
+    pub keys: Vec<String>,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -56,18 +69,32 @@ fn clean_name(name: &str) -> AppResult<String> {
     Ok(name)
 }
 
+/// 归一化后什么都不剩的名字（只有俄文、假名、韩文）退回用小写原名。
+fn plain_key(name: &str) -> Option<String> {
+    let key = norm_key(name);
+    if !key.is_empty() {
+        return Some(key);
+    }
+    let name = name.trim().to_lowercase();
+    name.chars().any(char::is_alphanumeric).then_some(name)
+}
+
 fn clean_keys(keys: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in keys {
         let key = match key.split_once(':') {
-            Some(("f", id)) if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) => key.clone(),
-            Some(("k", name)) if !norm_key(name).is_empty() => format!("k:{}", norm_key(name)),
-            _ => continue,
+            Some(("f", id)) if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) => Some(key.clone()),
+            Some(("k", name)) => plain_key(name).map(|name| format!("k:{name}")),
+            // 压缩包名不归一化：只有俄文、假名的名字归一化后只剩扩展名，会全部撞在一起
+            Some(("a", name)) => Some(name.trim().to_lowercase()).filter(|n| n.chars().any(char::is_alphanumeric)).map(|n| format!("a:{n}")),
+            _ => None,
         };
-        if !out.contains(&key) {
+        if let Some(key) = key.filter(|k| !out.contains(k)) {
             out.push(key);
         }
     }
+    // 组件特别多时先保住来源编号和压缩包名
+    out.sort_by_key(|k| k.starts_with("k:"));
     out.truncate(MAX_KEYS);
     out
 }
@@ -76,12 +103,8 @@ fn forge_key(keys: &[String]) -> Option<&String> {
     keys.iter().find(|k| k.starts_with("f:"))
 }
 
-/// 是否同一个模组。两边都有 Forge ID 时只认 ID：不同模组可能装出同名文件夹。
-fn same_mod(a: &[String], b: &[String]) -> bool {
-    match (forge_key(a), forge_key(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => a.iter().any(|k| b.contains(k)),
-    }
+fn part_keys(keys: &[String]) -> std::collections::BTreeSet<&String> {
+    keys.iter().filter(|k| k.starts_with("k:")).collect()
 }
 
 impl Meta {
@@ -136,7 +159,7 @@ impl Meta {
     }
 
     /// 撤销删除：标签放回原来的位置，再给原来的模组加回去。
-    pub fn restore(&mut self, tag: Tag, index: usize, items: &[Entry]) -> AppResult<()> {
+    pub fn restore(&mut self, tag: Tag, index: usize, items: &[Item]) -> AppResult<()> {
         if self.tags.iter().any(|t| t.id == tag.id) || self.name_taken(&tag.name, "").is_some() {
             return Err(AppError::new(format!("已经有「{}」这个标签了", tag.name)));
         }
@@ -146,39 +169,51 @@ impl Meta {
         self.assign(items, std::slice::from_ref(&id), &[])
     }
 
+    /// 这个模组对应哪条记录。
+    fn find_entry(&self, item: &Item, keys: &[String]) -> Option<usize> {
+        let by = |test: &dyn Fn(&Entry) -> bool| self.mods.iter().position(test);
+        if let Some(index) = by(&|e| !item.entry.is_empty() && e.id == item.entry) {
+            return Some(index);
+        }
+        let forge = forge_key(keys);
+        if let Some(index) = forge.and_then(|f| by(&|e| forge_key(&e.keys) == Some(f))) {
+            return Some(index);
+        }
+        let parts = part_keys(keys);
+        by(&|e| {
+            let clash = matches!((forge, forge_key(&e.keys)), (Some(a), Some(b)) if a != b);
+            !clash && !parts.is_empty() && part_keys(&e.keys) == parts
+        })
+    }
+
     /// 给一批模组加上 / 去掉标签。
-    pub fn assign(&mut self, items: &[Entry], add: &[String], remove: &[String]) -> AppResult<()> {
+    pub fn assign(&mut self, items: &[Item], add: &[String], remove: &[String]) -> AppResult<()> {
         for id in add {
             self.find_tag(id)?;
         }
-        for item in items {
-            let keys = clean_keys(&item.keys);
-            if keys.is_empty() {
-                continue;
-            }
-            // 可能有多条记录都对得上（先按文件名记过，后来又关联到模组库），合并成一条
-            let mut merged = Entry { keys, name: item.name.clone(), tags: Vec::new() };
-            let mut rest = Vec::with_capacity(self.mods.len());
-            for entry in self.mods.drain(..) {
-                if same_mod(&entry.keys, &merged.keys) {
-                    merged.tags.extend(entry.tags);
-                    for key in entry.keys {
-                        if !merged.keys.contains(&key) && merged.keys.len() < MAX_KEYS {
-                            merged.keys.push(key);
-                        }
-                    }
-                } else {
-                    rest.push(entry);
+        let items: Vec<(&Item, Vec<String>)> = items.iter().map(|i| (i, clean_keys(&i.keys))).collect();
+        if let Some((item, _)) = items.iter().find(|(_, keys)| keys.is_empty()) {
+            return Err(AppError::new(format!("「{}」没有可以识别的名称，打不了标签", item.name)));
+        }
+        for (item, mut keys) in items {
+            let found = self.find_entry(item, &keys);
+            let mut entry = found.map(|i| self.mods.remove(i)).unwrap_or_else(|| Entry { id: uid(), ..Default::default() });
+            // 组件名以现在的为准；以前的来源编号和压缩包名留着，旧压缩包还在目录里时也认得出
+            let known = !part_keys(&keys).is_empty();
+            for key in entry.keys {
+                let keep = if key.starts_with("f:") { forge_key(&keys).is_none() } else { key.starts_with("a:") || !known };
+                if keep && !keys.contains(&key) && keys.len() < MAX_KEYS {
+                    keys.push(key);
                 }
             }
-            merged.tags.extend(add.iter().cloned());
-            merged.tags.retain(|t| !remove.contains(t));
+            let mut tags = std::mem::take(&mut entry.tags);
+            tags.extend(add.iter().cloned());
+            tags.retain(|t| !remove.contains(t));
             // 按标签列表的顺序存，界面上每个模组的标签顺序一致
-            merged.tags = self.tags.iter().filter(|t| merged.tags.contains(&t.id)).map(|t| t.id.clone()).collect();
-            if !merged.tags.is_empty() {
-                rest.push(merged);
+            let tags: Vec<String> = self.tags.iter().filter(|t| tags.contains(&t.id)).map(|t| t.id.clone()).collect();
+            if !tags.is_empty() {
+                self.mods.push(Entry { id: entry.id, keys, name: item.name.clone(), tags });
             }
-            self.mods = rest;
         }
         Ok(())
     }
@@ -192,7 +227,7 @@ impl Meta {
                 .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
                 .unwrap_or_default()
         };
-        let items = || -> AppResult<Vec<Entry>> {
+        let items = || -> AppResult<Vec<Item>> {
             Ok(serde_json::from_value(body.get("items").cloned().unwrap_or_else(|| json!([])))?)
         };
         let id = text("id").unwrap_or("");
@@ -220,28 +255,18 @@ fn meta_file(paths: &Paths) -> PathBuf {
     paths.data_dir.join("library").join("mod-meta.json")
 }
 
-/// 读取标签数据。文件损坏时先留一份备份再当作空的，不直接覆盖用户的整理结果。
-async fn load_meta(paths: &Paths) -> Meta {
-    let file = meta_file(paths);
-    let Ok(bytes) = tokio::fs::read(&file).await else { return Meta::default() };
-    match serde_json::from_slice(&bytes) {
-        Ok(meta) => meta,
-        Err(err) => {
-            crate::applog::warn("tags", format!("标签文件读不出来，已另存为 mod-meta.bad.json: {err}"));
-            let _ = tokio::fs::copy(&file, file.with_file_name("mod-meta.bad.json")).await;
-            Meta::default()
-        }
-    }
+async fn load_meta(paths: &Paths) -> AppResult<Meta> {
+    load_json(&meta_file(paths), "标签").await
 }
 
 pub async fn tags(paths: &Paths) -> AppResult<Value> {
     let _guard = LOCK.lock().await;
-    Ok(serde_json::to_value(load_meta(paths).await)?)
+    Ok(serde_json::to_value(load_meta(paths).await?)?)
 }
 
 pub async fn tags_apply(paths: &Paths, body: &Value) -> AppResult<Value> {
     let _guard = LOCK.lock().await;
-    let mut meta = load_meta(paths).await;
+    let mut meta = load_meta(paths).await?;
     let created = meta.apply(body)?;
     let mut value = serde_json::to_value(&meta)?;
     write_json_atomic(meta_file(paths), &value).await?;
@@ -264,18 +289,15 @@ fn valid_id(id: &str) -> AppResult<&str> {
     Ok(id)
 }
 
-async fn load_index(paths: &Paths) -> Map<String, Value> {
-    match read_json_safe(translation_dir(paths).join("index.json")).await {
-        Some(Value::Object(map)) => map,
-        _ => Map::new(),
-    }
+async fn load_index(paths: &Paths) -> AppResult<Map<String, Value>> {
+    load_json(&translation_dir(paths).join("index.json"), "译文").await
 }
 
 /// 译文索引：`{ <forgeId>: { teaser: {h, text, model, at}, description: {h, model, at} } }`。
 /// `h` 是界面算出来的原文指纹，原文更新后对不上就提示重新翻译。
 pub async fn translations(paths: &Paths) -> AppResult<Value> {
     let _guard = LOCK.lock().await;
-    Ok(Value::Object(load_index(paths).await))
+    Ok(Value::Object(load_index(paths).await?))
 }
 
 /// 某个模组说明的译文正文。
@@ -287,7 +309,7 @@ pub async fn translation_text(paths: &Paths, id: &str) -> AppResult<Value> {
 /// 保存一批译文：`{ model, items: [{ id, teaser?: {h, text}, description?: {h, text} }] }`。
 pub async fn save_translations(paths: &Paths, body: &Value) -> AppResult<Value> {
     let _guard = LOCK.lock().await;
-    let mut index = load_index(paths).await;
+    let mut index = load_index(paths).await?;
     let model = body.get("model").and_then(Value::as_str).unwrap_or("");
     let at = now_iso();
     for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
@@ -316,13 +338,14 @@ pub async fn save_translations(paths: &Paths, body: &Value) -> AppResult<Value> 
 mod tests {
     use super::*;
 
-    fn item(keys: &[&str]) -> Entry {
-        Entry { keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() }
+    fn item(keys: &[&str]) -> Item {
+        Item { keys: keys.iter().map(|k| k.to_string()).collect(), name: keys.join("+"), ..Default::default() }
     }
 
     fn tags_of(meta: &Meta, keys: &[&str]) -> Vec<String> {
-        let keys = clean_keys(&item(keys).keys);
-        let ids = meta.mods.iter().find(|e| same_mod(&e.keys, &keys)).map(|e| e.tags.clone()).unwrap_or_default();
+        let item = item(keys);
+        let index = meta.find_entry(&item, &clean_keys(&item.keys));
+        let ids = index.map(|i| meta.mods[i].tags.clone()).unwrap_or_default();
         ids.iter().filter_map(|id| meta.tags.iter().find(|t| &t.id == id)).map(|t| t.name.clone()).collect()
     }
 
@@ -333,7 +356,7 @@ mod tests {
         let ai = meta.create(" AI  行为 ", "").unwrap();
         assert_eq!(meta.tags[1].name, "AI 行为");
         assert_ne!(meta.tags[1].color, "r", "没指定颜色时避开已用过的");
-        // 先按文件名打标签，后来关联到模组库（多了 Forge ID），两条合成一条
+        // 先按文件名打标签，后来关联到模组库（多了 Forge ID），还是同一条
         meta.assign(&[item(&["k:SAIN.dll"])], std::slice::from_ref(&ai), &[]).unwrap();
         meta.assign(&[item(&["f:791", "k:sain"])], std::slice::from_ref(&combat), &[]).unwrap();
         assert_eq!(meta.mods.len(), 1);
@@ -342,6 +365,29 @@ mod tests {
         assert_eq!(tags_of(&meta, &["f:791", "k:sain-next"]).len(), 2);
         // 同名文件夹但来源不同，不是同一个模组
         assert!(tags_of(&meta, &["f:999", "k:sain"]).is_empty());
+        // 还没分析的压缩包只有文件名；界面认出记录后按编号更新，组件名补进来，文件名留着
+        meta.assign(&[item(&["a:WTT-Armory-1.2.3.zip"])], std::slice::from_ref(&ai), &[]).unwrap();
+        let entry = meta.mods.last().unwrap().id.clone();
+        let known = Item { entry: entry.clone(), ..item(&["a:WTT-Armory-1.2.3.zip", "k:wttarmory"]) };
+        meta.assign(&[known], std::slice::from_ref(&combat), &[]).unwrap();
+        assert_eq!(tags_of(&meta, &["k:wttarmory"]).len(), 2);
+        assert_eq!((meta.mods.len(), &meta.mods[1].id), (2, &entry));
+    }
+
+    #[test]
+    fn a_bundle_does_not_mix_up_the_tags_of_its_parts() {
+        let mut meta = Meta::default();
+        let ids: Vec<String> = ["AI", "界面", "战斗", "整合"].iter().map(|n| meta.create(n, "").unwrap()).collect();
+        for (key, id) in ["k:sain", "k:uifixes", "k:realism"].iter().zip(&ids) {
+            meta.assign(&[item(&[key])], std::slice::from_ref(id), &[]).unwrap();
+        }
+        let bundle = ["k:sain", "k:uifixes", "k:realism"];
+        meta.assign(&[item(&bundle)], &ids[3..], &[]).unwrap();
+        assert_eq!(meta.mods.len(), 4);
+        assert_eq!(tags_of(&meta, &["k:sain"]), ["AI"]);
+        assert_eq!(tags_of(&meta, &bundle), ["整合"]);
+        meta.assign(&[item(&bundle)], &[], &ids[3..]).unwrap();
+        assert_eq!((meta.mods.len(), tags_of(&meta, &["k:realism"])), (3, vec!["战斗".to_string()]));
     }
 
     #[test]
@@ -373,6 +419,10 @@ mod tests {
         assert!(meta.assign(&[item(&["k:x"])], &["不存在".into()], &[]).is_err());
         assert!(meta.apply(&json!({ "op": "?" })).is_err());
         assert!(clean_keys(&item(&["f:12a", "k:--", "x:1", "f:"]).keys).is_empty());
+        assert!(meta.assign(&[item(&["k:--"])], std::slice::from_ref(&other), &[]).is_err(), "认不出的要说明，不能假装成功");
+        assert_eq!(clean_keys(&item(&["k:x", "a:Оружие.ZIP", "a:Броня.zip"]).keys), ["a:оружие.zip", "a:броня.zip", "k:x"]);
+        meta.assign(&[item(&["k:Русификатор"])], std::slice::from_ref(&other), &[]).unwrap();
+        assert_eq!(tags_of(&meta, &["k:русификатор"]), ["别的"]);
     }
 
     #[tokio::test]
@@ -395,6 +445,10 @@ mod tests {
         let made = tags_apply(&paths, &json!({ "op": "create", "name": "任务" })).await.unwrap();
         assert_eq!(made["created"], made["tags"][0]["id"]);
         assert_eq!(tags(&paths).await.unwrap()["tags"], made["tags"]);
+        // 文件损坏时另存一份再继续
+        std::fs::write(meta_file(&paths), "[").unwrap();
+        assert_eq!(tags(&paths).await.unwrap()["tags"], json!([]));
+        assert!(root.join("data/library/mod-meta.bad.json").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
