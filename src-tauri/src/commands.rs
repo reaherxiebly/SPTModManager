@@ -19,12 +19,15 @@ use crate::forge_ops::{
 };
 use crate::headless::headless_issues as collect_headless_issues;
 use crate::jobs::job_status;
+use crate::library::{link_of, record_of};
+use crate::links;
 use crate::monitor::{operate, process_status, runtime_context};
 use crate::prefs;
 use crate::server_probe::{
     probe_tcp, resolve_launch_spec, server_log_files, server_ready, server_state_error,
     spawn_detached, spawn_hidden_console, ServerSession,
 };
+use crate::source::{Link, Source};
 use crate::state::AppState;
 use crate::util::{
     assert_inside, is_under, norm_key, now_iso, path_exists, read_json_safe, rmrf,
@@ -75,6 +78,7 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "displayMode": config.display_mode,
         "downloadProxy": config.download_proxy,
         "githubMirror": config.github_mirror,
+        "checkModUpdates": config.check_mod_updates,
         "main": main.map(|d| json!({ "path": config.main_path, "detected": d })),
         "headless": headless.map(|d| json!({ "path": config.headless_path, "detected": d })),
         "recoveryNotices": state.recovery.take(),
@@ -149,6 +153,9 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
     }
     if let Some(value) = body.get("githubMirror").and_then(|v| v.as_str()) {
         config.github_mirror = crate::download::normalize_mirror(value)?;
+    }
+    if let Some(value) = body.get("checkModUpdates").and_then(|v| v.as_bool()) {
+        config.check_mod_updates = value;
     }
     save_config(&state.paths, &config).await?;
     state.net.apply(crate::download::settings_from_config(&config));
@@ -293,6 +300,8 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
     }
 
     let manifest_dir = state.paths.manifest_dir(&target.id);
+    let mod_links = links::read_end(&state.paths, &target).await?;
+    let auto = links::auto_ids(&state.paths).await;
     let mut manifests = Vec::new();
     let mut key_index: HashMap<String, Value> = HashMap::new();
     if manifest_dir.exists() {
@@ -314,6 +323,8 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
                     "compat": manifest.get("compat").map(|c| compat_label(serde_json::from_value(c.clone()).ok().as_ref())),
                     "forgeId": manifest.get("forgeId").cloned().unwrap_or(Value::Null),
                     "forgeName": manifest.get("forgeName").cloned().unwrap_or(json!("")),
+                    "forgeVersion": manifest.get("forgeVersion").cloned().unwrap_or(json!("")),
+                    "github": manifest.get("githubRepo").cloned().unwrap_or(json!("")),
                     "depFor": manifest.get("depFor").cloned().unwrap_or(Value::Null),
                     "dependencies": manifest.get("dependencies").cloned().unwrap_or(json!([])),
                 }));
@@ -340,6 +351,15 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
         } else {
             row["otherEnd"] = Value::Null;
         }
+        // 确认过的来源；只按名称匹配到的不算
+        let scanned = row.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        row["link"] = mod_links
+            .find(&component, &key, &scanned)
+            .map(|link| {
+                let auto = auto.contains(&link.id);
+                json!({ "id": link.id, "name": link.name, "version": link.version, "file": link.file, "auto": auto })
+            })
+            .unwrap_or(Value::Null);
         if let Some(manifest) = key_index.get(&format!("{component}Keys:{}", key.to_lowercase())) {
             row["managed"] = json!(true);
             for field in ["version", "author"] {
@@ -477,20 +497,24 @@ pub async fn uninstall_mod(
         if body["projectPath"].as_str() != Some(project.path.as_str()) {
             return Err(AppError::new("目标目录已变化，请刷新列表"));
         }
-        return crate::mods::uninstall_component(
+        let (component, key) = (body["component"].as_str().unwrap_or(""), body["key"].as_str().unwrap_or(""));
+        let result = crate::mods::uninstall_component(
             &state.paths,
             &project,
-            body["component"].as_str().unwrap_or(""),
-            body["key"].as_str().unwrap_or(""),
+            component,
+            key,
             body["enabled"].as_bool().ok_or_else(|| AppError::new("缺少组件状态"))?,
             body["managed"].as_bool().ok_or_else(|| AppError::new("缺少清单状态"))?,
-        ).await;
+        ).await?;
+        links::forget(&state.paths, &project, &[links::item_key(component, key)].into()).await;
+        return Ok(result);
     }
     let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("");
     let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
     let res = crate::mods::uninstall_mod(&state.paths, &project, component, key).await;
     match &res {
         Ok(v) => {
+            links::forget(&state.paths, &project, &[links::item_key(component, key)].into()).await;
             let n = v.get("removed").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
             crate::applog::info("mods", format!("已卸载模组: {} {}/{} (删除 {} 项)", project.id, component, key, n));
         }
@@ -514,12 +538,15 @@ pub async fn batch_uninstall(
         let key = item.get("key").and_then(|v| v.as_str()).unwrap_or("");
         let component = item.get("component").and_then(|v| v.as_str()).unwrap_or("");
         match crate::mods::uninstall_mod(&state.paths, &project, component, key).await {
-            Ok(value) => results.push(json!({
-                "key": key,
-                "ok": true,
-                "removed": value.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
-                "profileBackup": value.get("profileBackup").cloned().unwrap_or(Value::Null),
-            })),
+            Ok(value) => {
+                links::forget(&state.paths, &project, &[links::item_key(component, key)].into()).await;
+                results.push(json!({
+                    "key": key,
+                    "ok": true,
+                    "removed": value.get("removed").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                    "profileBackup": value.get("profileBackup").cloned().unwrap_or(Value::Null),
+                }));
+            }
             Err(err) => {
                 crate::applog::error("mods", format!("批量卸载失败: {} {}/{}: {}", project.id, component, key, err.error));
                 results.push(json!({ "key": key, "ok": false, "error": err.error }));
@@ -775,11 +802,15 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             })
             .unwrap_or_default();
         summary["rootKeys"] = json!(root_keys);
+        // 从 GitHub 下载或手动关联过的，重新分析后仍然记得
+        let downloads = state.library.downloads(&config.archive_dir).await;
+        let github = record_of(&downloads, &name).and_then(link_of).filter(|l| l.id.forge_id().is_none());
         let result = json!({
             "name": name,
             "analysis": summary,
             "installed": installed,
-            "forge": forge,
+            "forge": if github.is_some() { Value::Null } else { forge },
+            "github": github.map(|l| json!({ "id": l.id, "name": l.name, "version": l.version, "file": l.file })),
         });
         let _ = state.library.analysis(&file, Some(result.clone())).await;
         Ok(result)
@@ -1017,13 +1048,7 @@ pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> A
             }
         }
     }
-    let mut extra = json!({});
-    if let Some(forge_id) = body.get("forgeId").and_then(|v| v.as_str()) {
-        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
-            extra["forgeId"] = json!(forge_id);
-            extra["forgeName"] = json!(body.get("forgeName").and_then(|v| v.as_str()).unwrap_or(""));
-        }
-    }
+    let extra = confirmed_source(&body);
     let report = install_to_sides(
         &state.paths,
         &analysis,
@@ -1233,7 +1258,7 @@ pub async fn forge_dependencies(
 #[tauri::command]
 pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = mod_id_of(&body, "id").map(|id| id.to_string()).unwrap_or_default();
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let versions = state.forge.versions(&id).await?;
     let found = versions
@@ -1265,7 +1290,8 @@ pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> A
 #[tauri::command]
 pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let source = source_of(&body, "id").ok_or_else(|| AppError::new("无效的模组 ID"))?;
+    let id = source.to_string();
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if name != Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
@@ -1273,13 +1299,15 @@ pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) 
     {
         return Err(AppError::new("无效的本地压缩包名称"));
     }
-    if !state
-        .forge
-        .versions(&id)
-        .await?
-        .iter()
-        .any(|v| v.get("version").and_then(|x| x.as_str()) == Some(&version))
-    {
+    // GitHub 的版本号是从发布里认出来的，界面只给出认到的那些，不再查一次
+    let known = match &source {
+        Source::GitHub(_) => !version.is_empty(),
+        Source::Forge(_) => {
+            let versions = state.forge.versions(&id).await?;
+            versions.iter().any(|v| v.get("version").and_then(|x| x.as_str()) == Some(&version))
+        }
+    };
+    if !known {
         return Err(AppError::new("未找到发布版本"));
     }
     let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
@@ -1317,6 +1345,13 @@ pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) 
         // 一致 → 直接关联；不一致 → 返回分析结果由前端询问；force → 仍按用户选择关联。
         let mod_name = body.get("modName").and_then(|v| v.as_str()).unwrap_or("");
         let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+        let link = Link {
+            id: source.clone(),
+            name: mod_name.to_string(),
+            version: version.clone(),
+            file: text_of(&body, "file").to_string(),
+        };
+        let github = source.forge_id().is_none();
         let consistent = archive_matches_forge(&analysis, &name, mod_name, &version);
         if !consistent && !force {
             return Ok::<Value, AppError>(json!({
@@ -1334,19 +1369,21 @@ pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) 
                     "name": name,
                     "analysis": summary,
                     "installed": installed,
-                    "forge": {
-                        "id": id.parse::<u64>().unwrap_or(0),
+                    "forge": if github { Value::Null } else { json!({
+                        "id": link.id,
                         "name": if mod_name.is_empty() { analysis.name.clone() } else { mod_name.to_string() },
                         "confidence": "manual",
                         "latestVersion": version,
-                    },
+                    }) },
+                    "github": github.then(|| json!({ "id": link.id, "name": link.name, "version": version, "file": link.file })),
                 })),
             )
             .await;
-        let _ = state
-            .library
-            .remember(&config.archive_dir, &id, &version, &file)
-            .await;
+        if github {
+            let _ = state.library.remember_file(&config.archive_dir, &link, &name, &file).await;
+        } else {
+            let _ = state.library.remember(&config.archive_dir, &id, &version, &file).await;
+        }
         for project in list_projects(&config) {
             for manifest in crate::mods::read_manifests(&state.paths, &project.id).await {
                 let archive = manifest.get("archive").and_then(|v| v.as_str()).unwrap_or("");
@@ -1361,8 +1398,8 @@ pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) 
                     continue;
                 }
                 let mut updated = manifest.clone();
-                updated["forgeId"] = json!(id.parse::<u64>().unwrap_or(0));
-                updated["forgeVersion"] = json!(version);
+                let named = Link::of_manifest(&manifest).filter(|old| mod_name.is_empty() && old.id == link.id);
+                Link { name: named.map(|old| old.name).unwrap_or_else(|| link.name.clone()), ..link.clone() }.write(&mut updated);
                 updated["projectPath"] = json!(crate::util::normalize_path(Path::new(&project.path)).to_string_lossy());
                 let id_value = manifest.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 if !id_value.is_empty() {
@@ -1457,7 +1494,7 @@ pub async fn forge_icon(state: tauri::State<'_, AppState>, url: String) -> AppRe
 #[tauri::command]
 pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let id = mod_id_of(&body, "id").map(|id| id.to_string()).unwrap_or_default();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::new("无效的模组 ID"));
     }
@@ -1505,10 +1542,8 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
         }
     }
     let mut extra = json!({});
-    if let Some(dep_for) = body.get("depFor") {
-        if dep_for.get("id").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).unwrap_or(false) {
-            extra["depFor"] = dep_for.clone();
-        }
+    if let Some((dep_for, parent)) = body.get("depFor").and_then(|d| Some((d, mod_id_of(d, "id")?))) {
+        extra["depFor"] = json!({ "id": parent.to_string(), "name": text_of(dep_for, "name") });
     }
 
     let key = format!("{id}:{version}");
@@ -1630,6 +1665,202 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
     .await;
     state.forge.end_install(&key).await;
     result
+}
+
+// ---------------------------------------------------------------- 模组更新与关联
+
+fn text_of<'a>(value: &'a Value, field: &str) -> &'a str {
+    value.get(field).and_then(Value::as_str).unwrap_or("")
+}
+
+/// 界面传来的模组编号。界面不解释编号，拿到什么就传回什么：可能是数字，也可能是字符串。
+fn mod_id_of(value: &Value, field: &str) -> Option<u64> {
+    let id = value.get(field)?;
+    id.as_u64().or_else(|| id.as_str()?.parse().ok()).filter(|id| *id > 0)
+}
+
+/// 同上，也可能是 GitHub 来源。
+fn source_of(value: &Value, field: &str) -> Option<Source> {
+    value.get(field).and_then(Source::of_value)
+}
+
+/// 安装确认窗口里选好的来源。编号和版本都有才算用户确认过，否则不记，免得把按名称匹配到的当成真的。
+fn confirmed_source(body: &Value) -> Value {
+    let (name, version) = (text_of(body, "forgeName").to_string(), text_of(body, "forgeVersion").to_string());
+    match source_of(body, "forgeId") {
+        Some(Source::Forge(id)) if !version.is_empty() => {
+            json!({ "forgeId": id.to_string(), "forgeName": name, "forgeVersion": version })
+        }
+        Some(id) if !version.is_empty() => Link { id, name, version, file: text_of(body, "forgeFile").to_string() }.fields(),
+        _ => json!({}),
+    }
+}
+
+fn list_of<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+    value.get(field).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+}
+
+fn link_targets(config: &Config, body: &Value) -> AppResult<Vec<links::Target>> {
+    list_of(body, "items")
+        .iter()
+        .map(|item| {
+            let component = text_of(item, "component");
+            if !["server", "client", "patcher"].contains(&component) {
+                return Err(AppError::new("未知组件类型"));
+            }
+            Ok(links::Target {
+                project: require_project(config, text_of(item, "project"))?,
+                component: component.to_string(),
+                key: text_of(item, "key").to_string(),
+            })
+        })
+        .collect()
+}
+
+/// 对照 Forge 和 GitHub 检查已关联的模组。`maxAge`（分钟）以内查过的不再联网，0 表示重新查。
+#[tauri::command]
+pub async fn mod_updates(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let minutes = body.get("maxAge").and_then(Value::as_i64).unwrap_or(0).clamp(0, 7 * 24 * 60);
+    crate::updates::check(&state.paths, &config, &state.forge, &state.github, minutes * 60_000).await
+}
+
+/// 要更新的这些模组还缺哪些前置。
+#[tauri::command]
+pub async fn mod_update_needs(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let wanted: Vec<(u64, String, String)> = list_of(&body, "items")
+        .iter()
+        .filter_map(|i| Some((mod_id_of(i, "id")?, text_of(i, "version").to_string(), text_of(i, "project").to_string())))
+        .collect();
+    let (needs, unknown) = crate::updates::missing_dependencies(&state.paths, &config, &state.forge, &wanted).await?;
+    Ok(json!({ "needs": needs, "unknown": unknown }))
+}
+
+/// 更新一个模组：body 为 { id, ends: [{ project, version }] }。
+#[tauri::command]
+pub async fn mod_update(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let id = source_of(&body, "id").ok_or_else(|| AppError::new("无效的模组 ID"))?;
+    let mut ends = Vec::new();
+    for end in list_of(&body, "ends") {
+        let version = text_of(end, "version");
+        if version.is_empty() {
+            return Err(AppError::new("没有指定要更新到的版本"));
+        }
+        ends.push((require_project(&config, text_of(end, "project"))?, version.to_string()));
+    }
+    if ends.is_empty() {
+        return Err(AppError::new("未选择安装目标"));
+    }
+    ensure_stopped(&state, &config, "再更新模组").await?;
+    let key = format!("update:{id}");
+    state.forge.begin_install(&key).await?;
+    let result =
+        crate::updates::update(&state.paths, &config, &state.forge, &state.github, &state.library, &id, &ends).await;
+    state.forge.end_install(&key).await;
+    match &result {
+        Ok(value) => crate::applog::info("updates", format!("已更新模组 {id} 到 {}", text_of(value, "version"))),
+        Err(err) => crate::applog::error("updates", format!("更新模组 {id} 失败: {}", err.error)),
+    }
+    result
+}
+
+/// 把已安装的模组关联到来源：body 为 { items: [{ project, component, key }], id, name, version, file, auto }。
+#[tauri::command]
+pub async fn link_mod(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let targets = link_targets(&config, &body)?;
+    let text = |field: &str| text_of(&body, field).to_string();
+    let id = source_of(&body, "id").ok_or_else(|| AppError::new("无效的模组 ID"))?;
+    let link = Link { id, name: text("name"), version: text("version"), file: text("file") };
+    links::link(&state.paths, &targets, &link).await?;
+    if let Some(auto) = body.get("auto").and_then(Value::as_bool) {
+        links::set_auto(&state.paths, &link.id, auto).await?;
+    }
+    crate::applog::info("mods", format!("已关联 {} 个组件到 {} {}", targets.len(), link.id, link.version));
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn unlink_mod(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let targets = link_targets(&config, &body)?;
+    links::unlink(&state.paths, &config, &targets).await?;
+    crate::applog::info("mods", format!("已取消 {} 个组件的来源关联", targets.len()));
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+pub async fn set_mod_auto_update(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let id = source_of(&body, "id").ok_or_else(|| AppError::new("无效的模组 ID"))?;
+    links::set_auto(&state.paths, &id, body.get("on").and_then(Value::as_bool).unwrap_or(false)).await?;
+    Ok(json!({ "ok": true }))
+}
+
+/// 给没有关联的模组找来源：Forge 上名称对得上的模组，和写在模组文件里的 GitHub 项目。
+/// body 为 { items: [{ tag, name, key, parts: [{ project, component, key }] }] }。
+#[tauri::command]
+pub async fn suggest_mod_links(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let list = || list_of(&body, "items").iter().take(500);
+    let text = |i: &Value, field: &str| text_of(i, field).to_string();
+    let items = list().map(|i| (text(i, "tag"), text(i, "name"), text(i, "key"))).collect();
+    let files = list()
+        .map(|i| {
+            let parts = link_targets(&config, &json!({ "items": list_of(i, "parts") })).unwrap_or_default();
+            (text(i, "tag"), vec![text(i, "name")], parts)
+        })
+        .collect();
+    let (found, github) =
+        tokio::join!(crate::updates::suggest(&state.forge, items), crate::updates::suggest_github(files));
+    Ok(json!({ "found": found, "github": github }))
+}
+
+/// 查看一个 GitHub 项目发布过哪些版本和文件。`url` 可以是链接，也可以是「作者/项目」。
+#[tauri::command]
+pub async fn github_project(state: tauri::State<'_, AppState>, url: String) -> AppResult<Value> {
+    Ok(state.github.project(&url).await)
+}
+
+/// 从 GitHub 下载选好的文件：body 为 { repo, tag, files: [文件名], targets, install, force }。
+#[tauri::command]
+pub async fn github_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    if config.archive_dir.is_empty() {
+        return Err(AppError::new("未设置压缩包目录"));
+    }
+    let names: Vec<String> = list_of(&body, "files").iter().filter_map(Value::as_str).map(str::to_string).collect();
+    let mut targets = Vec::new();
+    if body.get("install").and_then(Value::as_bool).unwrap_or(false) {
+        for id in list_of(&body, "targets") {
+            targets.push(require_project(&config, id.as_str().unwrap_or(""))?);
+        }
+        if targets.is_empty() {
+            return Err(AppError::new("未选择安装目标"));
+        }
+    }
+    let (repo, tag) = (text_of(&body, "repo"), text_of(&body, "tag"));
+    let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let key = format!("github:{}@{tag}", repo.to_lowercase());
+    state.forge.begin_install(&key).await?;
+    let result = state.github.download_files(&state.paths, &config, &state.library, repo, tag, &names, &targets, force).await;
+    state.forge.end_install(&key).await;
+    if let Ok(value) = &result {
+        for r in list_of(value, "results") {
+            let (name, error) = (text_of(r, "name"), text_of(r, "error"));
+            match r["ok"] == json!(true) {
+                true => crate::applog::info("github", format!("{repo} {tag}：{name} {}", if targets.is_empty() { "已下载" } else { "已安装" })),
+                false => crate::applog::warn("github", format!("{repo} {tag}：{name} 没有装上 {error}")),
+            }
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn forge_search(state: tauri::State<'_, AppState>, query: String) -> AppResult<Value> {
+    crate::updates::search(&state.forge, &query).await
 }
 
 // ---------------------------------------------------------------- 下载任务 / 网络
@@ -1815,7 +2046,7 @@ pub async fn prep_official_zh(
         .and_then(|v| v.as_str())
         .unwrap_or("main");
     let project = require_project(&config, project_id)?;
-    ensure_stopped(&state, &config).await?;
+    ensure_stopped(&state, &config, "再修改语言文件").await?;
     let include_tw = body
         .get("includeTw")
         .and_then(|v| v.as_bool())
@@ -2129,7 +2360,7 @@ pub async fn localization_apply(state: tauri::State<'_, AppState>, body: Value) 
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    ensure_stopped(&state, &config).await?;
+    ensure_stopped(&state, &config, "再修改语言文件").await?;
     state
         .localization
         .apply(body.get("token").and_then(|v| v.as_str()).unwrap_or(""), &target.path)
@@ -2192,7 +2423,7 @@ pub async fn community_apply(state: tauri::State<'_, AppState>, body: Value) -> 
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    ensure_stopped(&state, &config).await?;
+    ensure_stopped(&state, &config, "再修改语言文件").await?;
     state
         .community
         .apply(&target.path, body.get("token").and_then(|v| v.as_str()).unwrap_or(""))
@@ -2206,14 +2437,14 @@ pub async fn community_restore(state: tauri::State<'_, AppState>, body: Value) -
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    ensure_stopped(&state, &config).await?;
+    ensure_stopped(&state, &config, "再修改语言文件").await?;
     state
         .community
         .restore(&target.path, body.get("id").and_then(|v| v.as_str()).unwrap_or(""))
         .await
 }
 
-async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config) -> AppResult<()> {
+async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config, then: &str) -> AppResult<()> {
     let (server_target, _) = runtime_context(config).await;
     let status = process_status(&state.monitor, config, &server_target).await?;
     let running = status
@@ -2226,7 +2457,7 @@ async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config) -> 
         })
         .unwrap_or(false);
     if running {
-        return Err(AppError::new("请先停止游戏、服务端和启动器再修改语言文件"));
+        return Err(AppError::new(format!("请先停止游戏、服务端和启动器，{then}")));
     }
     Ok(())
 }
@@ -2783,5 +3014,26 @@ mod adopt_tests {
         assert!(crate::util::same_location(Path::new(&load_config(&paths).await.main_path), &second));
         assert!(main_adopted_message(&summary).contains("未设为主端"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mod_ids_are_accepted_as_numbers_and_as_text() {
+        let id = |v: Value| mod_id_of(&json!({ "id": v }), "id");
+        assert_eq!((id(json!(77)), id(json!("77"))), (Some(77), Some(77)));
+        for bad in [json!(0), json!(""), json!("77a"), json!("a/b"), json!(-1), Value::Null] {
+            assert_eq!(id(bad), None);
+        }
+    }
+
+    #[test]
+    fn a_source_counts_only_when_its_version_was_chosen() {
+        let picked = confirmed_source(&json!({ "forgeId": 77, "forgeName": "Demo", "forgeVersion": "1.0.0" }));
+        assert_eq!(picked, json!({ "forgeId": "77", "forgeName": "Demo", "forgeVersion": "1.0.0" }));
+        assert_eq!(confirmed_source(&json!({ "forgeId": 77, "forgeName": "Demo" })), json!({}));
+        assert_eq!(confirmed_source(&json!({ "forgeVersion": "1.0.0" })), json!({}));
+        // 选的是 GitHub 项目时，写成 GitHub 的字段
+        let body = json!({ "forgeId": "github:a/b#foo", "forgeName": "A/B", "forgeFile": "Foo-*.zip", "forgeVersion": "1.0.0" });
+        let expected = json!({ "githubId": "github:a/b#foo", "githubRepo": "A/B", "githubFile": "Foo-*.zip", "githubVersion": "1.0.0" });
+        assert_eq!(confirmed_source(&body), expected);
     }
 }

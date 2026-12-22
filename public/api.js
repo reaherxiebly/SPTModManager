@@ -49,6 +49,20 @@
     if (path === '/api/mods/sync') return invoke('sync_mod', { body });
     if (path === '/api/mods/copy') return invoke('copy_mod_to_project', { body });
 
+    // 模组更新与关联
+    if (path === '/api/updates') return invoke('mod_updates', { body });
+    if (path === '/api/updates/needs') return invoke('mod_update_needs', { body });
+    if (path === '/api/updates/install') return invoke('mod_update', { body });
+    if (path === '/api/links') return invoke('link_mod', { body });
+    if (path === '/api/links/remove') return invoke('unlink_mod', { body });
+    if (path === '/api/links/auto') return invoke('set_mod_auto_update', { body });
+    if (path === '/api/links/suggest') return invoke('suggest_mod_links', { body });
+
+    // GitHub 项目
+    if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
+    if (path === '/api/github/download') return invoke('github_download', { body });
+    if (path === '/api/forge/search') return invoke('forge_search', { query: query.q || '' });
+
     // 压缩包
     if (path === '/api/archives') return invoke('list_archives');
     if (path === '/api/archives/delete') return invoke('delete_archive', { body });
@@ -60,7 +74,7 @@
     if (/^\/api\/upload\/[^/]+\/cancel$/.test(path)) return invoke('cancel_upload', { uploadId: path.split('/')[3] });
 
     // Forge 在线模组库
-    if (path === '/api/forge/browse' || path === '/api/forge/search') return invoke('forge_browse', { query });
+    if (path === '/api/forge/browse') return invoke('forge_browse', { query });
     if (path === '/api/forge/local') return invoke('forge_local');
     if (path === '/api/forge/categories') return invoke('forge_categories');
     if (path === '/api/forge/spt-versions') return invoke('forge_spt_versions');
