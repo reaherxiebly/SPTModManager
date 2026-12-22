@@ -54,11 +54,11 @@
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
-- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装和「连同前置一起安装」会先解压全部压缩包、查完冲突才开始写。只看安装清单里记着的文件，内容相同的不算冲突。
+- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装、「连同前置一起安装」、GitHub 下载和模组更新会先解压全部压缩包、查完冲突才开始写；自动更新遇到冲突不安装，留给用户手动处理。只看安装清单里记着的文件，内容相同的不算冲突。
 - **模组来源**：只有清单里的 `forgeVersion` 或 `githubVersion` 非空才算来源可靠（`upgrade::is_confirmed`），可以据此清理旧文件。它来自 Forge 或 GitHub 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
 - **模组编号**：由后端解释。界面把编号当成不透明的值，比较时转成文字，传回后端时用原值；后端统一用 `source::Source` 解析，Forge 是数字（写成字符串也认），GitHub 是 `github:` 开头的文字；只对 Forge 有意义的命令用 `commands::mod_id_of`。
 - **模组关联**：有安装清单的模组，关联直接写在清单里（Forge：`forgeId` / `forgeName` / `forgeVersion`；GitHub：`githubId` / `githubRepo` / `githubFile` / `githubVersion`，两组只会有一组），和直接从那里安装的一样；没有清单的（手动拷进去的）记在 `<数据目录>\library\mod-links.json`，按「端 + 组件 + 目录名」对应，更新后有了清单就删掉。自动更新按来源编号记在同一个文件里，因为清单每次升级都会重写。用户说不清版本时记为 `?`，按旧版本处理。
-- **更新判断**：`updates::judge` 只认写明支持当前系列的版本，从中取版本号最高的；没有约束的版本不推荐，有正式版时不推荐测试版。作者换系列后重新编号、版本号反而变小时，改按发布时间判断。前端只展示后端给出的结论，不自己判断。版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。更新走 `perform_forge_install_each`，一次下载、按端安装各自原有的组件，每一端都经过安装事务。
+- **更新判断**：`updates::judge` 只认写明支持当前系列的版本，从中取版本号最高的；没有约束的版本不推荐，有正式版时不推荐测试版。作者换系列后重新编号、版本号反而变小时，改按发布时间判断。前端只展示后端给出的结论，不自己判断。版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。更新先用 `prepare_forge` / `GitHub::prepare_update` 准备好全部安装包，再按端安装各自原有的组件，每一端都经过安装事务。
 - **GitHub 来源**（`github.rs`）：Releases 没有结构化的适配信息，规则按真实项目的写法总结，改之前先看单元测试里的例子。
   - **文件种类**：文件名去掉扩展名、版本号、SPT 标记、编译哈希和 `beta`、`release` 这类词后剩下的部分。各版本里种类相同的是同一个文件；同一个项目的不同种类互不相干，也不互相当旧版本清理。
   - **SPT 版本**：依次看文件名、标签、标题；都没有时看说明文字，且只在通篇说的是同一个系列时才采信。SPT 大版本只认 3–6，免得把 `SPT-1.2.0` 里的模组版本当成 SPT 版本。

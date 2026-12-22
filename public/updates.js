@@ -191,7 +191,7 @@ function startRun(rows, deps, auto, sure = false) {
     delete UP.fail[r.id];
     if (!run.ids.includes(r.id)) run.ids.push(r.id);
     const keys = uniq(r.news.map(e => e.target.task || dlKeyForForge(r.id, e.target.version)));
-    run.s[r.id] = { s: 'wait', row: r, keys, deps: deps.filter(d => String(d.parentId) === r.id), why: '', told: false, sure };
+    run.s[r.id] = { s: 'wait', row: r, keys, deps: deps.filter(d => String(d.parentId) === r.id), why: '', told: false, sure, auto };
     for (const k of keys) DL.retry.set(k, () => runUpdates([r.id], sure));
   }
   upDraw();
@@ -219,7 +219,11 @@ async function updateOne(st, id) {
     }
     st.s = 'work'; upDraw();
     watchDownloads();
-    const res = await post('/api/updates/install', { id: r.raw, ends: r.news.map(e => ({ project: e.project, version: e.target.version })) });
+    const body = { id: r.raw, ends: r.news.map(e => ({ project: e.project, version: e.target.version })) };
+    // 自动更新时没人盯着，会覆盖其他模组的文件就不装，留给用户决定
+    const res = await (st.auto ? post : installAsking)('/api/updates/install', body);
+    if (res?.cancelled) { st.s = 'err'; st.why = UP.fail[id] = '已取消，没有改动文件'; log(`已取消更新 ${r.name}，没有改动任何文件`, 'warn'); upDraw(); return; }
+    if (res?.conflicts?.length) throw new Error(`会改掉「${uniq(res.conflicts.map(g => g.owner)).join('、')}」的文件，没有自动更新，请手动更新`);
     if (res?.ok === false) throw new Error(res.error || '更新没有完成');
     st.s = 'done'; delete UP.fail[id];
     log(`${r.name} 已从 ${r.from === '版本不明' ? '未知版本' : r.from} 更新到 ${r.to} → ${installedText(res?.installed) || r.news.map(e => sideLabel(e.project)).join('、')}`, 'ok');

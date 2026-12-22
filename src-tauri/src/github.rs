@@ -1056,9 +1056,10 @@ impl GitHub {
         Ok(json!({ "results": results }))
     }
 
-    /// 更新到指定版本。
+    /// 准备好更新到指定版本要装的包，连同（端，只装哪一侧）加进 `out`；还没有改动游戏目录。
+    /// 出错时已经加进去的由调用方清理。
     #[allow(clippy::too_many_arguments)]
-    pub async fn update(
+    pub async fn prepare_update(
         &self,
         paths: &Paths,
         config: &Config,
@@ -1066,7 +1067,8 @@ impl GitHub {
         link: &Link,
         version: &str,
         targets: Vec<Target>,
-    ) -> AppResult<Value> {
+        out: &mut Vec<(Package, Sides)>,
+    ) -> AppResult<()> {
         let (name, kind) = link.id.github_parts().ok_or_else(|| AppError::new("不是 GitHub 来源"))?;
         let (repo, found) = self.repo(name, 3_600_000).await;
         let repo = repo.filter(|r| !r.missing).ok_or_else(|| {
@@ -1085,8 +1087,6 @@ impl GitHub {
                 None => groups.push((pick, vec![target])),
             }
         }
-        let mut installed = Vec::new();
-        let mut last = Value::Null;
         for (pick, targets) in groups {
             let Some(file) = pick.file else { continue };
             let next = Link {
@@ -1096,21 +1096,17 @@ impl GitHub {
                 name: repo.name.clone(),
                 id: link.id.clone(),
             };
-            let sides: Vec<(Project, Option<&str>)> = targets.iter().map(|t| (t.project.clone(), t.only)).collect();
+            let sides: Sides = targets.iter().map(|t| (t.project.clone(), t.only)).collect();
             let check = |analysis: &Analysis| keeps_both_sides(analysis, &targets);
             let package = self.prepare(paths, config, library, &repo, pick.release, file, &next, &sides, false, &check).await?;
-            // 更新不逐个询问：覆盖了其他模组的文件会写在结果里
-            let result = package.install(paths, &sides, &json!({}), Some(OnConflict::Overwrite)).await;
-            package.cleanup().await;
-            let result = result?;
-            if result["ok"] != json!(true) {
-                return Err(AppError::new(format!("没有更新：压缩包里写着 {version} 适配 SPT {}", result["modCompat"].as_str().unwrap_or("未知"))));
+            let mismatch = package.mismatch();
+            out.push((package, sides));
+            if let Some(mismatch) = mismatch {
+                let fits = mismatch["modCompat"].as_str().unwrap_or("未知");
+                return Err(AppError::new(format!("没有更新：压缩包里写着 {version} 适配 SPT {fits}")));
             }
-            installed.extend(result["installed"].as_array().cloned().unwrap_or_default());
-            last = result;
         }
-        last["installed"] = Value::Array(installed);
-        Ok(last)
+        Ok(())
     }
 }
 
@@ -1119,6 +1115,9 @@ enum Step {
     Done(Value),
     Install(Box<Package>),
 }
+
+/// 一个包要装到的（端，只装哪一侧）。
+pub type Sides = Vec<(Project, Option<&'static str>)>;
 
 /// 更新时的一端。
 pub struct Target {

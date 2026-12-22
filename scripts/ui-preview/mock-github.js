@@ -65,6 +65,7 @@
     },
     github_download: async ({ body }) => {
       const r = find(body.repo), x = r.releases.find(y => y.tag === body.tag), results = [];
+      if (has('clash') && body.install && !body.onConflict) return { results: [], conflicts: window.__clash(r.repo, body.targets) };
       for (const name of body.files) {
         const f = x.files.find(y => y.name === name); await download(f.task, name, f.size);
         if (body.install && !body.force && x.version === '1.4.1' && /Looting/.test(name)) { results.push({ name, file: name, ok: false, compatMismatch: true, modCompat: '4.0.13', id: f.id }); continue; }
@@ -88,6 +89,7 @@
     mod_update: async a => {
       const { id, ends } = a.body; if (!isGh(id)) return base('mod_update', a);
       const j = judge(id, '0'), r = find(repoOf(id)), x = r.releases.find(y => y.version === ends[0].version), f = x.files.find(y => y.id === id) || x.files[0];
+      if (has('clash') && !a.body.onConflict) return { ok: false, conflicts: window.__clash(r.repo, ends.map(e => e.project)) };
       await download(f.task, f.name, f.size); await wait(900);
       each((m, end) => { if (ends.some(e => e.project === end) && m.link?.id === id) { m.version = m.link.version = x.version; m.installedAt = new Date().toISOString(); m.archive = f.name; } });
       return { ok: true, version: j && x.version, installed: ends.map(e => ({ project: e.project, filesWritten: 4 })) };

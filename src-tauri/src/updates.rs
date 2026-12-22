@@ -9,8 +9,8 @@ use crate::config::{list_projects, Config, Project};
 use crate::detect::{detect_project, ModRow};
 use crate::error::{AppError, AppResult};
 use crate::forge::{forge_data, sort_forge_versions, urlencode, Forge};
-use crate::conflicts::OnConflict;
-use crate::forge_ops::perform_forge_install_each;
+use crate::conflicts::{OnConflict, Scan};
+use crate::forge_ops::{prepare_forge, Package};
 use crate::github::{self, GitHub};
 use crate::library::Library;
 use crate::links::{self, EndLinks, UNKNOWN_VERSION};
@@ -618,6 +618,8 @@ fn dependency_installed(dep: &Value, end: &End) -> bool {
 }
 
 /// 把一个模组更新到指定版本。`wanted` 为（端，版本）。
+/// 各端要装的包全部准备好才开始写；`on_conflict` 为 `None` 时，会覆盖其他模组的文件就只返回冲突列表。
+#[allow(clippy::too_many_arguments)]
 pub async fn update(
     paths: &Paths,
     config: &Config,
@@ -626,6 +628,7 @@ pub async fn update(
     library: &Library,
     id: &Source,
     wanted: &[(Project, String)],
+    on_conflict: Option<OnConflict>,
 ) -> AppResult<Value> {
     let ends = read_ends(paths, config).await?;
     let mut by_version: BTreeMap<&str, Vec<github::Target>> = BTreeMap::new();
@@ -649,28 +652,47 @@ pub async fn update(
     if let Some(link) = link.as_ref().filter(|l| !l.name.is_empty()) {
         extra["forgeName"] = json!(link.name);
     }
-    let mut installed = Vec::new();
-    let mut last = Value::Null;
-    for (version, targets) in by_version {
-        let result = match &link {
-            Some(link) if id.forge_id().is_none() => github.update(paths, config, library, link, version, targets).await?,
-            _ => {
-                let targets: Vec<(Project, Option<&str>)> = targets.into_iter().map(|t| (t.project, t.only)).collect();
-                perform_forge_install_each(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra, Some(OnConflict::Overwrite))
-                    .await?
+    let mut packages: Vec<(Package, github::Sides)> = Vec::new();
+    let outcome = async {
+        for (version, targets) in by_version {
+            if let Some(link) = link.as_ref().filter(|_| id.forge_id().is_none()) {
+                github.prepare_update(paths, config, library, link, version, targets, &mut packages).await?;
+                continue;
             }
-        };
-        if result["ok"] != json!(true) {
-            return Err(AppError::new(format!(
-                "版本不兼容：{version} 适配 SPT {}",
-                result["modCompat"].as_str().unwrap_or("未知")
-            )));
+            let targets: github::Sides = targets.into_iter().map(|t| (t.project, t.only)).collect();
+            let package =
+                prepare_forge(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra).await?;
+            let mismatch = package.mismatch();
+            packages.push((package, targets));
+            if let Some(mismatch) = mismatch {
+                let fits = mismatch["modCompat"].as_str().unwrap_or("未知");
+                return Err(AppError::new(format!("版本不兼容：{version} 适配 SPT {fits}")));
+            }
         }
-        installed.extend(result["installed"].as_array().cloned().unwrap_or_default());
-        last = result;
+        if on_conflict.is_none() {
+            let mut scan = Scan::default();
+            for (package, targets) in &packages {
+                package.scan(&mut scan, paths, targets).await;
+            }
+            if !scan.groups.is_empty() {
+                return Ok(json!({ "ok": false, "conflicts": scan.groups }));
+            }
+        }
+        let mut installed = Vec::new();
+        let mut last = json!({});
+        let decided = Some(on_conflict.unwrap_or(OnConflict::Overwrite));
+        for (package, targets) in &packages {
+            last = package.install(paths, targets, &json!({}), decided).await?;
+            installed.extend(last["installed"].as_array().cloned().unwrap_or_default());
+        }
+        last["installed"] = Value::Array(installed);
+        Ok(last)
     }
-    last["installed"] = Value::Array(installed);
-    Ok(last)
+    .await;
+    for (package, _) in &packages {
+        package.cleanup().await;
+    }
+    outcome
 }
 
 // ---------------------------------------------------------------- 找对应的来源
@@ -1057,7 +1079,7 @@ mod flow_tests {
 
         async fn update_to(&self, version: &str, projects: &[&str]) -> AppResult<Value> {
             let wanted: Vec<(Project, String)> = projects.iter().map(|p| (self.project(p), version.to_string())).collect();
-            update(&self.paths, &self.config, &self.forge, &self.github, &self.library, &on_github("").id, &wanted).await
+            update(&self.paths, &self.config, &self.forge, &self.github, &self.library, &on_github("").id, &wanted, None).await
         }
 
         async fn check(&self) -> Value {
@@ -1111,7 +1133,7 @@ mod flow_tests {
         ])
         .await;
         let wanted = [(env.project("main"), "1.1.0".to_string()), (env.project("headless"), "1.1.0".to_string())];
-        let done = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &wanted).await.unwrap();
+        let done = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &wanted, None).await.unwrap();
         assert_eq!(done["installed"].as_array().unwrap().len(), 2, "{done}");
 
         // 旧的 DLL 清掉，用户放的文件留着，改过的配置有备份
@@ -1200,7 +1222,7 @@ mod flow_tests {
         uninstall_component(&env.paths, &main, "client", "Demo.dll", true, false).await.unwrap();
         links::forget(&env.paths, &main, &[links::item_key("client", "Demo.dll")].into()).await;
         assert!(links::read_end(&env.paths, &main).await.unwrap().entries().is_empty());
-        let gone = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &[(main, "1.1.0".into())]).await;
+        let gone = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &[(main, "1.1.0".into())], None).await;
         assert!(gone.unwrap_err().error.contains("请刷新列表"));
     }
 
@@ -1293,6 +1315,57 @@ mod flow_tests {
         assert!(!env.asked.lock().unwrap().iter().any(|p| p.contains("/repos/")));
     }
 
+    /// 更新要写的文件被另一个模组占着：两端都不动，等用户选好再装。
+    #[tokio::test]
+    async fn updates_ask_before_replacing_files_of_another_mod() {
+        let env = Env::new("conflict").await;
+        let main = env.dir("main");
+        for (project, folder) in [("main", "Demo"), ("headless", "Demo")] {
+            put(&env.dir(project), &format!(r"BepInEx\plugins\{folder}\Demo.dll"), CLIENT);
+        }
+        let shared = put(&main, r"BepInEx\plugins\Shared\Lib.dll", b"MZ theirs");
+        let manifest = json!({ "id": "o", "name": "Other", "archive": "Other.zip", "clientKeys": ["Shared"], "files": [r"BepInEx\plugins\Shared\Lib.dll"] });
+        let dir = env.paths.manifest_dir("main");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("o.json"), manifest.to_string()).unwrap();
+        let targets = [env.target("main", "client", "Demo"), env.target("headless", "client", "Demo")];
+        const NEW: &[u8] = b"MZ....BSJB....BepInEx....UnityEngine new";
+        let files: [(&str, &[u8]); 2] = [("BepInEx/plugins/Demo/Demo.dll", NEW), ("BepInEx/plugins/Shared/Lib.dll", b"MZ ours")];
+        env.downloaded("1.1.0", &files).await;
+        env.fetched("Demo-1.2.0.zip", "1.2.0", &files).await;
+        let read = |project: &str| std::fs::read(env.dir(project).join(r"BepInEx\plugins\Demo\Demo.dll")).unwrap();
+        let run = |link: &Link, version: &str, choice| {
+            let wanted: Vec<_> = ["headless", "main"].iter().map(|p| (env.project(p), version.to_string())).collect();
+            let (env, id) = (&env, link.id.clone());
+            async move {
+                update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &id, &wanted, choice).await.unwrap()
+            }
+        };
+
+        // Forge 和 GitHub 的更新都一样
+        for (link, version) in [(demo("1.0.0"), "1.1.0"), (on_github("1.0.0"), "1.2.0")] {
+            links::link(&env.paths, &targets, &link).await.unwrap();
+            let asked = run(&link, version, None).await;
+            assert_eq!(asked["ok"], json!(false), "{asked}");
+            assert_eq!(asked["conflicts"].as_array().unwrap().len(), 1, "{asked}");
+            assert_eq!((&asked["conflicts"][0]["owner"], &asked["conflicts"][0]["project"]), (&json!("Other"), &json!("main")));
+            assert_eq!((read("main"), read("headless")), (CLIENT.to_vec(), CLIENT.to_vec()));
+        }
+        // 从 GitHub 直接下载安装也先问
+        let names = ["Demo-1.2.0.zip".to_string()];
+        let ends = [env.project("main")];
+        let got = env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", &names, &ends, false, None).await.unwrap();
+        assert_eq!((got["results"].as_array().unwrap().len(), got["conflicts"].as_array().unwrap().len()), (0, 1));
+        assert_eq!(read("main"), CLIENT);
+        assert_eq!(std::fs::read_dir(&env.paths.temp_root).map_or(0, |d| d.count()), 0, "解压出来的文件要清掉");
+
+        let done = run(&on_github(""), "1.2.0", Some(OnConflict::Skip)).await;
+        assert_eq!(done["installed"].as_array().unwrap().len(), 2, "{done}");
+        assert_eq!((read("main"), read("headless")), (NEW.to_vec(), NEW.to_vec()));
+        assert_eq!(std::fs::read(&shared).unwrap(), b"MZ theirs");
+        assert!(env.dir("headless").join(r"BepInEx\plugins\Shared\Lib.dll").exists(), "Fika 端没有冲突，照常装");
+    }
+
     #[tokio::test]
     async fn a_github_project_can_be_browsed_and_installed_from() {
         let env = Env::new("browse").await;
@@ -1332,37 +1405,5 @@ mod flow_tests {
         // 改成从 Forge 更新：只留一个来源
         links::link(&env.paths, &[env.target("headless", "client", "Demo")], &demo("1.0.0")).await.unwrap();
         assert_eq!(env.link_of("headless", "client", "Demo").await.unwrap(), demo("1.0.0"));
-    }
-
-    /// 从 GitHub 下载安装也先问：有一个文件冲突时，一起选的其他文件也还不能写
-    #[tokio::test]
-    async fn github_files_ask_before_touching_other_mods() {
-        let env = Env::new("askfirst").await;
-        env.fetched("Demo-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Demo.dll", CLIENT)]).await;
-        env.fetched("DemoFikaSync-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Fika.dll", CLIENT)]).await;
-        const TAKEN: &str = r"BepInEx\plugins\Demo\Fika.dll";
-        put(&env.dir("main"), TAKEN, b"from other mod");
-        write_json_atomic(
-            &env.paths.manifest_dir("main").join("other.json"),
-            &json!({ "id": "other", "name": "另一个模组", "files": [TAKEN], "projectPath": env.dir("main").to_string_lossy() }),
-        )
-        .await
-        .unwrap();
-        let files = ["Demo-1.2.0.zip".to_string(), "DemoFikaSync-1.2.0.zip".to_string()];
-        let main = [env.project("main")];
-        let install = |choice| {
-            env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", &files, &main, false, choice)
-        };
-        let asked = install(None).await.unwrap();
-        assert_eq!((&asked["results"], &asked["conflicts"][0]["files"]), (&json!([]), &json!([TAKEN])), "{asked}");
-        assert!(!env.dir("main").join(r"BepInEx\plugins\Demo\Demo.dll").exists());
-
-        let done = install(Some(OnConflict::Skip)).await.unwrap();
-        assert_eq!(done["results"][0]["ok"], json!(true), "{done}");
-        assert!(env.dir("main").join(r"BepInEx\plugins\Demo\Demo.dll").exists());
-        assert_eq!(std::fs::read(env.dir("main").join(TAKEN)).unwrap(), b"from other mod");
-        // 同一个来源再装一次，不算和别的模组冲突
-        let again = install(None).await.unwrap();
-        assert_eq!(again["conflicts"].as_array().map(|g| g.iter().all(|c| c["owner"] == json!("另一个模组"))), Some(true));
     }
 }

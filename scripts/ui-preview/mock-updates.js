@@ -1,4 +1,4 @@
-// 在 mock-tauri.js 之上补一套有状态的模组 / 更新 / 关联数据。地址参数：nofika、running、offline、auto、nolink、dep、fail
+// 在 mock-tauri.js 之上补一套有状态的模组 / 更新 / 关联数据。地址参数：nofika、running、offline、auto、nolink、dep、fail、clash
 (function () {
   'use strict';
   const Q = new URLSearchParams(location.search), has = k => Q.has(k), F = !has('nofika');
@@ -35,6 +35,8 @@
   const each = fn => { for (const end of ['main', 'headless']) for (const m of MODS[end]) fn(m, end); };
   const pickItems = items => { const out = []; each((m, end) => { if (items.some(i => i.project === end && i.component === m.component && i.key === m.key)) out.push(m); }); return out; };
   const LOG = window.__calls = [];
+  // clash=1：安装会覆盖其他模组的文件
+  window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
     app_state: async () => { const s = await base('app_state'); s.appVersion = '2.22.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
@@ -64,6 +66,7 @@
     mod_update_needs: async ({ body }) => { await wait(has('dep') ? 1300 : 200); if (has('blind')) return { needs: [], unknown: body.items.map(i => i.id) }; return { unknown: [], needs: has('dep') && body.items.some(i => i.id === 101) ? body.items.filter(i => i.id === 101).map(i => ({ id: 20, name: 'BigBrain', version: '1.4.0', size: 260000, downloadable: true, conflict: false, depth: 0, fika: 'compatible', project: i.project, parentId: 101 })) : [] }; },
     forge_install: async ({ body }) => { await wait(900); return { ok: true, version: body.version, installed: body.targets.map(t => ({ project: t, filesWritten: 3 })) }; },
     mod_update: async ({ body }) => {
+      if (has('clash') && !body.onConflict) { await wait(300); return { ok: false, conflicts: window.__clash(FORGE[body.id].name, body.ends.map(e => e.project)) }; }
       if (running) throw { error: '请先关闭游戏、服务端和启动器，再更新模组' };
       const f = FORGE[body.id], v = body.ends[0].version, t = { key: `forge-${body.id}-${v}`, label: `${f.name} v${v}`, status: 'running', received: 0, total: 3000000, speed: 900000, host: 'github.com' };
       await wait(250); tasks = tasks.filter(x => x.key !== t.key).concat(t);

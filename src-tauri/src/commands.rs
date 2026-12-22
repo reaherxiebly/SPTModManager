@@ -1829,12 +1829,25 @@ pub async fn mod_update(state: tauri::State<'_, AppState>, body: Value) -> AppRe
         return Err(AppError::new("未选择安装目标"));
     }
     ensure_stopped(&state, &config, "再更新模组").await?;
+    let on_conflict = OnConflict::from_body(&body);
     let key = format!("update:{id}");
     state.forge.begin_install(&key).await?;
-    let result =
-        crate::updates::update(&state.paths, &config, &state.forge, &state.github, &state.library, &id, &ends).await;
+    let result = crate::updates::update(
+        &state.paths,
+        &config,
+        &state.forge,
+        &state.github,
+        &state.library,
+        &id,
+        &ends,
+        on_conflict,
+    )
+    .await;
     state.forge.end_install(&key).await;
     match &result {
+        Ok(value) if value["ok"] != json!(true) => {
+            crate::applog::info("updates", format!("模组 {id} 的新版会覆盖其他模组的文件，还没有安装"))
+        }
         Ok(value) => crate::applog::info("updates", format!("已更新模组 {id} 到 {}", text_of(value, "version"))),
         Err(err) => crate::applog::error("updates", format!("更新模组 {id} 失败: {}", err.error)),
     }
