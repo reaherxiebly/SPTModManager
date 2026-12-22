@@ -10,6 +10,8 @@
 //   T.stop     /?auto=1            更新到一半停止
 //   T.blind    /?blind=1           查不到前置时不自动更新，手动更新照常
 //   T.bare     /?nofika=1&nolink=1 没有 Fika 端、什么都没关联
+//   T.github   /?gh=1              GitHub 来源：需要确认、换文件、关联、从 GitHub 下载
+//   T.ghlimit  /?gh=1&limit=1      GitHub 限制查询时的提示（ghoff=1 是连不上 GitHub）
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
   const clock = window.__clock ||= (() => {
@@ -179,6 +181,56 @@
       $('[data-act=up-open]').click(); await sleep(300); ok('空状态', txt('.dlg .empty')); ok('页脚', txt('.dlg .df'));
       $('.dlg .empty [data-act=up-tab]').click(); await w(() => !UP.asking.size && $$('.dlg .ul>li').length); await sleep(1200); ok('没有关联列表', $$('.dlg .ul>li').map(l => txt(l)).join(' | '));
       ok('不写端名', !/主端|两端/.test(txt('.dlg'))); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?gh */
+    github: suite(async ok => {
+      await ready(); await w(() => calls('mod_update').length && !UP.run); // 先等启动时的自动更新做完
+      ok('没写适配版本的不自动更新', !calls('mod_update').some(b => /bigbrain/.test(b.id)));
+      $('[data-act=up-open]').click(); await sleep(250);
+      ok('分段里有「需要确认」', /需要确认 2/.test(txt('.dlg .seg')) && txt('.dlg .seg'));
+      ok('来源写在说明里', /GitHub/.test(txt($$('.dlg .ul>li').find(l => /Bot Types/.test(l.textContent)))));
+      $('.dlg [data-v=ask]').click(); await sleep(120); ok('需要确认', $$('.dlg .ul>li').map(l => txt(l)).join(' | '));
+      const li = n => $$('.dlg .ul>li').find(l => l.textContent.includes(n));
+      li('BigBrain').querySelector('[data-act=up-sure]').click(); ok('先问一句', await w(() => DLG.length === 2) && txt(top()));
+      inTop('.btn.pri').click(); ok('确认后开始更新', await w(() => Object.keys(UP.run?.s || {}).some(k => /bigbrain/.test(k)) && UP.tab === 'new')); await w(() => !UP.run);
+      ok('更新参数', JSON.stringify(calls('mod_update').at(-1)));
+      $('.dlg [data-v=ask]').click(); await sleep(120); li('Questing').querySelector('[data-act=up-sure]').click();
+      ok('换了文件名时去选文件', await w(() => DLG.length === 2 && LK.g.st === 'ok') && !LK.gf && LK.src === 'gh');
+      ok('没选文件不能关联', inTop('[data-act=lk-ok]').disabled);
+      inTop('[data-change=lk-f]').click(); await sleep(80); ok('更早的版本仍能选', LK.gv === '1.2.0' && $$('#lk-v option', top()).map(o => o.textContent).join(' | '));
+      inTop('[data-act=lk-ok]').click(); ok('重新关联后可以更新', await w(() => DLG.length === 1 && upView().news.some(r => /questingbots-full/.test(r.id))));
+      ok('没有要确认的了，分段收起', await w(() => !/需要确认/.test(txt('.dlg .seg')))); closeDlg(); await sleep(200);
+      await pickMod('BigBrain'); ok('详情', txt('.side .dl')); ok('按钮', txt($$('.side .row').at(-1)) && !!$('.side [data-act=gh-web]'));
+      $('.side [data-act=mod-ver]').click(); ok('更换版本', await w(() => GT.g.st === 'ok') && $$('#gt-v option').length === 2 && [...GT.on].join()); closeDlg(); await sleep(200);
+      await pickMod('Raid Timer'); ok('提示文件里的地址', await w(() => /模组文件里写着 GitHub 项目/.test(txt('.ub.q'))));
+      $('.ub.q [data-act=up-quick]').click(); await w(() => DLG.length === 1 && LK.g.st === 'ok');
+      ok('预填地址', LK.g.u === 'Skwizzy/SPT-LootingBots' && /这个地址写在模组文件里/.test(txt('.dlg')));
+      ok('默认选中主文件', /skwizzy-lootingbots$/.test(LK.gf) && !LK.gv && /没有识别出能对上的版本号/.test(txt('.dlg')));
+      set($('[data-bind="LK.g.u"]'), 'hello'); ok('不是地址', await w(() => /这不是 GitHub 项目的地址/.test(txt('.dlg')))); ok('不能关联', $('[data-act=lk-ok]').disabled);
+      set($('[data-bind="LK.g.u"]'), 'github.com/nobody/nothing'); ok('找不到', await w(() => /没有找到这个项目/.test(txt('.dlg'))));
+      set($('[data-bind="LK.g.u"]'), 'https://github.com/demo/limited'); ok('限制查询', await w(() => /GitHub 暂时不让查了/.test(txt('.dlg'))) && txt('.ghs'));
+      set($('[data-bind="LK.g.u"]'), 'https://github.com/Lacyway/OldRaidTimer/releases'); ok('只有源码', await w(() => /没有可以安装的文件/.test(txt('.dlg'))));
+      $('.dlg [data-act=lk-src][data-v=forge]').click(); ok('切到 Forge', await w(() => !LK.load && $('.lkl')));
+      set($('[data-bind="LK.q"]'), 'https://github.com/Skwizzy/SPT-LootingBots'); ok('在 Forge 一侧粘贴 GitHub 地址', await w(() => LK.src === 'gh' && LK.g.st === 'ok'));
+      set($('#lk-v'), '1.4.1'); await sleep(80); $('[data-act=lk-ok]').click(); ok('关联', await w(() => !DLG.length) && JSON.stringify(calls('link_mod').at(-1)));
+      ok('详情里是 GitHub', await w(() => /GitHub/.test(txt('.side .dl')) && /可更新到 1.4.2/.test(txt('.ub'))));
+      $('[data-act=mods-sub][data-v=arc]').click(); await w(() => $('#arcUrl') && !autoAnalyzing);
+      set($('#arcUrl'), 'https://github.com/TacticalToaster/MoreBotsAPI'); $('[data-act=url-install]').click();
+      ok('粘贴项目地址先选文件', await w(() => DLG.length === 1 && GT.g.st === 'ok') && !calls('prep_download_url').length);
+      ok('默认只选主文件', [...GT.on].join() === 'MoreBots-1.2.1-SPT4.1.zip' && $$('.ghf input:disabled').length === 1);
+      set($('#gt-v'), 'v1.1.4'); ok('没写适配版本的提醒', await w(() => /没有写这个版本适配哪个 SPT/.test(txt('.dlg'))) && [...GT.on].join());
+      set($('#gt-v'), 'v1.2.1'); await sleep(80); $('[data-act=gt-go]').click(); ok('装好', await w(() => D.unified.some(it => it.link?.name === 'TacticalToaster/MoreBotsAPI' && it.version === '1.2.1')));
+      ok('下载参数', JSON.stringify(calls('github_download').at(-1))); ok('链接框清空', !MU.url);
+      openGet('Skwizzy/SPT-LootingBots'); await w(() => GT.g.st === 'ok'); set($('#gt-v'), 'v1.3.5'); ok('跨系列', await w(() => /不是同一系列/.test(txt('.dlg')) && /仍要下载并安装/.test(txt('[data-act=gt-go]'))));
+      set($('#gt-v'), 'v1.4.1'); await sleep(80); $('[data-act=gt-go]').click(); ok('包里写的版本不适配时先问', await w(() => /版本和目标不是同一系列/.test(txt(top()))) && txt(top()));
+      inTop('.btn.pri').click(); ok('仍要安装', await w(() => calls('github_download').at(-1).force === true && !DLG.length)); await sleep(1800);
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?gh&limit */
+    ghlimit: suite(async ok => {
+      await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click(); await sleep(300);
+      ok('提示', txt('.dlg .note')); ok('Forge 的不受影响', !/连不上 Forge/.test(txt('.dlg')) && $$('.dlg .ul>li').length > 0);
+      ok('写进日志', LOGS.some(l => /GitHub 来源的模组|连不上 GitHub/.test(l.m)));
     }),
   };
   return Object.keys(T).join(' ');

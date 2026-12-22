@@ -17,6 +17,7 @@ mod download;
 mod error;
 mod forge;
 mod forge_ops;
+mod github;
 mod headless;
 mod install_tx;
 mod instances;
@@ -34,6 +35,7 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod server_probe;
+mod source;
 mod state;
 mod updates;
 mod upgrade;
@@ -130,6 +132,8 @@ pub fn run() {
             commands::forge_icon,
             commands::forge_install,
             commands::forge_search,
+            commands::github_project,
+            commands::github_download,
             commands::mod_updates,
             commands::mod_update_needs,
             commands::mod_update,

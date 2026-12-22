@@ -1338,6 +1338,16 @@ pub async fn install_to_project_filtered(
         manifest["forgeVersion"] = json!(forge_version);
         manifest["version"] = json!(forge_version);
     }
+    if extra.get("githubId").is_some() {
+        for field in ["githubId", "githubRepo", "githubFile", "githubVersion"] {
+            manifest[field] = extra.get(field).cloned().unwrap_or(json!(""));
+        }
+        // 用发布日期当版本号的项目，包里认出来的版本更像样
+        let version = manifest["githubVersion"].as_str().unwrap_or("").to_string();
+        if analysis.version.is_empty() || !crate::github::is_dated(&version) {
+            manifest["version"] = json!(version);
+        }
+    }
     if let Some(forge_name) = extra.get("forgeName").and_then(|v| v.as_str()) {
         manifest["forgeName"] = json!(forge_name.chars().take(200).collect::<String>());
     }
@@ -1367,8 +1377,8 @@ pub async fn install_to_project_filtered(
         }
     }
 
-    let forge_id = manifest.get("forgeId").and_then(Value::as_u64).filter(|id| *id > 0);
-    let confirmed = manifest.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    let source = crate::source::Source::of_manifest(&manifest);
+    let confirmed = upgrade::is_confirmed(&manifest);
     let layout = ModLayout::new(&root);
     let sides: HashSet<&str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
     let scope = match (filter, sides.iter().next()) {
@@ -1376,7 +1386,7 @@ pub async fn install_to_project_filtered(
         (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
         _ => upgrade::Scope::Both,
     };
-    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, forge_id, scope).await?;
+    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, source.as_ref(), scope).await?;
     // 这次安装没有提供的来源信息沿用旧清单，否则列表里会丢掉「前置 → 某模组」的标记
     for field in ["forgeName", "depFor", "dependencies"] {
         if extra.get(field).is_none() {
@@ -1404,7 +1414,7 @@ pub async fn install_to_project_filtered(
     let written: Vec<String> = incoming.files.iter().map(|(_, rel)| rel.clone()).collect();
     // 别的模组清单里也有、这次会被覆盖的文件，装完后告诉用户（只用于提示，读不到清单不影响安装）
     let overlaps = {
-        let owners = upgrade::owners_of(paths, project, &old, forge_id, written.iter().map(String::as_str))
+        let owners = upgrade::owners_of(paths, project, &old, source.as_ref(), written.iter().map(String::as_str))
             .await
             .unwrap_or_default();
         let mut by_owner: Vec<(String, Vec<String>)> = Vec::new();
@@ -1422,7 +1432,7 @@ pub async fn install_to_project_filtered(
         project,
         layout: &layout,
         old: &old,
-        forge_id,
+        source: source.as_ref(),
         confirmed,
         new_rels: &written,
         new_targets: &targets,

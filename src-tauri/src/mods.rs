@@ -618,9 +618,7 @@ pub async fn copy_mod_between_projects(
     // 文件和来源端一样，关联也一起带过去，两端才能一起检查更新
     let link = crate::links::read_end(paths, from).await.ok().and_then(|end| end.find(component, key, ""));
     if let Some(link) = link {
-        manifest["forgeId"] = json!(link.id);
-        manifest["forgeName"] = json!(link.name);
-        manifest["forgeVersion"] = json!(link.version);
+        link.write(&mut manifest);
     }
     let manifest_dir = paths.manifest_dir(&to.id);
     tokio::fs::create_dir_all(&manifest_dir).await?;

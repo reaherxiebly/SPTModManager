@@ -1,7 +1,8 @@
 //! 检查已关联的模组有没有适配当前 SPT 的新版本，并更新到那个版本。
 //!
-//! 只对照来源已确认的模组（从 Forge 安装，或用户手动关联），见 `links.rs`；
-//! 每个模组的版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。
+//! 只对照来源已确认的模组（从 Forge / GitHub 安装，或用户手动关联），见 `links.rs`。
+//! 这里是两种来源共用的部分和 Forge 的判断，GitHub 的判断在 `github.rs`。
+//! Forge 上每个模组的版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。
 
 use crate::compat::{compat_level, parse_spt_range, project_family, CompatLevel, Family};
 use crate::config::{list_projects, Config, Project};
@@ -9,9 +10,11 @@ use crate::detect::{detect_project, ModRow};
 use crate::error::{AppError, AppResult};
 use crate::forge::{forge_data, sort_forge_versions, urlencode, Forge};
 use crate::forge_ops::perform_forge_install_each;
+use crate::github::{self, GitHub};
 use crate::library::Library;
-use crate::links::{self, EndLinks, Link, UNKNOWN_VERSION};
+use crate::links::{self, EndLinks, UNKNOWN_VERSION};
 use crate::paths::Paths;
+use crate::source::{Link, Source};
 use crate::util::{norm_key, read_json_safe, write_json_atomic};
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -70,10 +73,10 @@ fn cmp_tokens(a: &[Token], b: &[Token]) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-/// 模组版本号：`v1.2.3`、`1.2`、`1.2.3.4`、`1.2.3b`、`1.2.3-beta.1`、`1.2.3+build`。
+/// 模组版本号：`v1.2.3`、`1.2`、`1.2.3.4`、`1.2.3b`、`1.2.3-hotfix`、`1.2.3-beta.1`、`1.2.3+build`。
 struct Version {
     nums: Vec<u64>,
-    /// 末位数字后面的字母，例如 1.2.3b：作者用来标热修复，比 1.2.3 新
+    /// 末位数字后面的字母，例如 1.2.3b、1.2.3-hotfix：作者用来标热修复，比 1.2.3 新
     suffix: Vec<Token>,
     pre: Vec<Token>,
 }
@@ -81,9 +84,14 @@ struct Version {
 fn parse_version(text: &str) -> Version {
     let text = text.trim().trim_start_matches(['v', 'V']);
     let text = text.split('+').next().unwrap_or("");
-    let (core, pre) = text.split_once('-').unwrap_or((text, ""));
+    let (core, mut pre) = text.split_once('-').unwrap_or((text, ""));
     let mut nums = Vec::new();
     let mut suffix = Vec::new();
+    let mut fix = Vec::new();
+    if is_fix(pre) {
+        fix = tokens(pre);
+        pre = "";
+    }
     for part in core.split('.') {
         let digits = part.chars().take_while(char::is_ascii_digit).count();
         let Ok(n) = part[..digits].parse() else { break };
@@ -96,7 +104,14 @@ fn parse_version(text: &str) -> Version {
     while nums.last() == Some(&0) {
         nums.pop();
     }
+    suffix.extend(fix);
     Version { nums, suffix, pre: tokens(pre) }
+}
+
+/// 横线后面写的是热修复而不是预发布：`hotfix`、`hf2`、`fix`、`patch1`、`h1`。
+fn is_fix(text: &str) -> bool {
+    let word: String = text.chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase();
+    matches!(word.as_str(), "hotfix" | "hf" | "fix" | "patch") || (word == "h" && text.len() > 1 && text[1..].bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// 比较两个模组版本号。多出来的 .0 不算更新；预发布版比同号正式版旧。
@@ -112,7 +127,7 @@ pub fn cmp_mod_version(a: &str, b: &str) -> Ordering {
         })
 }
 
-fn is_prerelease(version: &str) -> bool {
+pub fn is_prerelease(version: &str) -> bool {
     !parse_version(version).pre.is_empty()
 }
 
@@ -163,8 +178,10 @@ pub enum Status {
     Update,
     /// 有新版本，但只适配别的 SPT 系列
     Far,
+    /// GitHub 上有新版，但判断不了能不能直接装，要用户确认
+    Ask,
     Latest,
-    /// 不知道这一端是哪个 SPT 版本，或 Forge 上已经没有这个模组
+    /// 不知道这一端是哪个 SPT 版本，或来源上已经没有这个模组
     Unknown,
 }
 
@@ -334,8 +351,29 @@ struct End {
 }
 
 impl End {
-    fn sides(&self, id: u64) -> Sides {
-        let has = |server: bool| self.items.iter().any(|i| i.link.id == id && (i.row.component == "server") == server);
+    fn items_of<'a>(&'a self, id: &'a Source) -> impl Iterator<Item = &'a Item> {
+        self.items.iter().filter(move |i| i.link.id == *id)
+    }
+
+    /// 装着的版本。同一个模组的几个组件版本不一致时，以最旧的为准。
+    fn version_of<'a>(&'a self, id: &'a Source) -> Option<&'a str> {
+        self.items_of(id).map(|i| i.link.version.as_str()).min_by(|a, b| {
+            (*b == UNKNOWN_VERSION).cmp(&(*a == UNKNOWN_VERSION)).then_with(|| cmp_mod_version(a, b))
+        })
+    }
+
+    fn row_json(&self, id: &Source, version: &str, status: Status) -> Value {
+        json!({
+            "project": self.project.id,
+            "sptVersion": self.spt_version,
+            "version": version,
+            "status": status,
+            "components": self.items_of(id).map(|i| json!({ "component": i.row.component, "key": i.row.key })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn sides(&self, id: &Source) -> Sides {
+        let has = |server: bool| self.items.iter().any(|i| i.link.id == *id && (i.row.component == "server") == server);
         Sides { server: has(true), client: has(false) }
     }
 }
@@ -379,10 +417,19 @@ pub fn side_filter(mine: Sides, other: Sides) -> Option<&'static str> {
 // ---------------------------------------------------------------- 检查更新
 
 /// 检查全部已关联的模组。`max_age_ms` 以内查过的不再联网。
-pub async fn check(paths: &Paths, config: &Config, forge: &Arc<Forge>, max_age_ms: i64) -> AppResult<Value> {
+pub async fn check(
+    paths: &Paths,
+    config: &Config,
+    forge: &Arc<Forge>,
+    github: &GitHub,
+    max_age_ms: i64,
+) -> AppResult<Value> {
     let ends = read_ends(paths, config).await?;
-    let ids: BTreeSet<u64> = ends.iter().flat_map(|e| e.items.iter().map(|i| i.link.id)).collect();
-    let (mut cache, warning) = refresh(paths, forge, &ids, max_age_ms).await;
+    let sources: BTreeSet<&Source> = ends.iter().flat_map(|e| e.items.iter().map(|i| &i.link.id)).collect();
+    let ids: BTreeSet<u64> = sources.iter().filter_map(|s| s.forge_id()).collect();
+    let repos: BTreeSet<String> = sources.iter().filter_map(|s| Some(s.github_parts()?.0.to_string())).collect();
+    // 两边互不相干，一边连不上或被限制不影响另一边
+    let ((mut cache, warning), found) = tokio::join!(refresh(paths, forge, &ids, max_age_ms), github.repos(&repos, max_age_ms));
 
     // 最近几个版本里没有适配的、也看不到现在装的那个版本，就取全部版本再判断
     let families: Vec<Option<Family>> = ends.iter().map(|e| project_family(&e.spt_version)).collect();
@@ -393,7 +440,7 @@ pub async fn check(paths: &Paths, config: &Config, forge: &Arc<Forge>, max_age_m
             let Some(known) = cache.get(id).filter(|k| !k.full) else { return false };
             ends.iter().zip(&families).any(|(end, family)| {
                 let Some(family) = family else { return false };
-                end.items.iter().filter(|i| i.link.id == *id).any(|item| {
+                end.items_of(&Source::Forge(*id)).any(|item| {
                     let seen = known.releases.iter().any(|r| cmp_mod_version(&r.version, &item.link.version).is_eq());
                     !seen && !known.releases.iter().any(|r| r.fits(family))
                 })
@@ -419,62 +466,96 @@ pub async fn check(paths: &Paths, config: &Config, forge: &Arc<Forge>, max_age_m
     }
 
     let auto = links::auto_ids(paths).await;
-    let mods: Vec<Value> = ids
+    let mut mods: Vec<Value> = ids
         .iter()
         .map(|id| {
             let known = cache.get(id);
+            let source = Source::Forge(*id);
             let mut rows = Vec::new();
             for (end, family) in ends.iter().zip(&families) {
-                let items: Vec<&Item> = end.items.iter().filter(|i| i.link.id == *id).collect();
-                // 同一个模组的几个组件版本不一致时，以最旧的为准
-                let Some(current) = items.iter().map(|i| i.link.version.as_str()).min_by(|a, b| {
-                    (*b == UNKNOWN_VERSION).cmp(&(*a == UNKNOWN_VERSION)).then_with(|| cmp_mod_version(a, b))
-                }) else {
-                    continue;
-                };
+                let Some(current) = end.version_of(&source) else { continue };
                 let releases = known.map(|k| k.releases.as_slice()).unwrap_or_default();
                 let verdict = judge(releases, current, family.as_ref());
                 let status = if releases.is_empty() { Status::Unknown } else { verdict.status };
-                rows.push(json!({
-                    "project": end.project.id,
-                    "sptVersion": end.spt_version,
-                    "version": current,
-                    "status": status,
-                    "components": items.iter().map(|i| json!({ "component": i.row.component, "key": i.row.key })).collect::<Vec<_>>(),
-                    "target": verdict.target.map(|r| json!({
-                        "version": r.version,
-                        "constraint": r.constraint,
-                        "level": family.as_ref().and_then(|f| r.level(f)).map(CompatLevel::as_str),
-                        "published": r.published,
-                        "size": r.size,
-                        "fika": r.fika,
-                        "notes": r.notes,
-                    })),
-                    "newest": verdict.newest.map(|r| json!({ "version": r.version, "constraint": r.constraint })),
-                }));
+                let mut row = end.row_json(&source, current, status);
+                row["target"] = json!(verdict.target.map(|r| json!({
+                    "version": r.version,
+                    "constraint": r.constraint,
+                    "level": family.as_ref().and_then(|f| r.level(f)).map(CompatLevel::as_str),
+                    "published": r.published,
+                    "size": r.size,
+                    "fika": r.fika,
+                    "notes": r.notes,
+                })));
+                row["newest"] = json!(verdict.newest.map(|r| json!({ "version": r.version, "constraint": r.constraint })));
+                rows.push(row);
             }
-            let saved = ends.iter().flat_map(|e| &e.items).find(|i| i.link.id == *id && !i.link.name.is_empty());
+            let saved = ends.iter().flat_map(|e| &e.items).find(|i| i.link.id == source && !i.link.name.is_empty());
             let name = known.map(|k| k.name.clone()).filter(|n| !n.is_empty());
             json!({
                 "id": id,
+                "source": "forge",
                 "name": name.or_else(|| saved.map(|i| i.link.name.clone())).unwrap_or_default(),
                 "author": known.map(|k| k.author.clone()).unwrap_or_default(),
                 "url": known.map(|k| k.url.clone()).unwrap_or_default(),
-                "auto": auto.contains(id),
+                "auto": auto.contains(&source),
                 "missing": known.is_some_and(|k| k.missing),
                 "checked": known.is_some(),
                 "ends": rows,
             })
         })
         .collect();
-    let checked_at = ids.iter().filter_map(|id| cache.get(id)).map(|k| k.time).min();
-    let checked_at = checked_at.or_else(|| warning.is_empty().then(|| chrono::Utc::now().timestamp_millis()));
-    Ok(json!({ "mods": mods, "checkedAt": checked_at, "warning": warning }))
+    for source in &sources {
+        let Some((repo, kind)) = source.github_parts() else { continue };
+        let known = found.repos.get(repo);
+        let mut rows = Vec::new();
+        for (end, family) in ends.iter().zip(&families) {
+            let Some(current) = end.version_of(source) else { continue };
+            let Some(known) = known.filter(|r| !r.releases.is_empty()) else {
+                rows.push(end.row_json(source, current, Status::Unknown));
+                continue;
+            };
+            let verdict = github::judge(known, kind, current, family.as_ref());
+            let mut row = end.row_json(source, current, verdict.status);
+            row["target"] = json!(verdict.target.map(|pick| github::target_json(known, &pick, family.as_ref())));
+            row["newest"] = json!(verdict.newest.map(|(version, constraint)| json!({ "version": version, "constraint": constraint })));
+            row["ask"] = json!(verdict.ask);
+            rows.push(row);
+        }
+        let saved = ends.iter().find_map(|e| e.items_of(source).next()).map(|i| i.link.clone());
+        let saved = saved.unwrap_or_else(|| Link { id: (*source).clone(), name: repo.into(), version: String::new(), file: String::new() });
+        let file = known.map(|r| r.pattern_of(kind)).filter(|p| !p.is_empty()).unwrap_or(saved.file);
+        mods.push(json!({
+            "id": source,
+            "source": "github",
+            "name": known.map(|r| r.name.clone()).unwrap_or(saved.name),
+            "file": file,
+            "author": repo.split('/').next(),
+            "url": known.map(github::Repo::page).unwrap_or_else(|| format!("https://github.com/{repo}")),
+            "auto": auto.contains(source),
+            "missing": known.is_some_and(|r| r.missing),
+            "checked": known.is_some(),
+            "ends": rows,
+        }));
+    }
+    github.forget_unused(&repos).await;
+    // 只看 GitHub 会显得一直没检查过：被限制时它的时间不会变
+    let forge_time = ids.iter().filter_map(|id| cache.get(id)).map(|k| k.time).min();
+    let github_time = repos.iter().filter_map(|name| found.repos.get(name)).map(|r| r.time).min();
+    let checked_at = forge_time.or(github_time.filter(|_| ids.is_empty()));
+    let quiet = warning.is_empty() && found.warning.is_empty() && found.limited_until == 0;
+    let checked_at = checked_at.or_else(|| quiet.then(|| chrono::Utc::now().timestamp_millis()));
+    Ok(json!({
+        "mods": mods,
+        "checkedAt": checked_at,
+        "warning": warning,
+        "github": { "limitedUntil": found.limited_until, "warning": found.warning },
+    }))
 }
 
 // ---------------------------------------------------------------- 更新
 
-/// 更新时缺哪些前置。`wanted` 为（模组编号，要装的版本，装到哪一端）。
+/// 更新时缺哪些前置。`wanted` 为（Forge 模组编号，要装的版本，装到哪一端）；GitHub 上没有前置信息，不查。
 /// 返回（缺少的前置，没能查到前置的模组编号）：手动更新时查不到也可以继续，自动更新时应该留给用户处理。
 pub async fn missing_dependencies(
     paths: &Paths,
@@ -523,8 +604,8 @@ pub async fn missing_dependencies(
 }
 
 fn dependency_installed(dep: &Value, end: &End) -> bool {
-    let id = dep.get("id").and_then(Value::as_u64);
-    if end.items.iter().any(|i| Some(i.link.id) == id) || end.links.mentions(id) {
+    let id = dep.get("id").and_then(Source::of_value);
+    if id.is_some_and(|id| end.items_of(&id).next().is_some() || end.links.mentions(&id)) {
         return true;
     }
     // 手动装的前置没有编号，按名称认：宁可少提示，也不重复装一份
@@ -540,31 +621,43 @@ pub async fn update(
     paths: &Paths,
     config: &Config,
     forge: &Arc<Forge>,
+    github: &GitHub,
     library: &Library,
-    id: u64,
+    id: &Source,
     wanted: &[(Project, String)],
 ) -> AppResult<Value> {
     let ends = read_ends(paths, config).await?;
-    let mut by_version: BTreeMap<&str, Vec<(Project, Option<&str>)>> = BTreeMap::new();
+    let mut by_version: BTreeMap<&str, Vec<github::Target>> = BTreeMap::new();
     for (project, version) in wanted {
-        let mine = ends.iter().find(|e| e.project.id == project.id).map(|e| e.sides(id)).unwrap_or_default();
+        let end = ends.iter().find(|e| e.project.id == project.id);
+        let mine = end.map(|e| e.sides(id)).unwrap_or_default();
         if mine == Sides::default() {
             return Err(AppError::new(format!("{}里已经没有这个模组，或者关联已经取消，请刷新列表", project.name)));
         }
         let other = ends.iter().find(|e| e.project.id != project.id).map(|e| e.sides(id)).unwrap_or_default();
-        by_version.entry(version).or_default().push((project.clone(), side_filter(mine, other)));
+        by_version.entry(version).or_default().push(github::Target {
+            project: project.clone(),
+            family: end.and_then(|e| project_family(&e.spt_version)),
+            only: side_filter(mine, other),
+            server: mine.server,
+            client: mine.client,
+        });
     }
-    let name = ends.iter().flat_map(|e| &e.items).find(|i| i.link.id == id).map(|i| i.link.name.clone());
+    let link = ends.iter().find_map(|e| e.items_of(id).next()).map(|i| i.link.clone());
     let mut extra = json!({});
-    if let Some(name) = name.filter(|n| !n.is_empty()) {
-        extra["forgeName"] = json!(name);
+    if let Some(link) = link.as_ref().filter(|l| !l.name.is_empty()) {
+        extra["forgeName"] = json!(link.name);
     }
     let mut installed = Vec::new();
     let mut last = Value::Null;
     for (version, targets) in by_version {
-        let result =
-            perform_forge_install_each(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra)
-                .await?;
+        let result = match &link {
+            Some(link) if id.forge_id().is_none() => github.update(paths, config, library, link, version, targets).await?,
+            _ => {
+                let targets: Vec<(Project, Option<&str>)> = targets.into_iter().map(|t| (t.project, t.only)).collect();
+                perform_forge_install_each(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra).await?
+            }
+        };
         if result["ok"] != json!(true) {
             return Err(AppError::new(format!(
                 "版本不兼容：{version} 适配 SPT {}",
@@ -578,7 +671,32 @@ pub async fn update(
     Ok(last)
 }
 
-// ---------------------------------------------------------------- 找对应的 Forge 模组
+// ---------------------------------------------------------------- 找对应的来源
+
+/// 在模组文件里找写着的 GitHub 项目地址。`items` 为（标识，名称，模组项）。
+pub async fn suggest_github(items: Vec<(String, Vec<String>, Vec<links::Target>)>) -> Value {
+    /// 每个模组最多看多少个文件、多大的文件：地址写在主程序集和 package.json 里，不用全翻
+    const FILES: usize = 12;
+    const SIZE: u64 = 4 * 1024 * 1024;
+    let mut out = serde_json::Map::new();
+    for (tag, mut names, parts) in items {
+        let mut files = Vec::new();
+        for part in &parts {
+            names.push(part.key.clone());
+            let found = links::files_of(&part.project, &part.component, &part.key).await.unwrap_or_default();
+            files.extend(found.into_iter().map(|(_, path)| path).filter(|path| {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                (name.ends_with(".dll") || name == "package.json") && path.metadata().is_ok_and(|m| m.len() <= SIZE)
+            }));
+        }
+        files.truncate(FILES);
+        let hint = tokio::task::spawn_blocking(move || github::hint_in(&files, &names)).await.ok().flatten();
+        if let Some(repo) = hint {
+            out.insert(tag, json!(repo));
+        }
+    }
+    Value::Object(out)
+}
 
 /// 给没有关联的模组找名称对得上的 Forge 模组。`items` 为（标识，名称，文件夹名）。
 pub async fn suggest(forge: &Arc<Forge>, items: Vec<(String, String, String)>) -> Value {
@@ -656,6 +774,9 @@ mod tests {
             ("1.2.3", "1.2.3.1"),
             ("1.2.3", "1.2.3b"),
             ("1.2.3a", "1.2.3b"),
+            ("1.2.3", "1.2.3-hotfix"),
+            ("1.2.3-h1", "1.2.3-h2"),
+            ("1.2.3-hotfix", "1.2.4"),
             ("2.0.0-beta.2", "2.0.0-beta.10"),
             ("2.0.0-beta9", "2.0.0-beta12"),
             ("2.0.0-rc1", "2.0.0"),
@@ -770,8 +891,24 @@ mod flow_tests {
         paths: Paths,
         config: Config,
         forge: Arc<Forge>,
+        github: Arc<GitHub>,
         library: Library,
         server: tokio::task::JoinHandle<()>,
+        /// 假服务收到过的请求
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    fn demo(version: &str) -> Link {
+        Link { id: Source::Forge(77), name: "Demo Mod".into(), version: version.into(), file: String::new() }
+    }
+
+    fn on_github(version: &str) -> Link {
+        Link {
+            id: Source::github("Owner/Demo-Mod", "demo"),
+            name: "Owner/Demo-Mod".into(),
+            version: version.into(),
+            file: "Demo-*.zip".into(),
+        }
     }
 
     /// 只认模组 77：1.1.0 适配 4.1，2.0.0 只适配 5.0。
@@ -783,6 +920,30 @@ mod flow_tests {
             })
         };
         let versions = json!([version("2.0.0", "~5.0.0", 9), version("1.1.0", "~4.1.0", 5), version("1.0.0", "~4.1.0", 1)]);
+        if path.starts_with("/repos/owner/limited/") {
+            return json!({ "_status": 403, "_headers": "x-ratelimit-remaining: 0\r\nx-ratelimit-reset: 4102444800\r\n" });
+        }
+        if path.starts_with("/repos/owner/gone/") {
+            return json!({ "_status": 404 });
+        }
+        if path.starts_with("/repos/Owner/Demo-Mod?") || path == "/repos/Owner/Demo-Mod" {
+            return json!({ "description": "示例简介" });
+        }
+        if path.starts_with("/repos/owner/demo-mod/releases") {
+            // 1.3.0 没写适配哪个 SPT，1.2.0 写明 4.1
+            let release = |v: &str, body: &str, day: u32, files: &[&str]| {
+                json!({
+                    "tag_name": format!("v{v}"), "name": "", "body": body, "published_at": format!("2026-10-{day:02}T00:00:00Z"),
+                    "html_url": format!("https://github.com/Owner/Demo-Mod/releases/tag/v{v}"),
+                    "assets": files.iter().map(|f| json!({ "name": f, "size": 9, "browser_download_url": "" })).collect::<Vec<_>>(),
+                })
+            };
+            return json!([
+                release("1.3.0", "- 新功能", 20, &["Demo-1.3.0.zip", "DemoFikaSync-1.3.0.zip"]),
+                release("1.2.0", "SPT 4.1", 9, &["Demo-1.2.0.zip", "DemoFikaSync-1.2.0.zip"]),
+                release("1.0.0", "SPT 4.1", 1, &["Demo-1.0.0.zip"]),
+            ]);
+        }
         if path.starts_with("/mod/77/versions") {
             json!({ "success": true, "data": versions, "meta": { "current_page": 1, "last_page": 1 } })
         } else if path.starts_with("/mods/dependencies") {
@@ -817,14 +978,19 @@ mod flow_tests {
             save_config(&paths, &config).await.unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = asked.clone();
             let server = tokio::spawn(async move {
                 while let Ok((mut socket, _)) = listener.accept().await {
                     let mut request = vec![0u8; 8192];
                     let n = socket.read(&mut request).await.unwrap_or(0);
                     let path = String::from_utf8_lossy(&request[..n]).split(' ').nth(1).unwrap_or("").to_string();
-                    let body = answer(&path).to_string();
+                    log.lock().unwrap().push(path.clone());
+                    let body = answer(&path);
+                    let (status, extra) = (body["_status"].as_u64().unwrap_or(200), body["_headers"].as_str().unwrap_or("").to_string());
+                    let body = body.to_string();
                     let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} X\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = socket.write_all(format!("{head}{body}").as_bytes()).await;
@@ -832,7 +998,8 @@ mod flow_tests {
             });
             let net = Net::new();
             net.apply(settings_from_config(&config));
-            Self { forge: Forge::with_base(&paths, net, base), library: Library::new(&paths), paths, config, server }
+            let github = GitHub::with_base(&paths, net.clone(), base.clone());
+            Self { forge: Forge::with_base(&paths, net, base), github, library: Library::new(&paths), paths, config, server, asked }
         }
 
         fn project(&self, id: &str) -> Project {
@@ -860,8 +1027,28 @@ mod flow_tests {
             self.library.remember(&self.config.archive_dir, "77", version, &file).await.unwrap();
         }
 
+        /// 放一个压缩包并记成已经从 GitHub 下载过
+        async fn fetched(&self, asset: &str, version: &str, files: &[(&str, &[u8])]) {
+            let file = Path::new(&self.config.archive_dir).join(asset);
+            std::fs::create_dir_all(&self.config.archive_dir).unwrap();
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+            for (name, data) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+            let kind = if asset.contains("FikaSync") { "demofikasync" } else { "demo" };
+            let link = Link { id: Source::github("Owner/Demo-Mod", kind), ..on_github(version) };
+            self.library.remember_file(&self.config.archive_dir, &link, asset, &file).await.unwrap();
+        }
+
+        async fn update_to(&self, version: &str, projects: &[&str]) -> AppResult<Value> {
+            let wanted: Vec<(Project, String)> = projects.iter().map(|p| (self.project(p), version.to_string())).collect();
+            update(&self.paths, &self.config, &self.forge, &self.github, &self.library, &on_github("").id, &wanted).await
+        }
+
         async fn check(&self) -> Value {
-            check(&self.paths, &self.config, &self.forge, 0).await.unwrap()
+            check(&self.paths, &self.config, &self.forge, &self.github, 0).await.unwrap()
         }
 
         async fn link_of(&self, project: &str, component: &str, key: &str) -> Option<Link> {
@@ -891,8 +1078,8 @@ mod flow_tests {
         assert_eq!(env.check().await["mods"], json!([]), "没有关联就不检查");
         let targets =
             [env.target("main", "client", "Demo"), env.target("main", "server", "Demo-Server"), env.target("headless", "server", "demo-server")];
-        links::link(&env.paths, &targets, 77, "Demo Mod", "1.0.0").await.unwrap();
-        links::set_auto(&env.paths, 77, true).await.unwrap();
+        links::link(&env.paths, &targets, &demo("1.0.0")).await.unwrap();
+        links::set_auto(&env.paths, &Source::Forge(77), true).await.unwrap();
 
         let result = env.check().await;
         let found = &result["mods"][0];
@@ -911,7 +1098,7 @@ mod flow_tests {
         ])
         .await;
         let wanted = [(env.project("main"), "1.1.0".to_string()), (env.project("headless"), "1.1.0".to_string())];
-        let done = update(&env.paths, &env.config, &env.forge, &env.library, 77, &wanted).await.unwrap();
+        let done = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &wanted).await.unwrap();
         assert_eq!(done["installed"].as_array().unwrap().len(), 2, "{done}");
 
         // 旧的 DLL 清掉，用户放的文件留着，改过的配置有备份
@@ -955,7 +1142,7 @@ mod flow_tests {
         )
         .await
         .unwrap();
-        links::set_auto(&env.paths, 77, true).await.unwrap();
+        links::set_auto(&env.paths, &Source::Forge(77), true).await.unwrap();
         assert_eq!(env.link_of("main", "client", "Demo").await.unwrap().version, "1.0.0");
 
         // 复制到另一端：关联一起带过去
@@ -965,12 +1152,12 @@ mod flow_tests {
         // 压缩包和下载记录都还在，也不会再自动认回来
         links::unlink(&env.paths, &env.config, &[env.target("main", "client", "Demo")]).await.unwrap();
         assert_eq!(env.link_of("main", "client", "Demo").await, None);
-        assert!(links::auto_ids(&env.paths).await.contains(&77), "另一端还关联着");
+        assert!(links::auto_ids(&env.paths).await.contains(&Source::Forge(77)), "另一端还关联着");
         links::unlink(&env.paths, &env.config, &[env.target("headless", "client", "Demo")]).await.unwrap();
         assert!(links::auto_ids(&env.paths).await.is_empty());
 
         // 重新关联写回清单
-        links::link(&env.paths, &[env.target("main", "client", "Demo")], 77, "Demo Mod", UNKNOWN_VERSION).await.unwrap();
+        links::link(&env.paths, &[env.target("main", "client", "Demo")], &demo(UNKNOWN_VERSION)).await.unwrap();
         let manifest = &read_manifests(&env.paths, "main").await[0];
         assert_eq!((&manifest["forgeId"], manifest.get("forgeUnlinked")), (&json!(77), None));
         assert_eq!(env.check().await["mods"][0]["ends"][0]["target"]["version"], json!("1.1.0"), "版本不明按旧版本处理");
@@ -981,7 +1168,7 @@ mod flow_tests {
         let env = Env::new("needs").await;
         put(&env.dir("main"), r"BepInEx\plugins\Demo.dll", CLIENT);
         put(&env.dir("main"), r"BepInEx\plugins\DrakiaXYZ-BigBrain.dll", CLIENT);
-        links::link(&env.paths, &[env.target("main", "client", "Demo.dll")], 77, "Demo Mod", "1.0.0").await.unwrap();
+        links::link(&env.paths, &[env.target("main", "client", "Demo.dll")], &demo("1.0.0")).await.unwrap();
         let wanted = [(77, "1.1.0".to_string(), "main".to_string())];
         let (needs, unknown) = missing_dependencies(&env.paths, &env.config, &env.forge, &wanted).await.unwrap();
         let names: Vec<_> = needs.iter().map(|d| d["name"].as_str().unwrap()).collect();
@@ -1000,7 +1187,137 @@ mod flow_tests {
         uninstall_component(&env.paths, &main, "client", "Demo.dll", true, false).await.unwrap();
         links::forget(&env.paths, &main, &[links::item_key("client", "Demo.dll")].into()).await;
         assert!(links::read_end(&env.paths, &main).await.unwrap().entries().is_empty());
-        let gone = update(&env.paths, &env.config, &env.forge, &env.library, 77, &[(main, "1.1.0".into())]).await;
+        let gone = update(&env.paths, &env.config, &env.forge, &env.github, &env.library, &Source::Forge(77), &[(main, "1.1.0".into())]).await;
         assert!(gone.unwrap_err().error.contains("请刷新列表"));
+    }
+
+    #[tokio::test]
+    async fn a_mod_from_github_is_checked_updated_and_asked_about() {
+        let env = Env::new("github").await;
+        let (main, fika) = (env.dir("main"), env.dir("headless"));
+        put(&main, r"BepInEx\plugins\Demo\Demo.dll", CLIENT);
+        let old_lib = put(&main, r"BepInEx\plugins\Demo\OldLib.dll", b"MZ old");
+        for side in [&main, &fika] {
+            put(side, r"SPT_Runtime\user\mods\Demo-Server\Demo.dll", SERVER);
+        }
+        let targets =
+            [env.target("main", "client", "Demo"), env.target("main", "server", "Demo-Server"), env.target("headless", "server", "Demo-Server")];
+        links::link(&env.paths, &targets, &on_github("1.0.0")).await.unwrap();
+        links::set_auto(&env.paths, &on_github("").id, true).await.unwrap();
+
+        let result = env.check().await;
+        let found = &result["mods"][0];
+        assert_eq!((&found["id"], &found["source"]), (&json!("github:owner/demo-mod#demo"), &json!("github")));
+        assert_eq!((&found["name"], &found["file"], &found["auto"]), (&json!("Owner/Demo-Mod"), &json!("Demo-*.zip"), &json!(true)));
+        assert_eq!(result["github"], json!({ "limitedUntil": 0, "warning": "" }));
+        for end in found["ends"].as_array().unwrap() {
+            assert_eq!((&end["status"], &end["target"]["version"]), (&json!("update"), &json!("1.2.0")));
+        }
+
+        let client = ("BepInEx/plugins/Demo/Demo.dll", &b"MZ....BSJB....BepInEx....UnityEngine 1.2.0"[..]);
+        let server = ("SPT_Runtime/user/mods/Demo-Server/Demo.dll", &b"MZ....BSJB....SPTarkov.Server.Core....SPTarkov.DI 1.2.0"[..]);
+        env.fetched("Demo-1.2.0.zip", "1.2.0", &[client, server]).await;
+        let done = env.update_to("1.2.0", &["main", "headless"]).await.unwrap();
+        assert_eq!(done["installed"].as_array().unwrap().len(), 2, "{done}");
+        assert!(!old_lib.exists(), "旧版的 DLL 清掉了");
+        assert!(!fika.join(r"BepInEx\plugins\Demo").exists(), "Fika 端仍然只有服务端部分");
+        assert_eq!(env.link_of("main", "client", "Demo").await.unwrap(), on_github("1.2.0"));
+        assert!(links::read_end(&env.paths, &env.project("main")).await.unwrap().entries().is_empty());
+        let manifests = read_manifests(&env.paths, "main").await;
+        assert_eq!((manifests.len(), &manifests[0]["version"], manifests[0].get("forgeId")), (1, &json!("1.2.0"), None));
+
+        // 剩下的 1.3.0 没写适配版本：要用户确认，自动更新开着也只是这个状态
+        let after = env.check().await;
+        let end = &after["mods"][0]["ends"][0];
+        assert_eq!((&end["status"], &end["target"]["version"]), (&json!("ask"), &json!("1.3.0")));
+        assert_eq!(end["ask"], json!({ "why": "spt", "was": "1.2.0", "spt": "4.1.x" }));
+        assert_eq!(after["mods"][0]["auto"], json!(true));
+
+        // 新包少了服务端部分：停下来，什么都不动
+        env.fetched("Demo-1.3.0.zip", "1.3.0", &[client]).await;
+        let err = env.update_to("1.3.0", &["main"]).await.unwrap_err().error;
+        assert!(err.contains("没有服务端部分"), "{err}");
+        assert_eq!(env.link_of("main", "client", "Demo").await.unwrap().version, "1.2.0");
+
+        // 包里写着只适配 4.0：即使用户确认过也不装
+        let package = ("SPT_Runtime/user/mods/Demo-Server/package.json", &br#"{"name":"Demo","version":"1.3.0","sptVersion":"~4.0.0"}"#[..]);
+        env.fetched("Demo-1.3.0.zip", "1.3.0", &[client, server, package]).await;
+        let err = env.update_to("1.3.0", &["main"]).await.unwrap_err().error;
+        assert!(err.contains("压缩包里写着"), "{err}");
+
+        // 没有问题的包：装上，关联的版本跟着变
+        env.fetched("Demo-1.3.0.zip", "1.3.0", &[client, server]).await;
+        env.update_to("1.3.0", &["main", "headless"]).await.unwrap();
+        assert_eq!(env.check().await["mods"][0]["ends"][0]["status"], json!("latest"));
+
+        // 几分钟内重复检查不会一直去问 GitHub
+        let asked = env.asked.lock().unwrap().iter().filter(|p| p.contains("/repos/")).count();
+        assert_eq!(asked, 1);
+    }
+
+    #[tokio::test]
+    async fn a_github_limit_does_not_hold_up_forge() {
+        let env = Env::new("limit").await;
+        for key in ["Demo.dll", "Other.dll", "Third.dll"] {
+            put(&env.dir("main"), &format!(r"BepInEx\plugins\{key}"), CLIENT);
+        }
+        links::link(&env.paths, &[env.target("main", "client", "Demo.dll")], &demo("1.0.0")).await.unwrap();
+        for (key, repo) in [("Other.dll", "Owner/Limited"), ("Third.dll", "Owner/Gone")] {
+            let link = Link { id: Source::github(repo, "x"), name: repo.into(), ..on_github("1.0.0") };
+            links::link(&env.paths, &[env.target("main", "client", key)], &link).await.unwrap();
+        }
+        let result = env.check().await;
+        let of = |result: &Value, name: &str| result["mods"].as_array().unwrap().iter().find(|m| m["name"] == json!(name)).unwrap().clone();
+        assert_eq!(of(&result, "Demo Mod")["ends"][0]["status"], json!("update"));
+        assert_eq!(of(&result, "Owner/Limited")["ends"][0]["status"], json!("unknown"));
+        assert!(result["github"]["limitedUntil"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
+        assert_eq!(result["warning"], json!(""), "Forge 没有问题");
+
+        // 恢复之前不再请求，但粘贴地址时说明原因
+        env.asked.lock().unwrap().clear();
+        assert_eq!(env.github.project("Owner/Limited").await["status"], json!("limited"));
+        env.check().await;
+        assert!(!env.asked.lock().unwrap().iter().any(|p| p.contains("/repos/")));
+    }
+
+    #[tokio::test]
+    async fn a_github_project_can_be_browsed_and_installed_from() {
+        let env = Env::new("browse").await;
+        let shown = env.github.project("https://github.com/owner/demo-mod/releases").await;
+        assert_eq!((&shown["status"], &shown["repo"], &shown["description"]), (&json!("ok"), &json!("Owner/Demo-Mod"), &json!("示例简介")));
+        let first = &shown["releases"][0];
+        assert_eq!((&first["version"], &first["constraint"], &first["files"][1]["extra"]), (&json!("1.3.0"), &json!(""), &json!(true)));
+        assert_eq!(first["files"][0]["id"], json!("github:owner/demo-mod#demo"));
+        assert_eq!(env.github.project("owner/gone").await["status"], json!("missing"));
+        assert_eq!(env.github.project("随便写的").await["status"], json!("bad"));
+
+        env.fetched("Demo-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Demo.dll", CLIENT)]).await;
+        env.fetched("DemoFikaSync-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Fika.dll", CLIENT)]).await;
+        let files = ["Demo-1.2.0.zip".to_string(), "DemoFikaSync-1.2.0.zip".to_string()];
+        let install = |force| {
+            let (env, files) = (&env, &files);
+            async move {
+                let main = [env.project("main")];
+                env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", files, &main, force).await.unwrap()
+            }
+        };
+        let done = install(false).await;
+        assert!(done["results"].as_array().unwrap().iter().all(|r| r["ok"] == json!(true)), "{done}");
+        // 主包和附加包装在同一个文件夹：这个文件夹算主包的，更新时才会找对
+        assert_eq!(env.link_of("main", "client", "Demo").await.unwrap(), on_github("1.2.0"));
+        assert!(env.dir("main").join(r"BepInEx\plugins\Demo\Fika.dll").exists());
+
+        // 从压缩包列表重装，来源还在；取消关联后，下载记录也不会再把它认回来
+        let downloads = env.library.downloads(&env.config.archive_dir).await;
+        let extra = crate::forge_ops::archive_source(&downloads, "Demo-1.2.0.zip", None);
+        assert_eq!(extra, on_github("1.2.0").fields());
+        assert_eq!(crate::forge_ops::forge_local_state(&env.paths, &env.config, &env.library).await.unwrap(), json!({}), "不算 Forge 的模组");
+        copy_mod_between_projects(&env.paths, &env.project("main"), &env.project("headless"), "client", "Demo").await.unwrap();
+        assert_eq!(env.link_of("headless", "client", "Demo").await.unwrap(), on_github("1.2.0"));
+        links::unlink(&env.paths, &env.config, &[env.target("main", "client", "Demo")]).await.unwrap();
+        assert_eq!(env.link_of("main", "client", "Demo").await, None);
+        // 改成从 Forge 更新：只留一个来源
+        links::link(&env.paths, &[env.target("headless", "client", "Demo")], &demo("1.0.0")).await.unwrap();
+        assert_eq!(env.link_of("headless", "client", "Demo").await.unwrap(), demo("1.0.0"));
     }
 }

@@ -180,7 +180,7 @@ function endCell(it, end) {
 }
 /** 选中的模组重装或更新后条目标识可能会变（多了压缩包、文件夹改名），按组件和关联接着选中它 */
 function followSel() {
-  const marks = it => [...SLOTS.flatMap(s => it.slots[s].installed.map(m => `${m.component}:${normModKey(m.key)}`)), ...it.links.map(l => 'forge:' + l.id)];
+  const marks = it => [...SLOTS.flatMap(s => it.slots[s].installed.map(m => `${m.component}:${normModKey(m.key)}`)), ...it.links.map(l => 'source:' + l.id)];
   const cur = D.unified.find(x => x.id === MU.sel);
   if (cur) { MU.selMarks = marks(cur); return; }
   const next = MU.selMarks?.length && D.unified.find(x => x.anyInstalled && marks(x).some(m => MU.selMarks.includes(m)));
@@ -195,7 +195,7 @@ function renderInst() {
   const running = typeof anyRunning === 'function' && anyRunning();
   const op = MODQ.ops[0];
   const q = MU.q.trim();
-  const noneT = q ? `没有找到「${q}」` : MU.f === 'bad' ? '没有需要处理的模组' : MU.f === 'up' ? (linkedItems().length ? '已关联的模组都是最新版' : '还没有关联 Forge 的模组') : MU.f === 'no' ? '下载好的模组都装上了' : MU.f === 'all' && !D.unified.some(x => x.anyInstalled) ? '这里还没有模组' : '没有符合条件的模组';
+  const noneT = q ? `没有找到「${q}」` : MU.f === 'bad' ? '没有需要处理的模组' : MU.f === 'up' ? (linkedItems().length ? '已关联的模组都是最新版' : '还没有关联来源的模组') : MU.f === 'no' ? '下载好的模组都装上了' : MU.f === 'all' && !D.unified.some(x => x.anyInstalled) ? '这里还没有模组' : '没有符合条件的模组';
   const canReset = !!q || MU.f !== 'all' || MU.mc !== 'cur';
   const rows = list.map(it => {
     const lv = itemLevel(it), c = modCompatOf(it);
@@ -253,7 +253,7 @@ function detailPanel(it) {
   <dt>来源</dt><dd class="mono">${esc(it.archive?.name || parts.find(m => m.archive)?.archive || '压缩包已不在目录里')}</dd>
   ${linkRows(it)}
   ${keys.length ? `<dt>位置</dt><dd class="mono">${keys.map(x => `<div>${esc(x)}</div>`).join('')}</dd>` : ''}</dl>
-  <div class="row" style="gap:8px">${canInst.length ? `<button type="button" class="btn pri" data-act="mod-inst-both" data-id="${esc(it.id)}" data-ends="${(instEnds.length ? instEnds : canInst).join(',')}">${(instEnds.length ? instEnds : canInst).length === 2 ? '安装到两端' : '安装到' + sideLabel((instEnds.length ? instEnds : canInst)[0])}</button>` : ''}${it.forgeId && it.anyInstalled && !it.protected ? `<button type="button" class="btn" data-act="mod-ver" data-id="${esc(it.id)}">更换版本</button>` : ''}${it.forgeId ? `<button type="button" class="btn" data-act="forge-web" data-fid="${esc(it.forgeId)}">Forge 页面${ic('ext', 'width:13px;height:13px')}</button>` : ''}</div>
+  <div class="row" style="gap:8px">${canInst.length ? `<button type="button" class="btn pri" data-act="mod-inst-both" data-id="${esc(it.id)}" data-ends="${(instEnds.length ? instEnds : canInst).join(',')}">${(instEnds.length ? instEnds : canInst).length === 2 ? '安装到两端' : '安装到' + sideLabel((instEnds.length ? instEnds : canInst)[0])}</button>` : ''}${it.forgeId && it.anyInstalled && !it.protected ? `<button type="button" class="btn" data-act="mod-ver" data-id="${esc(it.id)}">更换版本</button>` : ''}${it.forgeId ? `<button type="button" class="btn" data-act="forge-web" data-fid="${esc(it.forgeId)}">Forge 页面${ic('ext', 'width:13px;height:13px')}</button>` : ''}${it.link && isGh(it.link.id) ? `${it.protected ? '' : `<button type="button" class="btn" data-act="mod-ver" data-id="${esc(it.id)}">更换版本</button>`}<button type="button" class="btn" data-act="gh-web" data-repo="${esc(it.link.name)}">GitHub 页面${ic('ext', 'width:13px;height:13px')}</button>` : ''}</div>
   ${it.anyInstalled && !it.protected ? `<button type="button" class="btn del" style="margin:auto 0 0 -13px;align-self:flex-start" data-act="mod-rm" data-id="${esc(it.id)}">卸载…</button>` : it.protected ? '<p class="dim" style="margin-top:auto">联机必需的组件，在「联机」页更新。</p>' : ''}
   </div>`;
 }
@@ -285,7 +285,7 @@ on('ed-save', async () => {
     await refreshMods();
   } catch (e) { ed.busy = false; log('更新兼容版本失败：' + e.message, 'err'); rerender('mods'); }
 });
-on('mod-ver', el => { const it = D.unified.find(x => x.id === el.dataset.id); if (it?.forgeId) openForgeFromMods(it.forgeId); });
+on('mod-ver', el => { const it = D.unified.find(x => x.id === el.dataset.id); if (it?.link && isGh(it.link.id)) return openGet(it.link.name, { key: it.link.id }); if (it?.forgeId) openForgeFromMods(it.forgeId); });
 on('forge-web', async el => {
   try { const r = await api('/api/forge/mod?id=' + encodeURIComponent(el.dataset.fid)); if (r.mod?.detailUrl) await post('/api/open-external', { url: r.mod.detailUrl }); }
   catch (e) { log('打开 Forge 页面失败：' + e.message, 'err'); }
@@ -361,14 +361,14 @@ function renderArc() {
   const selN = MU.asel.size, allOn = list.length && list.every(x => MU.asel.has(x.f.name)), mix = !allOn && list.some(x => MU.asel.has(x.f.name));
   const T = selectedTargets();
   const rows = list.map(({ f, a }) => {
-    const an = a && a !== 'error' ? a.analysis : null, fg = a && a !== 'error' ? a.forge : null;
+    const an = a && a !== 'error' ? a.analysis : null, fg = a && a !== 'error' ? a.forge : null, gh = a && a !== 'error' ? a.github : null;
     const risky = HEADLESS_BAD.some(re => re.test(f.name));
     const bz = MU.arcBusy === f.name || MODS_UI.analyzing === f.name;
     const parts = an ? [an.serverKeys.length && '服务端', (an.clientKeys.length || an.patcherKeys.length) && '客户端'].filter(Boolean).join(' + ') || '根目录文件' : '';
     const c = an?.compat || null, worst = c ? T.reduce((w, t) => { const lv = compatLevel(c, targetFamily(t)); return lv === 'other' || (lv === 'series' && w !== 'other') ? lv : w || lv; }, null) : null;
     const end = e => { const x = endInstallText(a, e); return x.c === 'good' ? `<span class="good">${ic('chk')}${x.t}</span>` : `<span class="${x.c}">${x.t}</span>`; };
     return `<tr class="${MU.asel.has(f.name) ? 'cur' : ''}" data-key="${esc(f.name)}" data-act="arc-row" data-n="${esc(f.name)}"><td>${tick(MU.asel.has(f.name), 'arc-pick', ` data-n="${esc(f.name)}"`, '选择 ' + f.name, { dis: MU.installing })}</td>
-    <th scope="row"><span class="nm"><b>${esc(fg?.name || an?.name || f.name.replace(/\.(zip|7z|rar|tar\.gz|tgz|dll)$/i, ''))}</b><span class="num">${esc(an?.version || '')}</span></span><span class="sub"><span class="mono">${esc(f.name)}</span>${fg ? ` · Forge ${esc(fg.name)}${fg.latestVersion ? ' ' + esc(fg.latestVersion) : ''}${fg.confidence === 'partial' ? '（模糊匹配）' : ''}` : ''}${risky ? '<span class="warn"> · 画质类，不建议装到 Headless</span>' : ''}</span></th>
+    <th scope="row"><span class="nm"><b>${esc(fg?.name || an?.name || f.name.replace(/\.(zip|7z|rar|tar\.gz|tgz|dll)$/i, ''))}</b><span class="num">${esc(an?.version || '')}</span></span><span class="sub"><span class="mono">${esc(f.name)}</span>${fg ? ` · Forge ${esc(fg.name)}${fg.latestVersion ? ' ' + esc(fg.latestVersion) : ''}${fg.confidence === 'partial' ? '（模糊匹配）' : ''}` : gh ? ` · GitHub ${esc(gh.name)} ${esc(gh.version)}` : ''}${risky ? '<span class="warn"> · 画质类，不建议装到 Headless</span>' : ''}</span></th>
     <td>${bz ? '<span class="lk dim"><span class="spin"></span>分析中</span>' : a === 'error' ? '<span class="bad">无法识别</span>' : an ? esc(parts) : f.size > 300 * 1048576 ? '<span class="dim">未分析</span><span class="sub">大于 300 MB，需要手动分析</span>' : '<span class="dim">待分析</span>'}</td>
     <td>${an ? compatCell(c, worst, '本包没有标注') : '<span class="dim">—</span>'}</td><td>${end('main')}</td>${hasFika() ? `<td>${end('headless')}</td>` : ''}<td class="r num">${fmtSize(f.size)}</td></tr>`;
   }).join('');
@@ -379,14 +379,14 @@ function renderArc() {
   return `<div class="view">
   ${MU.dropErr ? `<div class="note bad" role="alert" style="margin-bottom:14px">${ic('warn')}<div><b>${esc(MU.dropErr.name)} 装不了</b><p>${esc(MU.dropErr.msg)}</p>${MU.dropErr.top?.length ? `<p class="mono">压缩包里有：${esc(MU.dropErr.top.slice(0, 8).join('、'))}</p>` : ''}</div><button type="button" class="btn sm" data-act="drop-err-x">知道了</button></div>` : ''}
   <section class="drop" aria-label="添加模组">${MU.rec ? `<div class="recing" role="status"><span class="spin"></span><div><b>正在识别 ${esc(MU.rec)}</b><p class="dim">识别完成后会请你确认安装位置。</p></div></div>`
-    : `<input type="text" class="fld big${MU.urlErr ? ' no' : ''}" id="arcUrl" placeholder="粘贴链接，或把压缩包、DLL、模组文件夹拖进窗口任意位置" aria-label="模组链接" data-bind="MU.url" value="${esc(MU.url)}" data-enter="url-install"${attr('disabled', MU.urlBusy)}><button type="button" class="btn" data-act="url-install"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'install' ? '<span class="spin"></span>' : ''}下载并安装</button><button type="button" class="btn" data-act="url-dl"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'dl' ? '<span class="spin"></span>' : ''}仅下载</button><button type="button" class="btn" data-act="arc-pick-file"${attr('disabled', MU.urlBusy)}>选择文件…</button>${MU.urlErr ? `<p class="bad" role="alert">${esc(MU.urlErr)}</p>` : ''}${MU.urlProg ? `<pre class="prog">${esc(MU.urlProg)}</pre>` : ''}<p class="tip">支持 GitHub、Forge、Google Drive、Dropbox、Pixeldrain、MediaFire，以及 zip / 7z / rar / dll 直链。下载并安装会装到下方勾选的端。</p>`}</section>
+    : `<input type="text" class="fld big${MU.urlErr ? ' no' : ''}" id="arcUrl" placeholder="粘贴链接，或把压缩包、DLL、模组文件夹拖进窗口任意位置" aria-label="模组链接" data-bind="MU.url" value="${esc(MU.url)}" data-enter="url-install"${attr('disabled', MU.urlBusy)}><button type="button" class="btn" data-act="url-install"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'install' ? '<span class="spin"></span>' : ''}下载并安装</button><button type="button" class="btn" data-act="url-dl"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'dl' ? '<span class="spin"></span>' : ''}仅下载</button><button type="button" class="btn" data-act="arc-pick-file"${attr('disabled', MU.urlBusy)}>选择文件…</button>${MU.urlErr ? `<p class="bad" role="alert">${esc(MU.urlErr)}</p>` : ''}${MU.urlProg ? `<pre class="prog">${esc(MU.urlProg)}</pre>` : ''}<p class="tip">支持 GitHub 项目、Forge、Google Drive、Dropbox、Pixeldrain、MediaFire，以及 zip / 7z / rar / dll 直链。下载并安装会装到下方勾选的端。</p>`}</section>
   <div class="row" style="margin-bottom:14px">${srch('MU.aq', '搜索压缩包', '搜索压缩包', MU.aq)}${seg([['all', `全部 <span class="num">${n.all}</span>`], ['in', `已装 <span class="num">${n.in}</span>`], ['no', `未装 <span class="num">${n.no}</span>`], ['wait', `待分析 <span class="num">${n.wait}</span>`]], MU.af, 'af')}${cats.length ? sel('MU.ac', [['', '全部分类'], ...cats.map(c => [c, c])], MU.ac, '按分类筛选') : ''}
   <span class="mono dim push" title="压缩包目录">${esc(D.state?.archiveDir || '')}</span><button type="button" class="icb bare" data-act="arc-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button></div>
   ${D.archErr ? `<div class="note bad" style="margin-bottom:14px">${ic('warn')}<div><b>读取压缩包目录失败</b><p>${esc(D.archErr)}</p></div><button type="button" class="btn sm" data-act="arc-refresh">重试</button></div>` : ''}
   ${list.length ? `<div class="pan tw"><table class="t pick arcs"><thead><tr><th scope="col" style="width:4%">${tick(allOn, 'arc-all', '', '全选当前列表', { mixed: mix })}</th><th scope="col" style="width:34%">压缩包</th><th scope="col" style="width:16%">包含</th><th scope="col" style="width:15%">适配 SPT</th><th scope="col" style="width:11%">主端</th>${hasFika() ? '<th scope="col" style="width:11%">Fika 端</th>' : ''}<th scope="col" class="r" style="width:9%">大小</th></tr></thead><tbody>${rows}</tbody></table></div>`
     : D.archives.length ? '<div class="pan empty"><b>没有符合条件的压缩包</b><button type="button" class="btn sm" data-act="arc-reset">清除筛选</button></div>'
     : '<div class="pan empty"><b>压缩包目录是空的</b><p>把模组压缩包拖进窗口，或者到模组库下载。</p><button type="button" class="btn sm" data-act="go" data-go="lib">去模组库找</button></div>'}
-  ${selN ? `<section class="act${MU.actIn ? ' fx-in' : ''}" aria-label="批量操作"><b>已选 <span class="num">${selN}</span> 个</b><button type="button" class="lnk dim" data-act="arc-none">取消选择</button>${targetChecks()}<span class="end"><button type="button" class="btn del" data-act="arc-del"${attr('disabled', busyInstall)}>删除</button><button type="button" class="btn gho" data-act="arc-un"${attr('disabled', !canUn || busyInstall)}>卸载…</button><button type="button" class="btn gho" data-act="arc-link" title="${selN === 1 ? '选择它对应 Forge 上的哪个模组和版本，装好后就能检查更新' : '一次只能关联一个压缩包'}"${attr('disabled', selN !== 1 || busyInstall)}>关联 Forge…</button><button type="button" class="btn gho" data-act="arc-enrich"${attr('disabled', busyInstall || !!MU.arcBusy)}>查询 Forge</button><button type="button" class="btn gho" data-act="arc-analyze"${attr('disabled', busyInstall || !!MU.arcBusy)}>重新分析</button><button type="button" class="btn pri" data-act="arc-install"${attr('disabled', !T.length || busyInstall)}>${busyInstall ? '<span class="spin"></span>正在安装' : instT}</button></span></section>` : ''}
+  ${selN ? `<section class="act${MU.actIn ? ' fx-in' : ''}" aria-label="批量操作"><b>已选 <span class="num">${selN}</span> 个</b><button type="button" class="lnk dim" data-act="arc-none">取消选择</button>${targetChecks()}<span class="end"><button type="button" class="btn del" data-act="arc-del"${attr('disabled', busyInstall)}>删除</button><button type="button" class="btn gho" data-act="arc-un"${attr('disabled', !canUn || busyInstall)}>卸载…</button><button type="button" class="btn gho" data-act="arc-link" title="${selN === 1 ? '选择它来自 Forge 上的哪个模组或哪个 GitHub 项目，装好后就能检查更新' : '一次只能关联一个压缩包'}"${attr('disabled', selN !== 1 || busyInstall)}>关联来源…</button><button type="button" class="btn gho" data-act="arc-enrich"${attr('disabled', busyInstall || !!MU.arcBusy)}>查询 Forge</button><button type="button" class="btn gho" data-act="arc-analyze"${attr('disabled', busyInstall || !!MU.arcBusy)}>重新分析</button><button type="button" class="btn pri" data-act="arc-install"${attr('disabled', !T.length || busyInstall)}>${busyInstall ? '<span class="spin"></span>正在安装' : instT}</button></span></section>` : ''}
   </div>`;
 }
 const pickArc = (name, on) => { const had = MU.asel.size; if (on) MU.asel.add(name); else MU.asel.delete(name); MU.actIn = !had && MU.asel.size > 0; rerender('mods'); setTimeout(() => { MU.actIn = false; }, 300); };
@@ -541,6 +541,9 @@ async function runUrl(autoInstall) {
   MU.urlErr = '';
   if (!url) { MU.urlErr = '先粘贴一个链接'; rerender('mods'); $('#arcUrl')?.focus(); return; }
   if (!/^https?:\/\//i.test(url)) { MU.urlErr = '链接要以 http:// 或 https:// 开头'; rerender('mods'); return; }
+  // GitHub 项目主页或发布页：先看有哪些版本和文件，再决定下载哪个
+  const page = ghPage(url);
+  if (page) { rerender('mods'); return openGet(url, { tag: page.tag }); }
   const targets = autoInstall ? selectedTargets() : [];
   if (autoInstall && !targets.length) { MU.urlErr = '先在批量操作栏或下方勾选要安装到哪一端'; rerender('mods'); return; }
   MU.urlBusy = autoInstall ? 'install' : 'dl'; MU.urlProg = ''; rerender('mods');
@@ -637,7 +640,7 @@ on('inst-go', async () => {
       I.deps = [];
       if (failed.length) { I.busy = false; drawDlg(d); if (!await ask({ title: '有前置没有装上', text: '仍要继续安装这个模组吗？', list: failed.map(x => x.name), ok: '继续安装' })) return; I.busy = true; drawDlg(d); }
     }
-    const r = await post('/api/install', { uploadId: I.up.uploadId, targets, name: I.name.trim(), archive: I.archive, force: I.force, ...(I.link ? { forgeId: I.link.id, forgeName: I.link.name, forgeVersion: I.link.version } : {}) });
+    const r = await post('/api/install', { uploadId: I.up.uploadId, targets, name: I.name.trim(), archive: I.archive, force: I.force, ...(I.link ? { forgeId: I.link.id, forgeName: I.link.name, forgeFile: I.link.file || '', forgeVersion: I.link.version } : {}) });
     if (I.link) await post('/api/links/auto', { id: I.link.id, on: !!I.link.auto }).catch(e => log('保存自动更新设置失败：' + e.message, 'warn'));
     for (const x of r.results || []) log(`${I.archive} → ${sideLabel(x.project)}：写入 ${x.filesWritten} 个文件${x.skippedServer ? SKIPPED_SERVER_NOTE : ''}${x.serverKeys?.length ? ' | 服务端：' + x.serverKeys.join('、') : ''}${x.clientKeys?.length ? ' | 客户端：' + x.clientKeys.join('、') : ''}${x.note ? ' | ' + x.note : ''}`, 'ok');
     if (r.profileBackup) log(r.profileBackup, 'info');

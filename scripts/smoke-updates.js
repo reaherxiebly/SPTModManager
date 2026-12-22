@@ -1,11 +1,12 @@
 'use strict';
-// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 安装时关联 → 自动更新」，再核对磁盘上的结果。
+// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 安装时关联 → 自动更新」，以及
+// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」，再核对磁盘上的结果。
 // 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
 //   npm run build:debug -- --no-bundle
 //   node scripts/smoke-updates.js [程序路径]
 //
-// 游戏目录、数据目录、浏览器目录都建在系统临时目录里，Forge 换成本机的假接口，不联网，结束后全部删掉。
+// 游戏目录、数据目录、浏览器目录都建在系统临时目录里，Forge 和 GitHub 换成本机的假接口，不联网，结束后全部删掉。
 // 管理器同时只能开一个：运行前先关掉正在用的管理器。
 const fs = require('fs');
 const http = require('http');
@@ -44,6 +45,8 @@ function prepare() {
   zip(at('downloads', 'Demo-1.1.0.zip'), [['BepInEx/plugins/Demo.dll', dll('demo 1.1.0')]]);
   zip(at('downloads', 'HelperLib-2.0.0.zip'), [['BepInEx/plugins/HelperLib.dll', dll('helper 2.0.0')]]);
   zip(at('downloads', 'Other-1.2.0.zip'), [['BepInEx/plugins/Other/Other.dll', dll('other 1.2.0')]]);
+  put(at('game', 'BepInEx', 'plugins', 'GhMod.dll'), dll('gh 1.0.0 https://github.com/somebody/GhMod'));
+  for (const v of ['1.1.0', '1.2.0']) zip(at('downloads', `GhMod-${v}.zip`), [['BepInEx/plugins/GhMod.dll', dll('gh ' + v)]]);
   zip(at('inbox', 'Other-1.0.0.zip'), [['BepInEx/plugins/Other/Other.dll', dll('other 1.0.0')]]);
   put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
 }
@@ -55,10 +58,21 @@ const MODS = {
   6: { name: 'Helper Lib', versions: [version('2.0.0', '~4.1.0', 3)] },
   88: { name: 'Other Mod', versions: [version('1.2.0', '~4.1.0', 6), version('1.0.0', '~4.1.0', 2)] },
 };
+/** GitHub 上的发布：1.1.0 写明适配 4.1，1.2.0 没写 */
+const release = (v, body, day) => ({
+  tag_name: 'v' + v, name: '', body, draft: false, prerelease: false, published_at: `2026-10-${String(day).padStart(2, '0')}T00:00:00Z`,
+  html_url: `https://github.com/somebody/GhMod/releases/tag/v${v}`,
+  assets: [{ name: `GhMod-${v}.zip`, size: 200, digest: '', browser_download_url: `https://github.com/somebody/GhMod/releases/download/v${v}/GhMod-${v}.zip` }],
+});
+function github(p) {
+  if (/^\/repos\/somebody\/ghmod\/releases$/i.test(p)) return [release('1.2.0', '- 新功能', 20), release('1.1.0', 'For SPT 4.1', 9), release('1.0.0', 'For SPT 4.1', 1)];
+  return /^\/repos\/somebody\/ghmod$/i.test(p) ? { description: '示例项目' } : null;
+}
 function forge(url) {
   const u = new URL(url, 'http://x'), p = u.pathname, card = id => ({ id: Number(id), name: MODS[id].name, owner: { name: 'somebody' }, downloads: 100, detail_url: '', versions: MODS[id].versions });
   const list = data => ({ success: true, data, meta: { current_page: 1, last_page: 1 } });
   let m;
+  if (p.startsWith('/repos/')) return github(p);
   if ((m = /^\/mod\/(\d+)\/versions$/.exec(p))) return list(MODS[m[1]]?.versions || []);
   if ((m = /^\/mod\/(\d+)$/.exec(p))) return MODS[m[1]] ? { success: true, data: card(m[1]) } : null;
   if (p === '/mods/dependencies') return { success: true, data: { [u.searchParams.get('mods')]: u.searchParams.get('mods') === '77:1.1.0' ? [{ id: 6, name: 'Helper Lib', latest_compatible_version: MODS[6].versions[0] }] : [] } };
@@ -145,6 +159,25 @@ async function run(js) {
   // 取消关联
   await js(`await until(() => D.unified.some(x => /Demo/.test(x.name) && x.link)); await unlinkItem(D.unified.find(x => /Demo/.test(x.name) && x.link)); await until(() => D.unified.some(x => /Demo/.test(x.name) && !x.link));`);
   ok('取消关联后不动文件', plugin('Demo.dll').includes('demo 1.1.0') && !manifests().some(m => m.forgeId === 77 && m.forgeVersion));
+
+  // GitHub 来源：文件里写着项目地址，点「关联」后选现在的版本
+  const gh = 'github:somebody/ghmod#ghmod', ghManifest = () => manifests().find(m => m.githubId === gh);
+  for (const v of ['1.1.0', '1.2.0']) {
+    const r = await js(`return (await post('/api/forge/link-archive', { id: '${gh}', version: '${v}', name: 'GhMod-${v}.zip', modName: 'somebody/GhMod', file: 'GhMod-*.zip', force: true })).ok;`);
+    ok(`压缩包 GhMod-${v}.zip 关联到 GitHub`, r === true, JSON.stringify(r));
+  }
+  const hint = await js(`MU.sub = 'inst'; MU.q = ''; rerender('mods'); (await until(() => $$('.mods .tn').find(x => /GhMod/.test(x.textContent)))).click(); await until(() => /GitHub 项目/.test($('.ub.q')?.textContent)); const t = $('.ub.q').textContent; $('.ub.q [data-act=up-quick]').click();
+    await until(() => DLG.length === 1 && LK.g.st === 'ok'); const s = $('#lk-v'); s.value = '1.0.0'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true }));
+    (await until(() => { const b = $('[data-act=lk-ok]'); return !b.disabled && b; })).click(); await until(() => !DLG.length); return t;`);
+  ok('找到写在模组文件里的项目地址', /somebody\/GhMod/.test(hint), hint);
+  const saved = JSON.parse(text(at('data', 'library', 'mod-links.json')) || '{}');
+  ok('关联到 GitHub 后有记录', saved.mods?.some(x => x.githubId === gh && x.version === '1.0.0'), JSON.stringify(saved));
+  await js(`(await until(() => $('.ub [data-act=up-one]'))).click(); await until(() => UP.run); await until(() => !UP.run, 30000);`);
+  ok('更新到写明适配的版本', plugin('GhMod.dll').includes('gh 1.1.0') && ghManifest()?.githubVersion === '1.1.0', JSON.stringify(ghManifest()));
+  const sure = await js(`(await until(() => $('.ub [data-act=up-sure]'))).click(); await until(() => DLG.length === 1); const t = $('.dlg').textContent; $('.dlg .btn.pri').click(); await until(() => UP.run); await until(() => !UP.run, 30000); return t;`);
+  ok('没写适配版本的先问一句，确认后才装', /没有写 1\.2\.0 适配哪个 SPT/.test(sure) && plugin('GhMod.dll').includes('gh 1.2.0'), sure);
+  await js(`MU.url = 'https://github.com/somebody/GhMod/releases/tag/v1.1.0'; await runUrl(true); await until(() => GT.g.st === 'ok'); if (getRel().tag !== 'v1.1.0') throw new Error('没有选中链接里的版本'); $('[data-act=gt-go]').click(); await until(() => LOGS.some(l => /GhMod.* 1\\.1\\.0 下载并安装完成/.test(l.m)), 30000);`);
+  ok('粘贴发布页地址，装上选中的版本', plugin('GhMod.dll').includes('gh 1.1.0') && ghManifest()?.githubVersion === '1.1.0', JSON.stringify(ghManifest()));
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
   ok('没有错误日志', !errors, errors);
 }
@@ -157,7 +190,7 @@ async function run(js) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const app = spawn(exe, [], {
     stdio: 'ignore',
-    env: { ...process.env, SPT_MM_DATA_DIR: at('data'), SPT_MM_FORGE_BASE: `http://127.0.0.1:${server.address().port}`, WEBVIEW2_USER_DATA_FOLDER: at('webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+    env: { ...process.env, SPT_MM_DATA_DIR: at('data'), SPT_MM_FORGE_BASE: `http://127.0.0.1:${server.address().port}`, SPT_MM_GITHUB_BASE: `http://127.0.0.1:${server.address().port}`, WEBVIEW2_USER_DATA_FOLDER: at('webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
   });
   try { await run(await connect(port)); }
   catch (e) { ok('流程走完', false, e.message); }

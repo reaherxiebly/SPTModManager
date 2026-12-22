@@ -14,14 +14,15 @@ const D = {
   releases: null,                       // 官方 SPT 版本（启动页提示新版本用）
 };
 const { projectFamily, cmpVer, compatFits, compatLevel, seriesOf, parseSptRange } = SptCompat;
-/** 比较两个模组版本号（与 updates.rs 的 cmp_mod_version 一致）：多出来的 .0 不算更新，1.2.3b 比 1.2.3 新，预发布版比正式版旧 */
+/** 比较两个模组版本号（与 updates.rs 的 cmp_mod_version 一致）：多出来的 .0 不算更新，1.2.3b、1.2.3-hotfix 比 1.2.3 新，预发布版比正式版旧 */
 function cmpModVer(a, b) {
   const parse = s => {
     const [core, ...pre] = String(s || '').trim().replace(/^v/i, '').split('+')[0].split('-'), nums = [];
     let suffix = '';
     for (const part of core.split('.')) { const m = /^(\d+)(.*)$/.exec(part); if (!m) break; nums.push(Number(m[1])); if (m[2]) { suffix = m[2]; break; } }
     while (nums.at(-1) === 0) nums.pop();
-    return { nums, suffix, pre: pre.join('-') };
+    const rest = pre.join('-'), fix = /^((hotfix|hf|fix|patch)(?![a-z])|h\d+$)/i.test(rest);
+    return { nums, suffix: fix ? suffix + rest : suffix, pre: fix ? '' : rest };
   };
   const x = parse(a), y = parse(b), text = (p, q) => p.localeCompare(q, 'en', { numeric: true, sensitivity: 'base' });
   for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) { const d = (x.nums[i] ?? -1) - (y.nums[i] ?? -1); if (d) return d; }
@@ -304,15 +305,16 @@ function buildUnifiedMods() {
     it.isFikaServer = parts.some(m => m.isFikaServer);
     it.managed = parts.some(m => m.managed);
     it.installedAt = parts.map(m => m.installedAt).filter(Boolean).sort().at(-1) || '';
-    // Forge 关联：压缩包匹配结果，或安装清单里记下的 forgeId
+    // Forge 上的对应模组：压缩包匹配结果，或安装清单里记下的 forgeId。关联到 GitHub 项目的不算
     const arcs = new Set([it.archive?.name, ...parts.map(m => m.archive)].filter(Boolean));
     const mf = ['main', 'headless'].flatMap(manifests).find(x => x.forgeId && arcs.has(x.archive));
     // 确认过的来源：可以检查更新。只按名称匹配到的不算
     it.links = [...new Map(parts.filter(m => m.link).map(m => [String(m.link.id), m.link])).values()];
     it.link = it.links[0] || null;
     if (!it.version && it.link && it.link.version !== '?') it.version = it.link.version;
-    it.forgeId = it.link?.id || it.archive?.forge?.id || mf?.forgeId || null;
-    it.forgeName = it.link?.name || it.archive?.forge?.name || mf?.forgeName || '';
+    const gh = !!it.link && isGh(it.link.id);
+    it.forgeId = gh ? null : it.link?.id || it.archive?.forge?.id || mf?.forgeId || null;
+    it.forgeName = gh ? '' : it.link?.name || it.archive?.forge?.name || mf?.forgeName || '';
   }
   items.sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   return items;

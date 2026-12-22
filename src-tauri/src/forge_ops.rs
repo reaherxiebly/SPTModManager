@@ -2,15 +2,15 @@
 
 use crate::archive::{
     analysis_summary, extract_and_analyze, installed_status, install_to_each, root_parts_of,
-    StatusKeys,
+    Analysis, StatusKeys,
 };
-use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
+use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, Compat, CompatLevel};
 use crate::config::{list_projects, Config, Project};
 use crate::detect::detect_project;
 use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
-use crate::library::{record_of, Library};
+use crate::library::{link_of, record_of, Library};
 use crate::links::UNKNOWN_VERSION;
 use crate::mods::read_manifests;
 use crate::paths::Paths;
@@ -62,12 +62,15 @@ pub async fn download_forge_version(
         .await
 }
 
-/// 从压缩包列表安装时要记进清单的 Forge 来源。只认下载记录；
+/// 从压缩包列表安装时要记进清单的来源。只认下载记录；
 /// 界面传来的 `{id, name}` 可能只是按名称匹配到的，编号与记录一致时才借用它的名称。
 pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) -> Value {
     let text = |field: &str| {
         record_of(downloads, archive).and_then(|r| r.get(field)).and_then(Value::as_str).filter(|s| !s.is_empty())
     };
+    if let Some(link) = record_of(downloads, archive).and_then(link_of).filter(|l| l.id.forge_id().is_none()) {
+        return link.fields();
+    }
     let (Some(id), Some(version)) = (text("id"), text("version")) else { return json!({}) };
     let mut out = json!({ "forgeId": id, "forgeVersion": version });
     let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || matches!(v, Value::Number(n) if n.to_string() == id));
@@ -127,18 +130,62 @@ pub async fn perform_forge_install_each(
             (file, false)
         }
     };
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let mut compat = found.get("spt_version_constraint").and_then(|v| v.as_str()).and_then(parse_spt_range);
+    if let Some(compat) = &mut compat {
+        compat.source = Some("Forge 官方".to_string());
+    }
+    let mut install_extra = extra.clone();
+    if let Some(obj) = install_extra.as_object_mut() {
+        obj.insert("forgeId".to_string(), json!(id));
+        obj.insert("forgeVersion".to_string(), json!(version));
+    }
+    let fetched = Fetched {
+        file: &dest,
+        reused,
+        version,
+        compat,
+        prefer_own_compat: false,
+        cache: json!({ "forge": {
+            "id": id.parse::<u64>().unwrap_or(0),
+            "name": extra.get("forgeName"),
+            "latestVersion": version,
+        } }),
+        extra: install_extra,
+    };
+    install_fetched(paths, config, library, fetched, targets, force, &|_| Ok(())).await
+}
 
-    let (tmp_id, _ex_dir, mut analysis) = extract_and_analyze(paths, &dest, &file_name).await?;
+/// 从 Forge 或 GitHub 下载好的文件，连同它的来源。
+pub struct Fetched<'a> {
+    pub file: &'a Path,
+    pub reused: bool,
+    pub version: &'a str,
+    /// 来源上写明的适配版本
+    pub compat: Option<Compat>,
+    /// 包里自己写了适配版本时，以包里的为准
+    pub prefer_own_compat: bool,
+    /// 写进分析缓存的来源，压缩包列表据此显示
+    pub cache: Value,
+    /// 写进安装清单的来源
+    pub extra: Value,
+}
+
+/// 分析下载好的文件，记下来源，跨系列时停下来问用户，否则装到各目标端。
+/// `targets` 为（端，只装哪一侧）；`check` 在写入任何文件之前检查包里的内容。
+pub async fn install_fetched(
+    paths: &Paths,
+    config: &Config,
+    library: &Library,
+    fetched: Fetched<'_>,
+    targets: &[(Project, Option<&str>)],
+    force: bool,
+    check: &(dyn Fn(&Analysis) -> AppResult<()> + Send + Sync),
+) -> AppResult<Value> {
+    let file_name = fetched.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (tmp_id, _ex_dir, mut analysis) = extract_and_analyze(paths, fetched.file, &file_name).await?;
     let outcome = async {
-        if let Some(constraint) = found.get("spt_version_constraint").and_then(|v| v.as_str()) {
-            if let Some(mut parsed) = parse_spt_range(constraint) {
-                parsed.source = Some("Forge 官方".to_string());
-                analysis.compat = Some(parsed);
-            }
+        if fetched.compat.is_some() && !(fetched.prefer_own_compat && analysis.compat.is_some()) {
+            analysis.compat = fetched.compat.clone();
         }
         let mut cache = std::collections::HashMap::new();
         let root_parts = root_parts_of(&analysis).await;
@@ -166,21 +213,15 @@ pub async fn perform_forge_install_each(
             })
             .unwrap_or_default();
         summary["rootKeys"] = json!(root_keys);
-        let _ = library
-            .analysis(
-                &dest,
-                Some(json!({
-                    "name": file_name,
-                    "analysis": summary,
-                    "installed": installed,
-                    "forge": {
-                        "id": id.parse::<u64>().unwrap_or(0),
-                        "name": extra.get("forgeName").and_then(|v| v.as_str()).unwrap_or(&analysis.name),
-                        "latestVersion": version,
-                    },
-                })),
-            )
-            .await;
+        let mut record = json!({ "name": file_name, "analysis": summary, "installed": installed });
+        if let (Some(record), Some(source)) = (record.as_object_mut(), fetched.cache.as_object()) {
+            record.extend(source.clone());
+        }
+        if record.pointer("/forge/name") == Some(&Value::Null) {
+            record["forge"]["name"] = json!(analysis.name);
+        }
+        let _ = library.analysis(fetched.file, Some(record)).await;
+        check(&analysis)?;
 
         let mut mismatches: Vec<String> = Vec::new();
         if !force {
@@ -202,24 +243,18 @@ pub async fn perform_forge_install_each(
                 "file": file_name,
                 "modCompat": compat_label(analysis.compat.as_ref()),
                 "targets": mismatches,
-                "version": version,
+                "version": fetched.version,
             }));
         }
-        let mut install_extra = extra.clone();
-        if let Some(obj) = install_extra.as_object_mut() {
-            obj.insert("forgeId".to_string(), json!(id));
-            obj.insert("forgeVersion".to_string(), json!(version));
-        }
-        let report =
-            install_to_each(paths, &analysis, targets, &analysis.name, &file_name, &install_extra).await;
+        let report = install_to_each(paths, &analysis, targets, &analysis.name, &file_name, &fetched.extra).await;
         if let Some(error) = report.error {
             return Err(AppError::new(error));
         }
         Ok(json!({
             "ok": true,
-            "reused": reused,
+            "reused": fetched.reused,
             "file": file_name,
-            "version": version,
+            "version": fetched.version,
             "modName": analysis.name,
             "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
             "serverKeys": analysis.server_keys,
@@ -250,7 +285,8 @@ pub async fn forge_local_state(
 
     for record in library.downloads(&config.archive_dir).await {
         let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if id.is_empty() {
+        // 从 GitHub 下载的不属于 Forge 上的任何模组
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
         entry(&mut out, &id);

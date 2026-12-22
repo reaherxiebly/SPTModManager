@@ -51,3 +51,4 @@ node scripts/check-design.js "模组更新"
 | 外壳与规范 | Next-Kit、Next-Top | index.html、app.css、core.js | app_state | 已实现 |
 | 模组更新 | Next-Updates、Next-Updating、Next-Detail-Update | updates.js、mods.js、env.js | mod_updates、mod_update_needs、mod_update、set_mod_auto_update | 已实现 |
 | 关联 Forge | Next-Link、Next-Unlinked、Next-Install、Next-Archives | updates.js、mods.js | link_mod、unlink_mod、suggest_mod_links、forge_search、forge_link_archive | 已实现 |
+| GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |

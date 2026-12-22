@@ -57,6 +57,8 @@ pub fn build(
                 "forgeId": manifest.get("forgeId").and_then(Value::as_u64).filter(|id| *id > 0),
                 "forgeName": text(manifest, "forgeName"),
                 "forgeVersion": text(manifest, "forgeVersion"),
+                "github": text(manifest, "githubRepo"),
+                "githubVersion": text(manifest, "githubVersion"),
                 "archive": text(manifest, "archive"),
                 "installedAt": text(manifest, "installedAt"),
                 "depFor": manifest.get("depFor").cloned().unwrap_or(Value::Null),

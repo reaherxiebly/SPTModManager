@@ -10,9 +10,10 @@ use crate::detect::{
 };
 use crate::error::{AppError, AppResult};
 use crate::install_tx::mtime_ms;
-use crate::library::{mod_keys, record_of, Library};
+use crate::library::{link_of, mod_keys, record_of, Library};
 use crate::mods::manifest_matches_project;
 use crate::paths::Paths;
+use crate::source::Source;
 use crate::util::{assert_inside, is_link, normalize_path, read_json_safe, real_path, win_key};
 use serde::Serialize;
 use serde_json::Value;
@@ -291,7 +292,7 @@ impl Scope<'_> {
     }
 }
 
-/// 同一 Forge 模组装在同一目录的清单。
+/// 同一来源的模组装在同一目录的清单。
 #[derive(Default)]
 pub struct Installed {
     /// 将被本次安装取代
@@ -303,19 +304,19 @@ pub struct Installed {
 pub async fn old_versions(
     paths: &Paths,
     project: &Project,
-    forge_id: Option<u64>,
+    source: Option<&Source>,
     scope: Scope<'_>,
 ) -> AppResult<Installed> {
     let mut out = Installed::default();
-    let Some(forge_id) = forge_id else { return Ok(out) };
+    let Some(source) = source else { return Ok(out) };
     let mut manifests = read_dir_manifests(&paths.manifest_dir(&project.id)).await?;
     manifests.retain(|(_, m)| manifest_matches_project(m, Path::new(&project.path)));
     identify_by_download(paths, manifests.iter_mut().map(|(_, m)| m)).await;
     let managed: HashSet<String> = manifests.iter().flat_map(|(_, m)| mod_keys(m)).collect();
-    let unmanaged = crate::links::unmanaged_versions(paths, project, forge_id, &managed).await;
+    let unmanaged = crate::links::unmanaged_versions(paths, project, source, &managed).await;
     manifests.extend(unmanaged.into_iter().map(|m| (PathBuf::new(), m)));
     for (file, manifest) in manifests {
-        if manifest.get("forgeId").and_then(Value::as_u64) != Some(forge_id) {
+        if Source::of_manifest(&manifest).as_ref() != Some(source) {
             continue;
         }
         if scope.replaces(&manifest) {
@@ -327,7 +328,7 @@ pub async fn old_versions(
     Ok(out)
 }
 
-/// v2.16.0 及更早从压缩包列表安装时没有记下 Forge 编号，按下载记录补认。
+/// v2.16.0 及更早从压缩包列表安装时没有记下来源，按下载记录补认。
 /// 只改读进内存的清单，安装成功后它们会被新清单取代，失败则保持原样。
 /// 要求：装的时候下载记录已经存在、压缩包至今没变过、清单里的模组项都来自这个压缩包。
 pub async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item = &mut Value>) {
@@ -348,9 +349,9 @@ pub async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item =
         else {
             continue;
         };
-        let (Ok(id), version) = (text(record, "id").parse::<u64>(), text(record, "version")) else { continue };
+        let Some(link) = link_of(record) else { continue };
         let keys = mod_keys(manifest);
-        if downloaded > installed || version.is_empty() || keys.is_empty() {
+        if downloaded > installed || keys.is_empty() {
             continue;
         }
         let from_archive = library
@@ -358,16 +359,24 @@ pub async fn identify_by_download(paths: &Paths, manifests: impl Iterator<Item =
             .await
             .is_some_and(|known| keys.is_subset(&known));
         if from_archive {
-            manifest["forgeId"] = Value::from(id);
-            manifest["forgeVersion"] = Value::from(version);
+            match link.id {
+                // 下载记录里没有 Forge 上的模组名，清单里已有的留着
+                Source::Forge(id) => {
+                    manifest["forgeId"] = Value::from(id);
+                    manifest["forgeVersion"] = Value::from(link.version);
+                }
+                Source::GitHub(_) => link.write(manifest),
+            }
         }
     }
 }
 
-/// `forgeVersion` 只在从 Forge 下载安装或用户手动关联时写入；
+/// 版本字段只在从 Forge / GitHub 下载安装或用户手动关联时写入；
 /// 只有 `forgeId` 的清单来自按名称匹配，可能匹配到别的模组。
 pub fn is_confirmed(manifest: &Value) -> bool {
-    manifest.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+    ["forgeVersion", "githubVersion"]
+        .iter()
+        .any(|field| manifest.get(field).and_then(Value::as_str).is_some_and(|v| !v.is_empty()))
 }
 
 // ---------------------------------------------------------------- 旧文件
@@ -397,8 +406,8 @@ pub struct StaleInput<'a> {
     pub project: &'a Project,
     pub layout: &'a ModLayout,
     pub old: &'a [OldVersion],
-    pub forge_id: Option<u64>,
-    /// 本次安装的来源是否可靠（从 Forge 下载，或用户手动关联）
+    pub source: Option<&'a Source>,
+    /// 本次安装的来源是否可靠（从 Forge 或 GitHub 下载，或用户手动关联）
     pub confirmed: bool,
     /// 新版本的文件（清单路径）与写入位置
     pub new_rels: &'a [String],
@@ -590,16 +599,16 @@ async fn other_owners<'a>(
     input: &StaleInput<'_>,
     candidates: impl Iterator<Item = &'a str>,
 ) -> AppResult<HashMap<String, String>> {
-    owners_of(input.paths, input.project, input.old, input.forge_id, candidates).await
+    owners_of(input.paths, input.project, input.old, input.source, candidates).await
 }
 
 /// 哪些文件（按实际位置）还记在别的模组清单里：实际位置 → 那个模组的名字。
-/// `old` 是这次要被取代的旧清单，不算「别的模组」；其他端里同一个 Forge 模组也不算。
+/// `old` 是这次要被取代的旧清单，不算「别的模组」；其他端里同一来源的模组也不算。
 pub async fn owners_of<'a>(
     paths: &Paths,
     project: &Project,
     old: &[OldVersion],
-    forge_id: Option<u64>,
+    source: Option<&Source>,
     candidates: impl Iterator<Item = &'a str>,
 ) -> AppResult<HashMap<String, String>> {
     let names: HashSet<String> = candidates
@@ -625,7 +634,7 @@ pub async fn owners_of<'a>(
             project_from_config(&config, &id).map(|p| p.path)
         };
         for (file, manifest) in read_dir_manifests(&paths.manifest_dir(&id)).await? {
-            let same_mod = forge_id.is_some() && manifest.get("forgeId").and_then(Value::as_u64) == forge_id;
+            let same_mod = source.is_some() && Source::of_manifest(&manifest).as_ref() == source;
             if replaced.contains(&file) || (!current && same_mod) {
                 continue;
             }

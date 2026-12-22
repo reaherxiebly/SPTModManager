@@ -57,6 +57,10 @@
     if (path === '/api/links/remove') return invoke('unlink_mod', { body });
     if (path === '/api/links/auto') return invoke('set_mod_auto_update', { body });
     if (path === '/api/links/suggest') return invoke('suggest_mod_links', { body });
+
+    // GitHub 项目
+    if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
+    if (path === '/api/github/download') return invoke('github_download', { body });
     if (path === '/api/forge/search') return invoke('forge_search', { query: query.q || '' });
 
     // 压缩包

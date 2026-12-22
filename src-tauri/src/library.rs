@@ -2,6 +2,7 @@
 
 use crate::error::AppResult;
 use crate::paths::Paths;
+use crate::source::{Link, Source};
 use crate::util::{read_json_safe, sha256_hex, write_json_atomic};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -51,6 +52,21 @@ impl Library {
     pub async fn downloaded(&self, archive_dir: &str, id: &str, version: &str) -> Option<Value> {
         let record = read_json_safe(self.record_file(archive_dir, id, version)).await;
         self.valid(record).await
+    }
+
+    /// 同一个来源的同一个版本可能有几个文件（例如按 SPT 版本分开上传），所以按文件名分别记。
+    pub async fn downloaded_file(&self, archive_dir: &str, id: &Source, version: &str, asset: &str) -> Option<Value> {
+        self.downloaded(archive_dir, &format!("{id}|{asset}"), version).await
+    }
+
+    /// 记下从 GitHub 下载（或手动关联）的文件，连同它的来源。
+    pub async fn remember_file(&self, archive_dir: &str, link: &Link, asset: &str, file: &Path) -> AppResult<()> {
+        let key = format!("{}|{asset}", link.id);
+        let mut record = self.remember(archive_dir, &key, &link.version, file).await?;
+        record["id"] = json!(link.id);
+        record["repo"] = json!(link.name);
+        record["pattern"] = json!(link.file);
+        write_json_atomic(self.record_file(archive_dir, &key, &link.version), &record).await
     }
 
     pub async fn downloads(&self, archive_dir: &str) -> Vec<Value> {
@@ -133,6 +149,13 @@ pub fn record_of<'a>(downloads: &'a [Value], archive: &str) -> Option<&'a Value>
         .iter()
         .filter(|r| !archive.is_empty() && field(r, "name").to_lowercase() == archive.to_lowercase())
         .max_by_key(|r| field(r, "completedAt"))
+}
+
+/// 下载记录里的来源。
+pub fn link_of(record: &Value) -> Option<Link> {
+    let text = |field: &str| record.get(field).and_then(Value::as_str).unwrap_or("").to_string();
+    let id = Source::parse(&text("id"))?;
+    Some(Link { id, name: text("repo"), version: text("version"), file: text("pattern") }).filter(|l| !l.version.is_empty())
 }
 
 /// 清单或分析结果里的模组项，带上所属类别以免服务端与客户端同名时混淆。

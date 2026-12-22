@@ -53,7 +53,7 @@
     mod_updates: async ({ body }) => {
       await wait(body.maxAge ? 120 : 900);
       if (!body.maxAge && !has('offline')) checkedAt = Date.now();
-      const by = {}; each((m, end) => { if (m.link) (by[m.link.id] ||= {})[end] ||= m; });
+      const by = {}; each((m, end) => { if (m.link && FORGE[m.link.id]) (by[m.link.id] ||= {})[end] ||= m; });
       return { checkedAt, warning: has('offline') ? '连接 Forge 超时' : '', mods: Object.entries(by).map(([id, e]) => ({ id: Number(id), name: FORGE[id].name, author: FORGE[id].author, checked: true, missing: false, auto: Object.values(e).some(m => m.link.auto), ends: Object.entries(e).map(([project, m]) => {
         const fam = SptCompat.projectFamily('4.1.5'), cur = m.link.version, newer = v => cur === '?' || cmpModVer(v.version, cur) > 0, lv = v => SptCompat.compatLevel(v.compat, fam), all = FORGE[id].versions;
         const t = all.find(v => newer(v) && ['exact', 'series'].includes(lv(v))), n = all[0];
