@@ -6,6 +6,7 @@
 const D = {
   state: null,                          // /api/state
   mods: { main: null, headless: null }, // /api/mods 结果缓存，模组有变化时整体清空
+  lastMods: null,                       // 重新读取期间暂时沿用的上一次结果
   archives: [],                         // 压缩包目录里的文件
   analysis: {},                         // 压缩包名 → 分析结果 | 'error'
   unified: [],                          // 合并后的模组列表
@@ -13,6 +14,21 @@ const D = {
   releases: null,                       // 官方 SPT 版本（启动页提示新版本用）
 };
 const { projectFamily, cmpVer, compatFits, compatLevel, seriesOf, parseSptRange } = SptCompat;
+/** 比较两个模组版本号（与 updates.rs 的 cmp_mod_version 一致）：多出来的 .0 不算更新，1.2.3b、1.2.3-hotfix 比 1.2.3 新，预发布版比正式版旧 */
+function cmpModVer(a, b) {
+  const parse = s => {
+    const [core, ...pre] = String(s || '').trim().replace(/^v/i, '').split('+')[0].split('-'), nums = [];
+    let suffix = '';
+    for (const part of core.split('.')) { const m = /^(\d+)(.*)$/.exec(part); if (!m) break; nums.push(Number(m[1])); if (m[2]) { suffix = m[2]; break; } }
+    while (nums.at(-1) === 0) nums.pop();
+    const rest = pre.join('-'), fix = /^((hotfix|hf|fix|patch)(?![a-z])|h\d+$)/i.test(rest);
+    return { nums, suffix: fix ? suffix + rest : suffix, pre: fix ? '' : rest };
+  };
+  const x = parse(a), y = parse(b), text = (p, q) => p.localeCompare(q, 'en', { numeric: true, sensitivity: 'base' });
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) { const d = (x.nums[i] ?? -1) - (y.nums[i] ?? -1); if (d) return d; }
+  return text(x.suffix, y.suffix) || (!!y.pre - !!x.pre) || text(x.pre, y.pre);
+}
+const sameModVer = (a, b) => !!a && !!b && a !== '?' && b !== '?' && cmpModVer(a, b) === 0;
 const SIDE = { main: '主端', headless: 'Fika 端' };
 const sideLabel = w => SIDE[w] || w;
 const PART = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
@@ -145,11 +161,14 @@ async function loadAllMods() {
   if (hasMain()) jobs.push(getMods('main').catch(e => log('读取主端模组失败：' + e.message, 'err')));
   if (hasFika()) jobs.push(getMods('headless').catch(e => log('读取 Fika 端模组失败：' + e.message, 'err')));
   await Promise.all(jobs);
+  D.lastMods = null;
   D.unified = buildUnifiedMods();
   rerender();
+  modsChanged();
 }
 /** 模组有变化：清缓存后重新读取两端模组和压缩包安装状态 */
 async function refreshMods() {
+  D.lastMods = { main: D.mods.main || D.lastMods?.main, headless: D.mods.headless || D.lastMods?.headless }; // 读完之前先按原来的显示，列表不会闪一下空白
   D.mods = { main: null, headless: null };
   await Promise.allSettled([loadArchives(), loadAllMods()]);
   D.unified = buildUnifiedMods();
@@ -215,14 +234,15 @@ const SLOTS = ['main-server', 'main-client', 'headless-server', 'headless-client
 const normModKey = s => String(s || '').toLowerCase().replace(/\.(dll|disabled)$/g, '').replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
 function buildUnifiedMods() {
   const pool = [];
+  const modsAt = which => D.mods[which] || ((which === 'main' ? hasMain() : hasFika()) && D.lastMods?.[which]) || null;
   for (const which of ['main', 'headless']) {
-    const mc = D.mods[which];
+    const mc = modsAt(which);
     if (!mc) continue;
     for (const m of mc.server || []) pool.push({ slot: `${which}-server`, which, side: 'server', mod: m, claimed: false });
     for (const m of mc.client || []) pool.push({ slot: `${which}-client`, which, side: 'client', mod: m, claimed: false });
   }
   const emptySlots = () => Object.fromEntries(SLOTS.map(s => [s, { installed: [], installable: false, installSource: null, copyFrom: null, copyKey: '', copyComponent: '', applicable: false }]));
-  const manifests = which => D.mods[which]?.manifests || [];
+  const manifests = which => modsAt(which)?.manifests || [];
   const items = [];
   // 1. 已下载的压缩包，归并能对上的已安装组件
   for (const f of D.archives) {
@@ -285,11 +305,16 @@ function buildUnifiedMods() {
     it.isFikaServer = parts.some(m => m.isFikaServer);
     it.managed = parts.some(m => m.managed);
     it.installedAt = parts.map(m => m.installedAt).filter(Boolean).sort().at(-1) || '';
-    // Forge 关联：压缩包匹配结果，或安装清单里记下的 forgeId
+    // Forge 上的对应模组：压缩包匹配结果，或安装清单里记下的 forgeId。关联到 GitHub 项目的不算
     const arcs = new Set([it.archive?.name, ...parts.map(m => m.archive)].filter(Boolean));
     const mf = ['main', 'headless'].flatMap(manifests).find(x => x.forgeId && arcs.has(x.archive));
-    it.forgeId = it.archive?.forge?.id || mf?.forgeId || null;
-    it.forgeName = it.archive?.forge?.name || mf?.forgeName || '';
+    // 确认过的来源：可以检查更新。只按名称匹配到的不算
+    it.links = [...new Map(parts.filter(m => m.link).map(m => [String(m.link.id), m.link])).values()];
+    it.link = it.links[0] || null;
+    if (!it.version && it.link && it.link.version !== '?') it.version = it.link.version;
+    const gh = !!it.link && isGh(it.link.id);
+    it.forgeId = gh ? null : it.link?.id || it.archive?.forge?.id || mf?.forgeId || null;
+    it.forgeName = gh ? '' : it.link?.name || it.archive?.forge?.name || mf?.forgeName || '';
   }
   items.sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   return items;

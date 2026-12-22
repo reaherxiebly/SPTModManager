@@ -1,0 +1,55 @@
+// 检查「先原型、再代码」的流程：对照 docs/WORKFLOW.md 里的表格
+//   node scripts/check-design.js              检查整张表
+//   node scripts/check-design.js "模组更新"    开工前的关卡：这个功能的画板必须已经做好并更新到画布
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const root = path.join(__dirname, '..');
+const design = process.env.SPT_DESIGN_DIR || path.join(os.homedir(), 'Documents', 'spt-design-canvas');
+const only = (process.argv[2] || '').trim();
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const list = cell => cell.split('、').map(x => x.trim()).filter(Boolean);
+const problems = [], editing = new Set();
+
+const rows = read('docs/WORKFLOW.md').split(/\r?\n/)
+  .filter(line => /^\|.*Next-/.test(line))
+  .map(line => line.split('|').slice(1, -1).map(x => x.trim()))
+  .map(([name, boards, ui, commands, status]) => ({ name, boards: list(boards), ui: list(ui), commands: list(commands), status }));
+const commands = new Set([...read('src-tauri/src/lib.rs').matchAll(/commands::(\w+)/g)].map(m => m[1]));
+
+const picked = only ? rows.filter(r => r.name === only) : rows;
+if (only && !picked.length) {
+  problems.push(`对照表里没有「${only}」。先在画布上做好原型，再到 docs/WORKFLOW.md 加一行（现有：${rows.map(r => r.name).join('、')}）`);
+}
+
+const hasDesign = fs.existsSync(path.join(design, 'published.json'));
+if (!hasDesign && only) problems.push(`找不到原型源码：${design}。可以用环境变量 SPT_DESIGN_DIR 指定位置`);
+const published = hasDesign ? JSON.parse(fs.readFileSync(path.join(design, 'published.json'), 'utf8')).files : {};
+
+for (const r of picked) {
+  if (!['原型', '已实现'].includes(r.status)) problems.push(`「${r.name}」的状态只能写「原型」或「已实现」，现在是「${r.status}」`);
+  if (!r.boards.length) problems.push(`「${r.name}」没有对应的画板`);
+  if (hasDesign) for (const b of r.boards) {
+    const file = path.join(design, 'design', 'project', b + '.dc.html');
+    if (!fs.existsSync(file)) { problems.push(`「${r.name}」的画板 ${b} 不存在`); continue; }
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const live = published[`project/${b}.dc.html`];
+    if (live === sha) continue;
+    // 所有画板共用一份源码，别人改任何一处都会让全部画板变样。整表检查只提示，开工前的关卡仍然要求一致
+    if (!live) problems.push(`「${r.name}」的画板 ${b} 还没有更新到画布`);
+    else if (only) problems.push(`「${r.name}」的画板 ${b} 在本地改过，还没有更新到画布。如果不是你改的，说明有别的会话正在改原型，等它更新完再开工`);
+    else editing.add(b);
+  }
+  if (r.status !== '已实现') continue;
+  if (!r.ui.length || !r.commands.length) problems.push(`「${r.name}」标了已实现，但没有写界面文件或后端命令`);
+  for (const f of r.ui) if (!fs.existsSync(path.join(root, 'public', f))) problems.push(`「${r.name}」的界面文件 public/${f} 不存在`);
+  for (const c of r.commands) if (!commands.has(c)) problems.push(`「${r.name}」的后端命令 ${c} 没有在 lib.rs 注册`);
+}
+
+for (const p of problems) console.error('✗ ' + p);
+if (editing.size) console.log(`提示：本地原型有还没更新到画布的改动（涉及 ${editing.size} 张画板），这不影响已经在画布上的版本`);
+if (!hasDesign && !only) console.log('没有找到原型源码，跳过画板文件的检查');
+console.log(problems.length ? `有 ${problems.length} 处问题` : only ? `「${only}」的原型已在画布上，可以开始写代码` : `已检查 ${picked.length} 项功能，没有发现问题`);
+process.exit(problems.length ? 1 : 0);

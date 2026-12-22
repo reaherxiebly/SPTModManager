@@ -1,5 +1,5 @@
 'use strict';
-/* 启动顺序：外壳就位 → 读取状态 → 首次渲染 → 进程轮询与下载任务 */
+/* 启动顺序：外壳就位 → 读取状态 → 首次渲染 → 进程轮询与下载任务 → 检查模组更新 */
 (async function boot() {
   setLogOpen(LG.open);
   renderLogMeta();
@@ -15,4 +15,5 @@
   watchDownloads();
   ENTER[U.page]?.({});
   rerender();
+  startupCheck();
 })();

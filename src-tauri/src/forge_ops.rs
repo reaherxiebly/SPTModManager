@@ -1,17 +1,18 @@
 //! Forge 安装编排与本地状态汇总。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, installed_status, install_to_sides, root_parts_of,
+    analysis_summary, each_side, extract_and_analyze, installed_status, install_to_each, root_parts_of,
     Analysis, SidesOutcome, StatusKeys,
 };
-use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
+use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, Compat, CompatLevel};
 use crate::config::{list_projects, Config, Project};
 use crate::conflicts::{OnConflict, Scan};
 use crate::detect::detect_project;
 use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
-use crate::library::{record_of, Library};
+use crate::library::{link_of, record_of, Library};
+use crate::links::UNKNOWN_VERSION;
 use crate::mods::read_manifests;
 use crate::paths::Paths;
 use crate::util::rmrf;
@@ -62,12 +63,15 @@ pub async fn download_forge_version(
         .await
 }
 
-/// 从压缩包列表安装时要记进清单的 Forge 来源。只认下载记录；
+/// 从压缩包列表安装时要记进清单的来源。只认下载记录；
 /// 界面传来的 `{id, name}` 可能只是按名称匹配到的，编号与记录一致时才借用它的名称。
 pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) -> Value {
     let text = |field: &str| {
         record_of(downloads, archive).and_then(|r| r.get(field)).and_then(Value::as_str).filter(|s| !s.is_empty())
     };
+    if let Some(link) = record_of(downloads, archive).and_then(link_of).filter(|l| l.id.forge_id().is_none()) {
+        return link.fields();
+    }
     let (Some(id), Some(version)) = (text("id"), text("version")) else { return json!({}) };
     let mut out = json!({ "forgeId": id, "forgeVersion": version });
     let same = hint.and_then(|h| h.get("id")).is_some_and(|v| v.as_str() == Some(id) || matches!(v, Value::Number(n) if n.to_string() == id));
@@ -77,19 +81,37 @@ pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) 
     out
 }
 
-/// 已经下载、解压和分析好，还没有安装的 Forge 版本。用完要调用 [`ForgePackage::cleanup`]。
-pub struct ForgePackage {
-    id: String,
+/// 从 Forge 或 GitHub 下载好的文件，连同它的来源。
+pub struct Fetched<'a> {
+    pub file: &'a Path,
+    pub reused: bool,
+    pub version: &'a str,
+    /// 来源上写明的适配版本
+    pub compat: Option<Compat>,
+    /// 包里自己写了适配版本时，以包里的为准
+    pub prefer_own_compat: bool,
+    /// 写进分析缓存的来源，压缩包列表据此显示
+    pub cache: Value,
+    /// 写进安装清单的来源
+    pub extra: Value,
+}
+
+/// 已经下载、解压和分析好，还没有改动游戏目录的模组。用完要调用 [`Package::cleanup`]。
+pub struct Package {
     version: String,
     file_name: String,
     reused: bool,
     analysis: Analysis,
     tmp_dir: PathBuf,
+    /// （端，只装哪一侧）
+    targets: Vec<(Project, Option<&'static str>)>,
     /// 跨系列、需要用户确认才能装的端
     mismatches: Vec<String>,
+    /// 写进安装清单的来源
+    pub extra: Value,
 }
 
-impl ForgePackage {
+impl Package {
     pub async fn cleanup(&self) {
         rmrf(&self.tmp_dir).await;
     }
@@ -108,40 +130,19 @@ impl ForgePackage {
         })
     }
 
-    fn source(&self, extra: &Value) -> Value {
-        let mut out = extra.clone();
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("forgeId".to_string(), json!(self.id));
-            obj.insert("forgeVersion".to_string(), json!(self.version));
-        }
-        out
-    }
-
-    /// 检查装到各端会覆盖其他模组的哪些文件
-    pub async fn scan(&self, scan: &mut Scan, paths: &Paths, targets: &[Project]) {
-        let extra = self.source(&json!({}));
-        scan.add(paths, &self.analysis, targets, &self.analysis.name, &self.file_name, &extra, None).await;
-    }
-
     /// 需要用户决定怎么处理冲突时的结果。还没有写入任何文件
     pub fn conflicts(&self, groups: Vec<Value>) -> Value {
         json!({ "ok": false, "conflicts": groups, "file": self.file_name, "version": self.version })
     }
 
-    pub async fn install(
-        &self,
-        paths: &Paths,
-        targets: &[Project],
-        extra: &Value,
-        on_conflict: Option<OnConflict>,
-    ) -> AppResult<Value> {
+    /// 装到各目标端；跨系列时不装，返回给界面确认用的结果。
+    pub async fn install(&self, paths: &Paths, on_conflict: Option<OnConflict>) -> AppResult<Value> {
         if let Some(mismatch) = self.mismatch() {
             return Ok(mismatch);
         }
         let analysis = &self.analysis;
-        let extra = self.source(extra);
         let outcome =
-            install_to_sides(paths, analysis, targets, &analysis.name, &self.file_name, &extra, None, on_conflict)
+            install_to_each(paths, analysis, &self.targets, &analysis.name, &self.file_name, &self.extra, on_conflict)
                 .await;
         let report = match outcome {
             SidesOutcome::Conflicts(groups) => return Ok(self.conflicts(groups)),
@@ -164,6 +165,15 @@ impl ForgePackage {
     }
 }
 
+/// 按安装顺序检查这些包会覆盖其他模组的哪些文件，格式见 [`Scan::groups`]。跨系列、不会装的包不算。
+pub async fn conflicts_of<'a>(paths: &Paths, packages: impl Iterator<Item = &'a Package>) -> Vec<Value> {
+    let mut scan = Scan::default();
+    for p in packages.filter(|p| p.mismatches.is_empty()) {
+        scan.add(paths, &p.analysis, &p.targets, &p.analysis.name, &p.file_name, &p.extra).await;
+    }
+    scan.groups
+}
+
 /// 下载（或复用本地包）并安装指定 Forge 版本到各目标端。
 /// `on_conflict` 为 `None` 时，会覆盖其他模组的文件就先返回冲突列表，不安装。
 #[allow(clippy::too_many_arguments)]
@@ -179,13 +189,14 @@ pub async fn perform_forge_install(
     extra: &Value,
     on_conflict: Option<OnConflict>,
 ) -> AppResult<Value> {
-    let package = prepare_forge(paths, config, forge, library, id, version, targets, force).await?;
-    let outcome = package.install(paths, targets, extra, on_conflict).await;
+    let targets = each_side(targets, None);
+    let package = prepare_forge(paths, config, forge, library, id, version, targets, force, extra).await?;
+    let outcome = package.install(paths, on_conflict).await;
     package.cleanup().await;
     outcome
 }
 
-/// 下载（或复用本地包）、解压并分析指定 Forge 版本，不改动游戏目录。
+/// 下载（或复用本地包）、解压并分析指定 Forge 版本，不改动游戏目录。`targets` 为（端，只装哪一侧）。
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_forge(
     paths: &Paths,
@@ -194,9 +205,10 @@ pub async fn prepare_forge(
     library: &Library,
     id: &str,
     version: &str,
-    targets: &[Project],
+    targets: Vec<(Project, Option<&'static str>)>,
     force: bool,
-) -> AppResult<ForgePackage> {
+    extra: &Value,
+) -> AppResult<Package> {
     let versions = forge.versions(id).await?;
     let found = versions
         .iter()
@@ -217,85 +229,107 @@ pub async fn prepare_forge(
             (file, false)
         }
     };
-    let file_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
+    let mut compat = found.get("spt_version_constraint").and_then(|v| v.as_str()).and_then(parse_spt_range);
+    if let Some(compat) = &mut compat {
+        compat.source = Some("Forge 官方".to_string());
+    }
+    let mut install_extra = extra.clone();
+    if let Some(obj) = install_extra.as_object_mut() {
+        obj.insert("forgeId".to_string(), json!(id));
+        obj.insert("forgeVersion".to_string(), json!(version));
+    }
+    let fetched = Fetched {
+        file: &dest,
+        reused,
+        version,
+        compat,
+        prefer_own_compat: false,
+        cache: json!({ "forge": {
+            "id": id.parse::<u64>().unwrap_or(0),
+            "name": extra.get("forgeName"),
+            "latestVersion": version,
+        } }),
+        extra: install_extra,
+    };
+    prepare_fetched(paths, config, library, fetched, targets, force, &|_| Ok(())).await
+}
+
+/// 解压、分析下载好的文件并记下来源，不改动游戏目录。`check` 检查包里的内容，不通过就放弃。
+pub async fn prepare_fetched(
+    paths: &Paths,
+    config: &Config,
+    library: &Library,
+    fetched: Fetched<'_>,
+    targets: Vec<(Project, Option<&'static str>)>,
+    force: bool,
+    check: &(dyn Fn(&Analysis) -> AppResult<()> + Send + Sync),
+) -> AppResult<Package> {
+    let file_name = fetched.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (_, tmp_dir, mut analysis) = extract_and_analyze(paths, fetched.file, &file_name).await?;
+    if fetched.compat.is_some() && !(fetched.prefer_own_compat && analysis.compat.is_some()) {
+        analysis.compat = fetched.compat.clone();
+    }
+    let mut cache = std::collections::HashMap::new();
+    let root_parts = root_parts_of(&analysis).await;
+    let installed = installed_status(
+        config,
+        &analysis.server_keys,
+        &analysis.client_keys,
+        &analysis.patcher_keys,
+        &[],
+        &root_parts,
+        &mut cache,
+    )
+    .await;
+    let mut summary = analysis_summary(&analysis);
+    let root_keys: Vec<String> = installed
+        .as_object()
+        .map(|states| {
+            states
+                .values()
+                .filter_map(|st| st.get("root").and_then(|r| r.as_object()))
+                .flat_map(|r| r.keys().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
         .unwrap_or_default();
+    summary["rootKeys"] = json!(root_keys);
+    let mut record = json!({ "name": file_name, "analysis": summary, "installed": installed });
+    if let (Some(record), Some(source)) = (record.as_object_mut(), fetched.cache.as_object()) {
+        record.extend(source.clone());
+    }
+    if record.pointer("/forge/name") == Some(&Value::Null) {
+        record["forge"]["name"] = json!(analysis.name);
+    }
+    let _ = library.analysis(fetched.file, Some(record)).await;
+    if let Err(err) = check(&analysis) {
+        rmrf(&tmp_dir).await;
+        return Err(err);
+    }
 
-    let (_tmp_id, tmp_dir, mut analysis) = extract_and_analyze(paths, &dest, &file_name).await?;
-    let mismatches = async {
-        if let Some(constraint) = found.get("spt_version_constraint").and_then(|v| v.as_str()) {
-            if let Some(mut parsed) = parse_spt_range(constraint) {
-                parsed.source = Some("Forge 官方".to_string());
-                analysis.compat = Some(parsed);
-            }
-        }
-        let mut cache = std::collections::HashMap::new();
-        let root_parts = root_parts_of(&analysis).await;
-        let installed = installed_status(
-            config,
-            &analysis.server_keys,
-            &analysis.client_keys,
-            &analysis.patcher_keys,
-            &[],
-            &root_parts,
-            &mut cache,
-        )
-        .await;
-        let mut summary = analysis_summary(&analysis);
-        let root_keys: Vec<String> = installed
-            .as_object()
-            .map(|states| {
-                states
-                    .values()
-                    .filter_map(|st| st.get("root").and_then(|r| r.as_object()))
-                    .flat_map(|r| r.keys().cloned())
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default();
-        summary["rootKeys"] = json!(root_keys);
-        let _ = library
-            .analysis(
-                &dest,
-                Some(json!({
-                    "name": file_name,
-                    "analysis": summary,
-                    "installed": installed,
-                    "forge": {
-                        "id": id.parse::<u64>().unwrap_or(0),
-                        "name": analysis.name,
-                        "latestVersion": version,
-                    },
-                })),
-            )
-            .await;
-
-        let mut mismatches: Vec<String> = Vec::new();
-        if !force {
-            if let Some(compat) = analysis.compat.as_ref() {
-                for project in targets {
-                    let detected = detect_project(&project.path).await;
-                    let family = project_family(&detected.spt_version);
-                    // 同系列视为可用，只拦截跨系列
-                    if compat_level(Some(compat), family.as_ref()) == Some(CompatLevel::Other) {
-                        mismatches.push(project.id.clone());
-                    }
+    let mut mismatches: Vec<String> = Vec::new();
+    if !force {
+        if let Some(compat) = analysis.compat.as_ref() {
+            for (project, _) in &targets {
+                let detected = detect_project(&project.path).await;
+                let family = project_family(&detected.spt_version);
+                // 同系列视为可用，只拦截跨系列
+                if compat_level(Some(compat), family.as_ref()) == Some(CompatLevel::Other) {
+                    mismatches.push(project.id.clone());
                 }
             }
         }
-        mismatches
     }
-    .await;
-    Ok(ForgePackage {
-        id: id.to_string(),
-        version: version.to_string(),
+    Ok(Package {
+        version: fetched.version.to_string(),
         file_name,
-        reused,
+        reused: fetched.reused,
         analysis,
         tmp_dir,
+        targets,
         mismatches,
+        extra: fetched.extra,
     })
 }
 
@@ -317,7 +351,8 @@ pub async fn forge_local_state(
 
     for record in library.downloads(&config.archive_dir).await {
         let id = record.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if id.is_empty() {
+        // 从 GitHub 下载的不属于 Forge 上的任何模组
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
         entry(&mut out, &id);
@@ -438,6 +473,7 @@ pub async fn forge_local_state(
             };
             let version = manifest
                 .get("forgeVersion")
+                .filter(|v| v.as_str() != Some(UNKNOWN_VERSION))
                 .or_else(|| manifest.get("version"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")

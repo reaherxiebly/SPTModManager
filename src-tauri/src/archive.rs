@@ -7,6 +7,7 @@ use crate::detect::{scan_client_mods, scan_server_mods, server_base_name, ModRow
 use crate::error::{AppError, AppResult};
 use crate::install_tx::{self, brief, InstallTx};
 use crate::paths::Paths;
+use crate::source::Source;
 use crate::upgrade::{self, ModLayout, RetainedFile, StaleInput};
 use crate::util::{
     assert_inside, norm_key, path_exists, read_json_safe, relative_string, rmrf, sanitize_name, uid,
@@ -1248,7 +1249,8 @@ pub struct Staged {
     targets: Vec<PathBuf>,
     pub old: Vec<upgrade::OldVersion>,
     other_half: bool,
-    pub forge_id: Option<u64>,
+    /// 这次安装的来源；`confirmed` 表示来源可靠，见 [`upgrade::is_confirmed`]
+    pub source: Option<Source>,
     confirmed: bool,
 }
 
@@ -1267,7 +1269,7 @@ impl Staged {
             "clientKeys": if client { &analysis.client_keys } else { none },
             "patcherKeys": if client { &analysis.patcher_keys } else { none },
         }));
-        upgrade::ModId::new(self.forge_id, name, archive, keys)
+        upgrade::ModId::new(self.source.clone(), name, archive, keys)
     }
 
     /// 去掉这些写入位置，返回去掉的清单路径
@@ -1285,6 +1287,25 @@ impl Staged {
         }
         skipped
     }
+}
+
+/// 安装参数里的来源编号和版本，按写进清单的样子。预览和安装都用它判断是不是同一个模组。
+fn source_fields(extra: &Value) -> Value {
+    let mut out = json!({});
+    if let Some(forge_id) = extra.get("forgeId").and_then(|v| v.as_str()) {
+        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
+            out["forgeId"] = json!(forge_id.parse::<u64>().unwrap_or(0));
+        }
+    }
+    if let Some(forge_version) = extra.get("forgeVersion").and_then(|v| v.as_str()) {
+        out["forgeVersion"] = json!(forge_version);
+    }
+    if extra.get("githubId").is_some() {
+        for field in ["githubId", "githubRepo", "githubFile", "githubVersion"] {
+            out[field] = extra.get(field).cloned().unwrap_or(json!(""));
+        }
+    }
+    out
 }
 
 /// 算出要写哪些文件、写到哪里、取代哪些旧清单。只读取，不改动任何文件。
@@ -1333,13 +1354,9 @@ pub async fn stage(
     }
     let base = server_base_name(&root).await;
     let incoming = collect_incoming(&root, &base, &selected_parts)?;
-    let forge_id = extra
-        .get("forgeId")
-        .and_then(Value::as_str)
-        .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
-        .and_then(|id| id.parse::<u64>().ok())
-        .filter(|id| *id > 0);
-    let confirmed = extra.get("forgeVersion").and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    let fields = source_fields(extra);
+    let source = Source::of_manifest(&fields);
+    let confirmed = upgrade::is_confirmed(&fields);
     let layout = ModLayout::new(&root);
     let sides: HashSet<&'static str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
     let scope = match (filter, sides.iter().next()) {
@@ -1347,7 +1364,7 @@ pub async fn stage(
         (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
         _ => upgrade::Scope::Both,
     };
-    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, forge_id, scope).await?;
+    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, source.as_ref(), scope).await?;
     let old_files: Vec<&str> =
         if confirmed { old.iter().flat_map(|o| o.own_files()).collect() } else { Vec::new() };
     let placement =
@@ -1366,13 +1383,13 @@ pub async fn stage(
         targets,
         old,
         other_half,
-        forge_id,
+        source,
         confirmed,
     })
 }
 
 /// 安装分析结果到指定端，可按组件（`Some("server")` / `Some("client")` / `None`=全部）筛选写入。
-/// `on_conflict` 决定别的模组也在用的文件是覆盖还是跳过；先问用户由 [`install_to_sides`] 负责。
+/// `on_conflict` 决定别的模组也在用的文件是覆盖还是跳过；先问用户由 [`install_to_each`] 负责。
 #[allow(clippy::too_many_arguments)]
 pub async fn install_to_project_filtered(
     paths: &Paths,
@@ -1422,7 +1439,7 @@ pub async fn install_to_project_filtered(
         targets,
         old,
         other_half,
-        forge_id,
+        source,
         confirmed,
     } = staged;
     for ((_, rel), target) in incoming.files.iter().zip(&targets) {
@@ -1487,14 +1504,18 @@ pub async fn install_to_project_filtered(
             Value::String(crate::util::normalize_path(&root).to_string_lossy().to_string()),
         );
     }
-    if let Some(forge_id) = extra.get("forgeId").and_then(|v| v.as_str()) {
-        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
-            manifest["forgeId"] = json!(forge_id.parse::<u64>().unwrap_or(0));
-        }
+    if let (Some(manifest), Value::Object(fields)) = (manifest.as_object_mut(), source_fields(extra)) {
+        manifest.extend(fields);
     }
     if let Some(forge_version) = extra.get("forgeVersion").and_then(|v| v.as_str()) {
-        manifest["forgeVersion"] = json!(forge_version);
         manifest["version"] = json!(forge_version);
+    }
+    if extra.get("githubId").is_some() {
+        // 用发布日期当版本号的项目，包里认出来的版本更像样
+        let version = manifest["githubVersion"].as_str().unwrap_or("").to_string();
+        if analysis.version.is_empty() || !crate::github::is_dated(&version) {
+            manifest["version"] = json!(version);
+        }
     }
     if let Some(forge_name) = extra.get("forgeName").and_then(|v| v.as_str()) {
         manifest["forgeName"] = json!(forge_name.chars().take(200).collect::<String>());
@@ -1535,7 +1556,7 @@ pub async fn install_to_project_filtered(
     }
     // 别的模组清单里也有、这次会被覆盖的文件，装完后告诉用户（只用于提示，读不到清单不影响安装）
     let overlaps = {
-        let owners = upgrade::owners_of(paths, project, &old, forge_id, written.iter().map(String::as_str))
+        let owners = upgrade::owners_of(paths, project, &old, source.as_ref(), written.iter().map(String::as_str))
             .await
             .unwrap_or_default();
         let mut by_owner: Vec<(String, Vec<String>)> = Vec::new();
@@ -1553,12 +1574,14 @@ pub async fn install_to_project_filtered(
         project,
         layout: &layout,
         old: &old,
-        forge_id,
+        source: source.as_ref(),
         confirmed,
         new_rels: &written,
         new_targets: &targets,
     })
     .await?;
+
+    let config_note = keep_replaced_configs(paths, project, &manifest, &old, &incoming, &targets).await?;
 
     let mut tx = InstallTx::begin(
         paths,
@@ -1571,7 +1594,7 @@ pub async fn install_to_project_filtered(
             removals: stale.remove.iter().map(|(_, path)| path.clone()).collect(),
             prune: stale.prune.clone(),
             manifest: paths.manifest_dir(&project.id).join(format!("{manifest_id}.json")),
-            old_manifests: old.iter().map(|o| o.file.clone()).collect(),
+            old_manifests: old.iter().map(|o| o.file.clone()).filter(|f| !f.as_os_str().is_empty()).collect(),
         },
     )
     .await?;
@@ -1617,6 +1640,11 @@ pub async fn install_to_project_filtered(
         }
     };
 
+    // 这些模组项有清单了，不再需要单独记录的关联
+    let mut settled = crate::library::mod_keys(&manifest);
+    settled.extend(old.iter().filter(|o| o.file.as_os_str().is_empty()).flat_map(|o| crate::library::mod_keys(&o.manifest)));
+    crate::links::forget(paths, project, &settled).await;
+
     let mut notes = Vec::new();
     if !placement.kept_disabled.is_empty() {
         notes.push(format!("{} 当前是停用状态，已更新停用的文件，没有自动启用", brief(&placement.kept_disabled)));
@@ -1643,6 +1671,7 @@ pub async fn install_to_project_filtered(
         let list: Vec<String> = retained_files.iter().map(|f| format!("{}（{}）", f.path, f.reason)).collect();
         notes.push(format!("保留了 {} 个新版不再包含的旧文件：{}", list.len(), brief(&list)));
     }
+    notes.extend(config_note);
     if let Some(note) = profile_note {
         notes.push(note);
     }
@@ -1669,6 +1698,54 @@ pub async fn install_to_project_filtered(
         retained_files,
         note: notes.join("；"),
     })
+}
+
+/// 新版会覆盖同名的配置文件。用户改过的先复制一份到数据目录的 `config-backups\<端>\`，返回给用户看的说明。
+/// 备份不了就不安装：自动更新时没人盯着，不能悄悄丢掉用户的设置。
+async fn keep_replaced_configs(
+    paths: &Paths,
+    project: &Project,
+    manifest: &Value,
+    old: &[upgrade::OldVersion],
+    incoming: &Incoming,
+    targets: &[PathBuf],
+) -> AppResult<Option<String>> {
+    // 有安装记录的文件：安装时间之后没动过，说明还是模组自带的内容
+    let mut installed: HashMap<String, i64> = HashMap::new();
+    for version in old {
+        let time = version.manifest.get("installedAt").and_then(Value::as_str);
+        let Some(time) = time.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) else { continue };
+        for rel in version.files() {
+            let at = installed.entry(win_key(rel)).or_insert(0);
+            *at = (*at).max(time.timestamp_millis());
+        }
+    }
+    let dir = paths.data_dir.join("config-backups").join(&project.id).join(format!(
+        "{}-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        crate::util::sanitize_name(manifest["name"].as_str().unwrap_or(""))
+    ));
+    let mut kept = Vec::new();
+    for ((src, rel), target) in incoming.files.iter().zip(targets) {
+        if !upgrade::is_user_config(rel) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(target) else { continue };
+        let untouched = installed.get(&win_key(rel)).is_some_and(|at| install_tx::mtime_ms(&meta) <= at + 2_000);
+        if untouched || tokio::fs::read(target).await? == tokio::fs::read(src).await? {
+            continue;
+        }
+        let copy = dir.join(rel);
+        if let Some(parent) = copy.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        tokio::fs::copy(target, &copy)
+            .await
+            .map_err(|err| AppError::new(format!("备份你改过的配置 {rel} 失败，没有安装: {err}")))?;
+        kept.push(rel.clone());
+    }
+    Ok((!kept.is_empty())
+        .then(|| format!("{} 个你改过的配置被新版覆盖，原文件已备份到 {}：{}", kept.len(), dir.display(), brief(&kept))))
 }
 
 /// 要写入的文件（来源，清单路径）与目录。清单路径相对游戏目录，按启用时的位置记录。
@@ -1748,10 +1825,12 @@ pub enum SidesOutcome {
     Done(SidesReport),
 }
 
-/// 依次安装到各端。`on_conflict` 为 `None` 时先检查全部端，发现会覆盖其他模组的文件就原样返回，不写任何文件。
-///
-/// 某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
-/// 每一端装没装上都写进结果。
+/// 各端都装同一侧（`None` 为全部）。
+pub fn each_side<'a>(targets: &[Project], side: Option<&'a str>) -> Vec<(Project, Option<&'a str>)> {
+    targets.iter().map(|p| (p.clone(), side)).collect()
+}
+
+/// 依次安装到各端，每一端装同样的组件。
 #[allow(clippy::too_many_arguments)]
 pub async fn install_to_sides(
     paths: &Paths,
@@ -1763,9 +1842,26 @@ pub async fn install_to_sides(
     component_filter: Option<&str>,
     on_conflict: Option<OnConflict>,
 ) -> SidesOutcome {
+    install_to_each(paths, analysis, &each_side(targets, component_filter), mod_name, archive_name, extra, on_conflict).await
+}
+
+/// 依次安装到各端，`targets` 为（端，只装哪一侧）。`on_conflict` 为 `None` 时先检查全部端，
+/// 发现会覆盖其他模组的文件就原样返回，不写任何文件。
+///
+/// 某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
+/// 每一端装没装上都写进结果。
+pub async fn install_to_each(
+    paths: &Paths,
+    analysis: &Analysis,
+    targets: &[(Project, Option<&str>)],
+    mod_name: &str,
+    archive_name: &str,
+    extra: &Value,
+    on_conflict: Option<OnConflict>,
+) -> SidesOutcome {
     if on_conflict.is_none() {
         let mut scan = Scan::default();
-        scan.add(paths, analysis, targets, mod_name, archive_name, extra, component_filter).await;
+        scan.add(paths, analysis, targets, mod_name, archive_name, extra).await;
         if !scan.groups.is_empty() {
             return SidesOutcome::Conflicts(scan.groups);
         }
@@ -1774,7 +1870,7 @@ pub async fn install_to_sides(
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut first_error: Option<String> = None;
-    for project in targets {
+    for (project, component_filter) in targets {
         let mut row = json!({ "project": project.id, "projectId": project.id, "projectName": project.name });
         if first_error.is_some() {
             row["ok"] = json!(false);
@@ -1791,7 +1887,7 @@ pub async fn install_to_sides(
             mod_name,
             archive_name,
             extra,
-            component_filter,
+            *component_filter,
             on_conflict,
         )
         .await;
@@ -3094,10 +3190,10 @@ mod upgrade_tests {
         let differs =
             env.package(&[("BepInEx/plugins/Common/lib.dll", b"MZ..BSJB..BepInEx..other build")]).await;
         let mut scan = Scan::default();
-        scan.add(&env.paths, &first, &main, "First", "First.zip", &json!({}), None).await;
-        scan.add(&env.paths, &same, &main, "Same", "Same.zip", &json!({}), None).await;
+        scan.add(&env.paths, &first, &each_side(&main, None), "First", "First.zip", &json!({})).await;
+        scan.add(&env.paths, &same, &each_side(&main, None), "Same", "Same.zip", &json!({})).await;
         assert!(scan.groups.is_empty(), "{:?}", scan.groups);
-        scan.add(&env.paths, &differs, &main, "Third", "Third.zip", &json!({}), None).await;
+        scan.add(&env.paths, &differs, &each_side(&main, None), "Third", "Third.zip", &json!({})).await;
         assert_eq!(scan.groups.len(), 1);
         assert_eq!((&scan.groups[0]["modName"], &scan.groups[0]["owner"]), (&json!("Third"), &json!("Same")));
     }

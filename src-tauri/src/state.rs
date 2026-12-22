@@ -3,6 +3,7 @@
 use crate::community_loc::CommunityLocalization;
 use crate::download::Net;
 use crate::forge::Forge;
+use crate::github::GitHub;
 use crate::install_tx::Recovery;
 use crate::installer::Installer;
 use crate::jobs::{new_jobs, Jobs};
@@ -19,6 +20,7 @@ pub struct AppState {
     pub library: Library,
     pub net: Arc<Net>,
     pub forge: Arc<Forge>,
+    pub github: Arc<GitHub>,
     pub monitor: Arc<Monitor>,
     pub sessions: Sessions,
     pub localization: Arc<Localization>,
@@ -34,6 +36,7 @@ impl AppState {
         let net = Net::new();
         Self {
             forge: Forge::new(&paths, net.clone()),
+            github: GitHub::new(&paths, net.clone()),
             net,
             monitor: Monitor::new(),
             sessions: new_sessions(),

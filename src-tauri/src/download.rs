@@ -1076,6 +1076,20 @@ fn error_chain(err: &dyn std::error::Error) -> String {
     text
 }
 
+/// 核对来源给出的 SHA-256，对不上就删掉文件。`source_name` 是来源上的文件名：
+/// 单个 DLL 下载后会打包成 zip，已经不是原来的文件，没法核对。
+pub async fn check_sha256(saved: &Path, source_name: &str, expected: &str) -> AppResult<()> {
+    if expected.is_empty() || source_name.to_ascii_lowercase().ends_with(".dll") {
+        return Ok(());
+    }
+    let actual = crate::util::sha256_hex_file(saved).await.unwrap_or_default();
+    if actual.eq_ignore_ascii_case(expected) {
+        return Ok(());
+    }
+    let _ = tokio::fs::remove_file(saved).await;
+    Err(AppError::new("下载文件 SHA-256 校验失败，已删除，请重试"))
+}
+
 /// 把 reqwest 错误翻译成用户能看懂的中文。
 pub fn describe_error(err: &reqwest::Error, host: &str) -> String {
     let chain = error_chain(err).to_lowercase();
@@ -1516,6 +1530,19 @@ mod tests {
         assert!(normalize_proxy("socks5://127.0.0.1:1080").is_err());
         assert_eq!(normalize_mirror("https://ghfast.top").unwrap(), "https://ghfast.top/");
         assert!(normalize_mirror("http://x.y/").is_err());
+    }
+
+    #[tokio::test]
+    async fn downloads_are_checked_against_the_published_hash() {
+        let file = std::env::temp_dir().join(format!("spt-sha-{}.zip", crate::util::uid()));
+        std::fs::write(&file, b"abc").unwrap();
+        let good = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert!(check_sha256(&file, "Foo.zip", good).await.is_ok());
+        assert!(check_sha256(&file, "Foo.zip", "").await.is_ok(), "来源没给校验值");
+        // 单个 DLL 已经打包成 zip，校验值是原文件的，对不上是正常的
+        assert!(check_sha256(&file, "Foo.DLL", "00").await.is_ok());
+        assert!(check_sha256(&file, "Foo.zip", "00").await.is_err());
+        assert!(!file.exists(), "对不上的文件不留着");
     }
 
     #[test]

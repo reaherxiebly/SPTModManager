@@ -49,6 +49,20 @@
     if (path === '/api/mods/sync') return invoke('sync_mod', { body });
     if (path === '/api/mods/copy') return invoke('copy_mod_to_project', { body });
 
+    // 模组更新与关联
+    if (path === '/api/updates') return invoke('mod_updates', { body });
+    if (path === '/api/updates/needs') return invoke('mod_update_needs', { body });
+    if (path === '/api/updates/install') return invoke('mod_update', { body });
+    if (path === '/api/links') return invoke('link_mod', { body });
+    if (path === '/api/links/remove') return invoke('unlink_mod', { body });
+    if (path === '/api/links/auto') return invoke('set_mod_auto_update', { body });
+    if (path === '/api/links/suggest') return invoke('suggest_mod_links', { body });
+
+    // GitHub 项目
+    if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
+    if (path === '/api/github/download') return invoke('github_download', { body });
+    if (path === '/api/forge/search') return invoke('forge_search', { query: query.q || '' });
+
     // 压缩包
     if (path === '/api/archives') return invoke('list_archives');
     if (path === '/api/archives/delete') return invoke('delete_archive', { body });
@@ -60,7 +74,7 @@
     if (/^\/api\/upload\/[^/]+\/cancel$/.test(path)) return invoke('cancel_upload', { uploadId: path.split('/')[3] });
 
     // Forge 在线模组库
-    if (path === '/api/forge/browse' || path === '/api/forge/search') return invoke('forge_browse', { query });
+    if (path === '/api/forge/browse') return invoke('forge_browse', { query });
     if (path === '/api/forge/local') return invoke('forge_local');
     if (path === '/api/forge/categories') return invoke('forge_categories');
     if (path === '/api/forge/spt-versions') return invoke('forge_spt_versions');
@@ -71,6 +85,28 @@
     if (path === '/api/forge/link-archive') return invoke('forge_link_archive', { body });
     if (path === '/api/forge/compat-check') return invoke('forge_compat');
     if (path === '/api/forge/install') return invoke('forge_install', { body });
+
+    // 标签与译文
+    if (path === '/api/tags') return invoke('mod_tags');
+    if (path === '/api/tags/apply') return invoke('mod_tags_apply', { body });
+    if (path === '/api/translations') return invoke('translations');
+    if (path === '/api/translations/text') return invoke('translation_text', { id: query.id || '' });
+    if (path === '/api/translations/save') return invoke('translations_save', { body });
+
+    // AI
+    if (path === '/api/ai/config') return invoke('ai_config');
+    if (path === '/api/ai/save') return invoke('ai_save', { body });
+    if (path === '/api/ai/provider') return invoke('ai_provider_save', { body });
+    if (path === '/api/ai/provider/delete') return invoke('ai_provider_delete', { id: body.id || '' });
+    if (path === '/api/ai/models') return invoke('ai_models', { body });
+    if (path === '/api/ai/test') return invoke('ai_test', { body });
+    if (path === '/api/ai/cancel') return invoke('ai_cancel', { runId: body.runId || '' });
+    if (path === '/api/ai/chats') return invoke('ai_chats');
+    if (path === '/api/ai/chat') return invoke('ai_chat_load', { id: query.id || '' });
+    if (path === '/api/ai/chat/save') return invoke('ai_chat_save', { body });
+    if (path === '/api/ai/chat/delete') return invoke('ai_chat_delete', { id: body.id || '' });
+    if (path === '/api/ai/logs') return invoke('ai_logs');
+    if (path === '/api/ai/log') return invoke('ai_log_read', { id: query.id || '', lines: Number(query.lines) || 200, find: query.find || '' });
 
     // 下载任务 / 网络诊断
     if (path === '/api/downloads') return invoke('download_tasks');
@@ -139,6 +175,14 @@
     }
   };
   window.api = api;
+
+  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
+  window.aiStream = async function (body, onEvent) {
+    if (!tauri.core || !tauri.core.Channel) throw new Error('Tauri 桥接不可用，请通过桌面应用启动');
+    const channel = new tauri.core.Channel();
+    channel.onmessage = onEvent;
+    try { return await invoke('ai_chat', { body, onEvent: channel }); } catch (err) { throw toError(err); }
+  };
 
   // 远程图片（Forge 图床有防盗链、部分简介插图也可能被墙）统一由后端取回并缓存，
   // 换成 data URL 显示。仅处理 http(s) 外链，不碰应用自身资源。

@@ -60,6 +60,10 @@ pub struct Forge {
 impl Forge {
     pub fn new(paths: &Paths, net: Arc<Net>) -> Arc<Self> {
         let base = std::env::var("SPT_MM_FORGE_BASE").unwrap_or_else(|_| DEFAULT_BASE.to_string());
+        Self::with_base(paths, net, base)
+    }
+
+    pub(crate) fn with_base(paths: &Paths, net: Arc<Net>, base: String) -> Arc<Self> {
         Arc::new(Self {
             base,
             cache_dir: paths.data_dir.join("forge-cache"),

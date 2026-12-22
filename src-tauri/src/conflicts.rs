@@ -71,7 +71,7 @@ fn same_content(a: &Path, b: &Path) -> bool {
 /// 找出计划写入的文件里，会改掉其他模组文件的那些。只读取，不改动。
 pub async fn find(paths: &Paths, project: &Project, staged: &Staged, me: &ModId) -> AppResult<Vec<FileConflict>> {
     let rels = staged.files().map(|(_, rel, _)| rel);
-    let owners = all_owners(paths, project, &staged.old, staged.forge_id, Some(me), rels).await?;
+    let owners = all_owners(paths, project, &staged.old, staged.source.as_ref(), Some(me), rels).await?;
     let mut out = Vec::new();
     for (src, rel, target) in staged.files() {
         let Some(names) = owners.get(&real_key(target)) else { continue };
@@ -101,24 +101,22 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// 检查一个模组装到各端会覆盖什么。某一端算不出计划（例如没有服务端）时跳过，由安装步骤报告原因。
-    #[allow(clippy::too_many_arguments)]
+    /// 检查一个模组装到各端会覆盖什么，`targets` 为（端，只装哪一侧）。某一端算不出计划（例如没有服务端）时跳过，由安装步骤报告原因。
     pub async fn add(
         &mut self,
         paths: &Paths,
         analysis: &Analysis,
-        targets: &[Project],
+        targets: &[(Project, Option<&str>)],
         mod_name: &str,
         archive_name: &str,
         extra: &Value,
-        component_filter: Option<&str>,
     ) {
         let name = if mod_name.is_empty() { &analysis.name } else { mod_name };
         let label = if name.is_empty() { archive_name } else { name };
-        for project in targets {
+        for (project, side) in targets {
             // 等正在进行的安装写完，否则看到的是装了一半的状态
             let _guard = crate::install_tx::lock().await;
-            let Ok(staged) = stage(paths, analysis, project, extra, component_filter).await else { continue };
+            let Ok(staged) = stage(paths, analysis, project, extra, *side).await else { continue };
             let me = staged.mod_id(analysis, name, archive_name);
             let mut found = match find(paths, project, &staged, &me).await {
                 Ok(found) => found,

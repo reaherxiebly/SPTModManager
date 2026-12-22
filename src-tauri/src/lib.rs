@@ -4,6 +4,7 @@
 // 迁移自 Node 实现的辅助函数保留完整语义，部分暂未被命令层调用。
 #![allow(dead_code)]
 
+mod ai;
 mod applog;
 mod archive;
 mod commands;
@@ -18,13 +19,16 @@ mod download;
 mod error;
 mod forge;
 mod forge_ops;
+mod github;
 mod headless;
 mod install_tx;
 mod instances;
 mod installer;
 mod jobs;
 mod library;
+mod links;
 mod localization;
+mod mod_meta;
 mod modlist;
 mod mods;
 mod monitor;
@@ -34,7 +38,9 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod server_probe;
+mod source;
 mod state;
+mod updates;
 mod upgrade;
 mod util;
 
@@ -128,6 +134,16 @@ pub fn run() {
             commands::forge_compat,
             commands::forge_icon,
             commands::forge_install,
+            commands::forge_search,
+            commands::github_project,
+            commands::github_download,
+            commands::mod_updates,
+            commands::mod_update_needs,
+            commands::mod_update,
+            commands::link_mod,
+            commands::unlink_mod,
+            commands::set_mod_auto_update,
+            commands::suggest_mod_links,
             commands::download_tasks,
             commands::download_cancel,
             commands::download_dismiss,
@@ -174,6 +190,25 @@ pub fn run() {
             commands::diagnostics_pick_files,
             commands::diagnostics_upload,
             commands::diagnostics_export,
+            commands::mod_tags,
+            commands::mod_tags_apply,
+            commands::translations,
+            commands::translation_text,
+            commands::translations_save,
+            commands::ai_config,
+            commands::ai_save,
+            commands::ai_provider_save,
+            commands::ai_provider_delete,
+            commands::ai_models,
+            commands::ai_test,
+            commands::ai_chat,
+            commands::ai_cancel,
+            commands::ai_chats,
+            commands::ai_chat_load,
+            commands::ai_chat_save,
+            commands::ai_chat_delete,
+            commands::ai_logs,
+            commands::ai_log_read,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
