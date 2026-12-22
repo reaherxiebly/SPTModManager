@@ -119,7 +119,7 @@ impl Scan {
             // 等正在进行的安装写完，否则看到的是装了一半的状态
             let _guard = crate::install_tx::lock().await;
             let Ok(staged) = stage(paths, analysis, project, extra, component_filter).await else { continue };
-            let me = ModId::new(staged.forge_id, name, archive_name);
+            let me = staged.mod_id(analysis, name, archive_name);
             let mut found = match find(paths, project, &staged, &me).await {
                 Ok(found) => found,
                 Err(err) => {

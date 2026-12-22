@@ -1258,6 +1258,18 @@ impl Staged {
         self.incoming.files.iter().zip(&self.targets).map(|((src, rel), dst)| (src.as_path(), rel.as_str(), dst.as_path()))
     }
 
+    /// 这次安装的模组身份，组件按实际要装的那一侧计算，和写进清单的一致
+    pub fn mod_id(&self, analysis: &Analysis, name: &str, archive: &str) -> upgrade::ModId {
+        let none: &[String] = &[];
+        let (client, server) = (self.filter != Some("server"), self.filter != Some("client"));
+        let keys = crate::library::mod_keys(&json!({
+            "serverKeys": if server { &analysis.server_keys } else { none },
+            "clientKeys": if client { &analysis.client_keys } else { none },
+            "patcherKeys": if client { &analysis.patcher_keys } else { none },
+        }));
+        upgrade::ModId::new(self.forge_id, name, archive, keys)
+    }
+
     /// 去掉这些写入位置，返回去掉的清单路径
     fn skip(&mut self, skip: &HashSet<PathBuf>) -> Vec<String> {
         let files = std::mem::take(&mut self.incoming.files);
@@ -1380,7 +1392,7 @@ pub async fn install_to_project_filtered(
     let mut skipped = Vec::new();
     if on_conflict == OnConflict::Skip {
         let name = if mod_name.is_empty() { &analysis.name } else { mod_name };
-        let me = upgrade::ModId::new(staged.forge_id, name, archive_name);
+        let me = staged.mod_id(analysis, name, archive_name);
         let found = conflicts::find(paths, project, &staged, &me).await?;
         skipped = staged.skip(&found.iter().map(|c| c.target.clone()).collect());
         if !skipped.is_empty() {
@@ -3044,16 +3056,32 @@ mod upgrade_tests {
         let gone = env.package(&[("BepInEx/plugins/Gone.dll", CLIENT)]).await;
         done(env.sides(&gone, &main, None).await);
 
-        // 没有 Forge 编号的本地包：靠名称或压缩包名认出是自己
-        let v2 = env.package(&[("BepInEx/plugins/Demo.dll", b"MZ..BSJB..BepInEx..v2")]).await;
+        // 没有 Forge 编号的本地包：靠压缩包名，或名称加组件认出是自己
         for (name, archive) in [("Demo", "renamed.zip"), ("改过的名字", "Demo-2.0.zip")] {
-            let outcome = install_to_sides(&env.paths, &v2, &main, name, archive, &json!({}), None, None).await;
-            done(outcome);
+            let env = Env::new("self", "SPT");
+            let main = [env.main.clone()];
+            env.install(&DEMO[..1], json!({})).await.unwrap();
+            let v2 = env.package(&[("BepInEx/plugins/Demo.dll", b"MZ..BSJB..BepInEx..v2")]).await;
+            done(install_to_sides(&env.paths, &v2, &main, name, archive, &json!({}), None, None).await);
         }
         // 真正的另一个模组仍然要问
-        let v3 = env.package(&[("BepInEx/plugins/Demo.dll", CLIENT)]).await;
+        let v3 = env.package(&[("BepInEx/plugins/Demo.dll", b"MZ..BSJB..BepInEx..other")]).await;
         let outcome = install_to_sides(&env.paths, &v3, &main, "Unrelated", "Unrelated.zip", &json!({}), None, None).await;
         assert_eq!(groups(outcome).len(), 1);
+    }
+
+    /// 没有元数据的包，名称取自第一个组件。两个模组都附带 `Common` 时名称相同，不能当成同一个模组
+    #[tokio::test]
+    async fn mods_named_after_a_shared_folder_are_still_different() {
+        let env = Env::new("samename", "SPT");
+        let zeta = env.package(&[DEMO[1], ("BepInEx/plugins/Zeta.dll", CLIENT)]).await;
+        let lib: (&str, &[u8]) = ("BepInEx/plugins/Common/lib.dll", b"MZ..BSJB..BepInEx..other build");
+        let yankee = env.package(&[lib, ("BepInEx/plugins/Yankee.dll", CLIENT)]).await;
+        assert_eq!((zeta.name.as_str(), yankee.name.as_str()), ("Common", "Common"));
+        let main = [env.main.clone()];
+        done(install_to_sides(&env.paths, &zeta, &main, "", "Zeta.zip", &json!({}), None, None).await);
+        let outcome = install_to_sides(&env.paths, &yankee, &main, "", "Yankee.zip", &json!({}), None, None).await;
+        assert_eq!(groups(outcome)[0]["files"], json!([LIB]));
     }
 
     /// 同一批里互相覆盖的文件，装之前也要列出来

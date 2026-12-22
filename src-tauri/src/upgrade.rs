@@ -611,30 +611,33 @@ async fn other_owners<'a>(
     owners_of(input.paths, input.project, input.old, input.forge_id, candidates).await
 }
 
-/// 用名称和压缩包文件名认出同一个模组。没有 Forge 编号的包（本地压缩包）重装时只能靠它们，
+/// 用压缩包文件名，或名称加组件认出同一个模组。没有 Forge 编号的包（本地压缩包）重装时只能靠它们，
 /// 否则会把自己上一次安装的文件当成「别的模组」的。
 #[derive(Debug, Clone, Default)]
 pub struct ModId {
     forge_id: Option<u64>,
     name: Option<String>,
     archive: Option<String>,
+    keys: HashSet<String>,
 }
 
 impl ModId {
-    pub fn new(forge_id: Option<u64>, name: &str, archive: &str) -> Self {
+    /// `keys` 是 [`mod_keys`] 的结果
+    pub fn new(forge_id: Option<u64>, name: &str, archive: &str, keys: HashSet<String>) -> Self {
         // `release.zip` 这类通用名不能说明是同一个模组
         let key = |text: String| useful_hint(&Some(text)).map(|t| t.to_lowercase());
-        Self { forge_id, name: key(name.to_string()), archive: key(strip_archive_ext(archive)) }
+        Self { forge_id, name: key(name.to_string()), archive: key(strip_archive_ext(archive)), keys }
     }
 
     fn of(manifest: &Value) -> Self {
         let text = |field: &str| manifest.get(field).and_then(Value::as_str).unwrap_or("");
-        Self::new(manifest.get("forgeId").and_then(Value::as_u64), text("name"), text("archive"))
+        Self::new(manifest.get("forgeId").and_then(Value::as_u64), text("name"), text("archive"), mod_keys(manifest))
     }
 
     pub fn same(&self, other: &Self) -> bool {
         (self.forge_id.is_some() && self.forge_id == other.forge_id)
-            || (self.name.is_some() && self.name == other.name)
+            // 没有元数据的包，名称取自第一个组件，可能只是大家都附带的公共库，所以还要求组件完全一致
+            || (self.name.is_some() && self.name == other.name && self.keys == other.keys)
             || (self.archive.is_some() && self.archive == other.archive)
     }
 }
