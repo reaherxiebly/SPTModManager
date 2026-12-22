@@ -15,7 +15,9 @@ reports/
 /docs/ODDBA-发帖稿*.md
 /docs/ODDBA-发帖稿*.html
 /scripts/build-article-preview.js
-.claude/
+!/.claude/
+/.claude/*
+!/.claude/skills/
 .codex/
 .env
 .env.*

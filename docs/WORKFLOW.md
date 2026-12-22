@@ -1,0 +1,53 @@
+# 功能开发流程
+
+每个用户能看到的功能都按同一个顺序做：
+
+```
+确认画布里有原型 ──没有──> 做原型 → 测试 → 更新画布
+        │有                                   │
+        └──────────────<──────────────────────┘
+        ↓
+   按原型改界面（public/） → 完善后端（src-tauri/） → 验证 → 更新文档和对照表
+```
+
+- 设计画布（仅维护者可见）：https://claude.ai/artifact/6qa39ReDkZiBxdaDMoagZo
+- 原型源码在维护者电脑的 `~/Documents/spt-design-canvas`，不在仓库里；放在别处时用环境变量 `SPT_DESIGN_DIR` 指定。
+- 用 Claude Code 开发时，仓库自带的技能 `.claude/skills/feature-workflow` 写着每一步的具体做法，会在加功能时自动用上。
+
+## 关卡
+
+开始写代码前先跑：
+
+```bash
+node scripts/check-design.js "模组更新"
+```
+
+它检查下面的对照表里有没有这个功能、对应的画板文件是否存在、是否已经更新到画布。没通过就先回去做原型。
+
+所有画板共用一份原型源码，别人正在改任何一处，这一关都会拦下来。这时不要重新生成或覆盖，等对方更新到画布后再开工。
+
+不带功能名时检查整张表：画板和界面文件都在，后端命令都已注册；本地有还没更新到画布的改动时只提示，不算失败。PR 检查里也会跑一遍；CI 上没有原型源码，会跳过和画板文件有关的部分。
+
+只修 bug、不改变界面样子和操作方式的改动，不需要走这个流程。
+
+## 功能与画板对照表
+
+状态只有两种：「原型」表示画布上已有、代码还没做完；「已实现」表示界面和后端都已完成。「后端命令」是 `src-tauri/src/lib.rs` 里注册的名字，只列主要的。
+
+| 功能 | 画板 | 界面 | 后端命令 | 状态 |
+|---|---|---|---|---|
+| 启动 | Next-Launch、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
+| 已安装模组 | Next-Mods、Next-Remove | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
+| 压缩包 | Next-Archives、Next-Drop、Next-Install | mods.js | list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
+| 安装记录 | Next-History | mods.js | list_mods | 已实现 |
+| 兼容性检查 | Next-Check | mods.js | forge_compat | 已实现 |
+| 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
+| 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
+| 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
+| 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
+| 安装 SPT | Next-Setup、Next-Setup-Manual | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
+| 设置 | Next-Settings、Next-Folder | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
+| 日志与上报 | Next-Log、Next-Report、Next-Report-Failed、Next-Report-Done | core.js、env.js | append_client_log、diagnostics_scan、diagnostics_upload、diagnostics_export | 已实现 |
+| 外壳与规范 | Next-Kit、Next-Top | index.html、app.css、core.js | app_state | 已实现 |
+| 模组更新 | Next-Updates、Next-Updating、Next-Detail-Update | updates.js、mods.js、env.js | mod_updates、mod_update_needs、mod_update、set_mod_auto_update | 已实现 |
+| 关联 Forge | Next-Link、Next-Unlinked、Next-Install、Next-Archives | updates.js、mods.js | link_mod、unlink_mod、suggest_mod_links、forge_search、forge_link_archive | 已实现 |

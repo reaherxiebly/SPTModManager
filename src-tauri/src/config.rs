@@ -31,6 +31,13 @@ pub struct Config {
     /// GitHub 加速镜像前缀（可选）。
     #[serde(rename = "githubMirror", default)]
     pub github_mirror: String,
+    /// 启动时检查已关联 Forge 的模组有没有新版本。
+    #[serde(rename = "checkModUpdates", default = "default_true")]
+    pub check_mod_updates: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -44,6 +51,7 @@ impl Default for Config {
             display_mode: String::new(),
             download_proxy: String::new(),
             github_mirror: String::new(),
+            check_mod_updates: true,
         }
     }
 }
@@ -90,6 +98,7 @@ pub async fn load_config(paths: &Paths) -> Config {
                     display_mode: String::new(),
                     download_proxy: String::new(),
                     github_mirror: String::new(),
+                    check_mod_updates: true,
                 }
             } else {
                 serde_json::from_value(value).unwrap_or_default()

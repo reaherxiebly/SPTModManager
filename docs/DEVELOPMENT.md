@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `mods.js` + `library.js` + `env.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`library.js`、`env.js` 分别是启动、模组、模组库，以及汉化 / 联机 / 安装 SPT / 设置 / 上报问题；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `mods.js` + `updates.js` + `library.js` + `env.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`updates.js`、`library.js`、`env.js` 分别是启动、模组、模组更新与关联、模组库，以及汉化 / 联机 / 安装 SPT / 设置 / 上报问题；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -26,6 +26,8 @@
 | `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
 | `forge.rs` / `forge_ops.rs` | Forge API、缓存、图标代理；依赖解析与下载安装 |
 | `library.rs` | 下载复用与分析缓存 |
+| `links.rs` | 已装模组和 Forge 模组的关联：读取、修改、按模组开关自动更新 |
+| `updates.rs` | 版本号比较、检查适配当前 SPT 的新版本、更新、Forge 搜索与同名匹配 |
 | `procs.rs` | 进程识别与停止（Win32 原生） |
 | `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
@@ -48,6 +50,10 @@
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
 - **模组来源**：只有清单里的 `forgeVersion` 非空才算来源可靠，可以据此清理旧文件。它来自 Forge 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
+- **模组编号**：由后端解释。界面把编号当成不透明的值，比较时转成文字，传回后端时用原值；后端统一用 `commands::mod_id_of` 解析，数字和字符串都认。
+- **模组关联**：有安装清单的模组，关联直接写在清单的 `forgeId` / `forgeName` / `forgeVersion` 里，和从 Forge 安装的一样；没有清单的（手动拷进去的）记在 `<数据目录>\library\mod-links.json`，按「端 + 组件 + 目录名」对应，更新后有了清单就删掉。自动更新按 Forge 编号记在同一个文件里，因为清单每次升级都会重写。用户说不清版本时记为 `?`，按旧版本处理。
+- **更新判断**：`updates::judge` 只认写明支持当前系列的版本，从中取版本号最高的；没有约束的版本不推荐，有正式版时不推荐测试版。作者换系列后重新编号、版本号反而变小时，改按发布时间判断。前端只展示后端给出的结论，不自己判断。版本列表缓存在 `<数据目录>\library\update-cache.json`，断网时用上次的结果。更新走 `perform_forge_install_each`，一次下载、按端安装各自原有的组件，每一端都经过安装事务。
+- **覆盖用户配置前先备份**：`archive::keep_replaced_configs` 在安装事务开始之前，把用户改过、又会被新版覆盖的配置复制到 `<数据目录>\config-backups\<端>\<时间>-<模组名>\`；复制失败就放弃安装。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -69,6 +75,8 @@ SPTModManager\
 │  └─ target\                编译缓存与输出（构建时生成，已在 .gitignore 中；删除后下次需完整重新编译）
 ├─ public\                   前端页面（由 Tauri 直接打包）：index.html、app.css、core.js、api.js 等
 ├─ scripts\                  端到端验证、截图、演示环境脚本（开发用，不打包）
+│  └─ ui-preview\            浏览器里的界面预览：模拟后端、演示数据和流程检查
+├─ .claude\skills\           用 Claude Code 开发时的功能开发流程
 ├─ packaging\portable\       便携版模板：使用说明.txt + data\ 空骨架
 ├─ docs\                     功能说明、路线图、各版本更新说明与截图
 ├─ dist\                     最终分发产物（安装包 / 便携版）
@@ -94,12 +102,22 @@ SPTModManager\
 ```powershell
 npm ci                             # 安装 @tauri-apps/cli
 node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会跑
+node scripts\check-design.js       # 功能与画板对照表检查，PR 检查也会跑
+node scripts\ui-preview\server.js  # 界面预览，见下文
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包
 cargo test --manifest-path src-tauri\Cargo.toml --lib   # 后端单元测试
 cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings   # 代码检查，PR 检查也会跑
 ```
+
+**加功能的顺序**
+
+先在设计画布上做好原型，再改界面，最后完善后端。每一步怎么做、哪个功能对应哪张画板，见 [功能开发流程](WORKFLOW.md)。
+
+**界面预览**
+
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）。`flow.js` 是「模组更新」和「关联 Forge」的流程检查，用法和各流程对应的地址写在文件开头。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -167,7 +185,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 
 ## 测试环境
 
-运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。`scripts/smoke-ui.js` 已按 v2.21.0 的新界面更新；`scripts/capture-screenshots.js` 和 `scripts/verify-2.9.0.js` 仍按旧界面的页面结构编写，用于新界面前需要改写。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。`scripts/smoke-updates.js` 会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置和自动更新，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`scripts/smoke-ui.js` 已按 v2.21.0 的新界面更新；`scripts/capture-screenshots.js` 和 `scripts/verify-2.9.0.js` 仍按旧界面的页面结构编写，用于新界面前需要改写。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
 
 ## 版本历史
 

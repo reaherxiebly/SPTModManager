@@ -1,7 +1,7 @@
 //! Forge 安装编排与本地状态汇总。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, installed_status, install_to_sides, root_parts_of,
+    analysis_summary, extract_and_analyze, installed_status, install_to_each, root_parts_of,
     StatusKeys,
 };
 use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
@@ -11,6 +11,7 @@ use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
 use crate::library::{record_of, Library};
+use crate::links::UNKNOWN_VERSION;
 use crate::mods::read_manifests;
 use crate::paths::Paths;
 use crate::util::rmrf;
@@ -86,6 +87,23 @@ pub async fn perform_forge_install(
     id: &str,
     version: &str,
     targets: &[Project],
+    force: bool,
+    extra: &Value,
+) -> AppResult<Value> {
+    let targets: Vec<(Project, Option<&str>)> = targets.iter().map(|p| (p.clone(), None)).collect();
+    perform_forge_install_each(paths, config, forge, library, id, version, &targets, force, extra).await
+}
+
+/// 同上，`targets` 为（端，只装哪一侧）。
+#[allow(clippy::too_many_arguments)]
+pub async fn perform_forge_install_each(
+    paths: &Paths,
+    config: &Config,
+    forge: &Arc<Forge>,
+    library: &Library,
+    id: &str,
+    version: &str,
+    targets: &[(Project, Option<&str>)],
     force: bool,
     extra: &Value,
 ) -> AppResult<Value> {
@@ -167,7 +185,7 @@ pub async fn perform_forge_install(
         let mut mismatches: Vec<String> = Vec::new();
         if !force {
             if let Some(compat) = analysis.compat.as_ref() {
-                for project in targets {
+                for (project, _) in targets {
                     let detected = detect_project(&project.path).await;
                     let family = project_family(&detected.spt_version);
                     // 同系列视为可用，只拦截跨系列
@@ -193,7 +211,7 @@ pub async fn perform_forge_install(
             obj.insert("forgeVersion".to_string(), json!(version));
         }
         let report =
-            install_to_sides(paths, &analysis, targets, &analysis.name, &file_name, &install_extra, None).await;
+            install_to_each(paths, &analysis, targets, &analysis.name, &file_name, &install_extra).await;
         if let Some(error) = report.error {
             return Err(AppError::new(error));
         }
@@ -353,6 +371,7 @@ pub async fn forge_local_state(
             };
             let version = manifest
                 .get("forgeVersion")
+                .filter(|v| v.as_str() != Some(UNKNOWN_VERSION))
                 .or_else(|| manifest.get("version"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
