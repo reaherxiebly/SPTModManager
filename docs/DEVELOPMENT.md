@@ -21,6 +21,7 @@
 | `archive.rs` | 解压（系统 tar → 内置 ZIP（GBK 文件名）→ 7-Zip）、结构识别（按程序集引用分拣 DLL、包中包、多组件合并）、安装状态、写入 |
 | `download.rs` | 下载器：断点续传、自动重试、并发抢连、代理与 GitHub 镜像、文件头识别、下载任务列表与连接测试 |
 | `install_tx.rs` | 模组安装事务：备份、日志、回滚、中断后的恢复 |
+| `conflicts.rs` | 安装前的跨模组文件冲突预览：扫描、同批互相覆盖、覆盖或跳过的选择 |
 | `upgrade.rs` | 升级时的写入位置（启用 / 停用目录）与旧文件清理判断 |
 | `mods.rs` | 启用、禁用、卸载、安装清单 |
 | `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
@@ -53,6 +54,7 @@
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
+- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装和「连同前置一起安装」会先解压全部压缩包、查完冲突才开始写。只看安装清单里记着的文件，内容相同的不算冲突。
 - **模组来源**：只有清单里的 `forgeVersion` 或 `githubVersion` 非空才算来源可靠（`upgrade::is_confirmed`），可以据此清理旧文件。它来自 Forge 或 GitHub 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
 - **模组编号**：由后端解释。界面把编号当成不透明的值，比较时转成文字，传回后端时用原值；后端统一用 `source::Source` 解析，Forge 是数字（写成字符串也认），GitHub 是 `github:` 开头的文字；只对 Forge 有意义的命令用 `commands::mod_id_of`。
 - **模组关联**：有安装清单的模组，关联直接写在清单里（Forge：`forgeId` / `forgeName` / `forgeVersion`；GitHub：`githubId` / `githubRepo` / `githubFile` / `githubVersion`，两组只会有一组），和直接从那里安装的一样；没有清单的（手动拷进去的）记在 `<数据目录>\library\mod-links.json`，按「端 + 组件 + 目录名」对应，更新后有了清单就删掉。自动更新按来源编号记在同一个文件里，因为清单每次升级都会重写。用户说不清版本时记为 `?`，按旧版本处理。
@@ -199,12 +201,35 @@ powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 
 ## 测试环境
 
-运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。`scripts/smoke-updates.js` 会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`scripts/smoke-ui.js` 已按 v2.21.0 的新界面更新；`scripts/capture-screenshots.js` 和 `scripts/verify-2.9.0.js` 仍按旧界面的页面结构编写，用于新界面前需要改写。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+
+界面脚本通过 WebView2 远程调试端口驱动应用。先用测试目录启动 debug 版：
+
+```powershell
+$env:SPT_MM_DATA_DIR = "$PWD\.work\test-data"
+$env:WEBVIEW2_USER_DATA_FOLDER = "$PWD\.work\test-webview"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+.\src-tauri\target\debug\spt-mod-manager.exe
+```
+
+再在另一个终端运行脚本：
+
+| 脚本 | 作用 |
+|---|---|
+| `scripts/smoke-ui.js` | 检查页面、桥接与各接口是否正常，列出控制台错误；只读取，不改配置 |
+| `scripts/smoke-flows.js` | 检查配置、模组扫描、压缩包分析安装、启停和卸载。先运行 `scripts\make-fixtures.ps1`，再把 `.work\smoke\SmokeMod-spt4.1.5.zip` 复制到应用的模组压缩包目录 |
+| `scripts/verify-2.9.0.js` | 在 `.work\verify-2.9.0\env` 生成两个游戏目录和 10 个模组压缩包，检查服务端模组名称解析、压缩包批量操作栏与布局、Forge 缩略图代理和控制台错误，截图留在 `.work\verify-2.9.0` |
+| `scripts/capture-screenshots.js` | 先运行 `make-demo-env.ps1` 重建 `.work\demo`，再截 README 引用的 8 张 `docs/images/ui-*.png`（1460×950，2 倍像素，浅色主题，关闭动画）。`SPT_MM_SHOT_DIR` 可以改输出目录，试跑时避免覆盖文档配图 |
+
+这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
+
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。
 
 ## 版本历史
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.22.0](changelog/v2.22.0.md) | 2026-12-22 | 模组更新检查与自动更新（Forge 或 GitHub 来源）；安装前列出会覆盖的其他模组文件；设置页恢复档案备份；标签与分类、模组说明翻译、AI 助手（默认关闭） |
 | [v2.21.0](changelog/v2.21.0.md) | 2026-12-21 | 全新界面：导航减为启动、模组、模组库、汉化、联机、设置 6 项；模组页一张表管理两端，开关立即生效可撤销；界面内弹窗取代系统对话框，出错原因就地显示；统一的短过渡。删除 `@m3e/web` 组件库与 `build:ui`。只改前端 |
 | [v2.20.0](changelog/v2.20.0.md) | 2026-12-19 | 日志按天落盘并记录崩溃堆栈，新增按需问题上报（脱敏、只在用户提交时上传）；装、卸服务端模组前自动备份 SPT 档案 |
 | [v2.19.1](changelog/v2.19.1.md) | 2026-12-18 | 修复设置了 Fika Headless 端时，恢复画面设置快照会把设置写成空文本或编码字符；快照改存原始数据，旧格式快照不再用于恢复 |

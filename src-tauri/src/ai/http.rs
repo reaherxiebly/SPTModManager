@@ -1,6 +1,7 @@
 //! 请求发送：地址识别、认证、代理、错误说明和 SSE 解码。
 
 use super::config::Format;
+use super::types::Refusal;
 use crate::download::{NetSettings, APP_UA};
 use crate::error::{AppError, AppResult};
 use crate::forge::is_private_host;
@@ -25,7 +26,13 @@ pub fn clean_base(text: &str, format: Format) -> AppResult<String> {
     if text.is_empty() {
         return Err(AppError::new("请填写接口地址"));
     }
-    let host_of = |t: &str| t.split(['/', '?']).next().unwrap_or("").rsplit_once(':').map_or(t, |(h, _)| h).to_string();
+    let host_of = |t: &str| {
+        let host = t.split(['/', '?']).next().unwrap_or("");
+        match host.find(']') {
+            Some(end) => host[..=end].to_string(),
+            None => host.split(':').next().unwrap_or("").to_string(),
+        }
+    };
     let full = if text.contains("://") {
         text.to_string()
     } else {
@@ -89,6 +96,24 @@ pub fn error_text(value: &Value) -> Option<String> {
         return from(value);
     }
     None
+}
+
+/// 流里返回的错误，连同它相当于哪个状态码：临时过载、限流的可以重试，不能都当成请求有错。
+pub fn refusal(value: &Value) -> Option<Refusal> {
+    let message = error_text(value)?;
+    let value = value.as_array().and_then(|l| l.first()).unwrap_or(value);
+    let error = value.get("error").filter(|e| e.is_object()).unwrap_or(value);
+    let number = ["code", "status"].iter().find_map(|k| {
+        let v = error.get(*k)?;
+        v.as_u64().or_else(|| v.as_str()?.parse().ok()).filter(|n| (400..600).contains(n))
+    });
+    let named = ["type", "code", "status"].iter().filter_map(|k| error.get(*k)?.as_str()).find_map(|name| match name.to_lowercase().as_str() {
+        "overloaded_error" | "overloaded" | "unavailable" => Some(529),
+        "rate_limit_error" | "rate_limit_exceeded" | "resource_exhausted" => Some(429),
+        "api_error" | "server_error" | "internal" | "internal_error" => Some(500),
+        _ => None,
+    });
+    Some(Refusal { status: number.map(|n| n as u16).or(named).unwrap_or(400), message })
 }
 
 #[derive(Debug)]
@@ -244,6 +269,7 @@ impl Endpoint {
         let mut index = first.min(list.len() - 1);
         let mut tried = vec![index];
         let mut missing: Option<Failure> = None;
+        let mut denied: Option<Failure> = None;
         loop {
             let url = format!("{}{path}", list[index]);
             let resp = self.request(&url, body, bearer).send().await.map_err(|e| self.unreachable(&e))?;
@@ -263,8 +289,13 @@ impl Endpoint {
                 .unwrap_or_else(|| if html || parsed.is_null() && text.contains('<') { String::new() } else { text });
             let detail = self.mask(detail.trim());
             if matches!(status, 401 | 403) && !bearer && !self.key.is_empty() && matches!(self.format, Format::Claude | Format::Gemini) {
+                denied = Some(Failure::new(status, detail, retry_after));
                 bearer = true;
                 continue;
+            }
+            // 换了认证方式仍然不行：第一次说的才是真正的原因
+            if let (401 | 403, Some(first)) = (status, denied.take()) {
+                return Err(first);
             }
             // 说的是模型不存在，就不是地址的问题
             let wrong_path = (matches!(status, 404 | 405) || status < 300 && html) && !detail.to_lowercase().contains("model");
@@ -312,14 +343,15 @@ impl Endpoint {
     }
 
     /// 读流：逐条交出 JSON。对方不支持流式、直接返回整段 JSON 时也能处理。
-    pub async fn read(&self, mut resp: Response, mut each: impl FnMut(&Value) -> Result<(), String>) -> Result<(), Failure> {
-        let refused = |message: String| Failure::new(400, self.mask(&message), None);
+    /// 返回值表示有没有正常收尾（见到 `[DONE]`，或本来就是一整段 JSON）。
+    pub async fn read(&self, mut resp: Response, mut each: impl FnMut(&Value) -> Result<(), Refusal>) -> Result<bool, Failure> {
+        let refused = |r: Refusal| Failure::new(r.status, self.mask(&r.message), None);
         let mut sse = Sse::default();
         let mut any = false;
         while let Some(chunk) = resp.chunk().await.map_err(|e| self.unreachable(&e))? {
             for data in sse.feed(&chunk) {
                 if data == "[DONE]" {
-                    return Ok(());
+                    return Ok(true);
                 }
                 if let Ok(value) = serde_json::from_str::<Value>(&data) {
                     any = true;
@@ -327,13 +359,17 @@ impl Endpoint {
                 }
             }
         }
+        let whole = !sse.plain.trim().is_empty();
         for data in sse.finish() {
+            if data == "[DONE]" {
+                return Ok(true);
+            }
             if let Ok(value) = serde_json::from_str::<Value>(&data) {
                 any = true;
                 each(&value).map_err(refused)?;
             }
         }
-        if any { Ok(()) } else { Err(Failure::new(502, "没有返回能识别的内容".into(), None)) }
+        if any { Ok(whole) } else { Err(Failure::new(502, "没有返回能识别的内容".into(), None)) }
     }
 }
 
@@ -407,6 +443,10 @@ mod tests {
         assert_eq!(ok("a.com/v1/responses"), "https://a.com/v1");
         assert_eq!(ok("localhost:11434"), "http://localhost:11434");
         assert_eq!(ok("192.168.1.5:8080/v1/"), "http://192.168.1.5:8080/v1");
+        assert_eq!(ok("192.168.1.5/v1"), "http://192.168.1.5/v1");
+        assert_eq!(ok("localhost/v1"), "http://localhost/v1");
+        assert_eq!(ok("[::1]:8080/v1"), "http://[::1]:8080/v1");
+        assert_eq!(ok("nas.local:8080"), "http://nas.local:8080");
         assert_eq!(clean_base("https://g.com/v1beta/models/x:generateContent", Format::Gemini).unwrap(), "https://g.com/v1beta");
         assert!(clean_base("", Format::Openai).is_err());
         assert!(clean_base("ftp://a.com", Format::Openai).is_err());
@@ -431,6 +471,11 @@ mod tests {
         assert_eq!(error_text(&json!({ "type": "error", "message": "y" })).as_deref(), Some("y"));
         assert_eq!(error_text(&json!({ "error": { "message": "上游", "metadata": { "raw": "原因" } } })).as_deref(), Some("上游: 原因"));
         assert_eq!(error_text(&json!({ "error": null, "choices": [] })), None);
+        let status = |v: Value| refusal(&v).unwrap().status;
+        assert_eq!(status(json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } })), 529);
+        assert_eq!(status(json!({ "error": { "code": 502, "message": "upstream" } })), 502);
+        assert_eq!(status(json!({ "error": { "code": "server_error", "message": "x" } })), 500);
+        assert_eq!(status(json!({ "error": { "message": "bad" } })), 400);
         assert!(Failure::new(429, "slow down".into(), None).transient());
         assert!(!Failure::new(429, "You exceeded your current quota: insufficient_quota".into(), None).transient());
         assert!(!Failure::new(401, String::new(), None).transient());

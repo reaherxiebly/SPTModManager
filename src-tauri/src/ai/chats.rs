@@ -65,6 +65,9 @@ pub async fn save(paths: &Paths, body: Value) -> AppResult<Value> {
         "title": if title.is_empty() { "新对话".to_string() } else { title },
         "updatedAt": at,
         "model": body.get("model"),
+        // 同一段对话一直用开始时的系统提示：有的模型会核对前文，变了就拒绝
+        "system": body.get("system"),
+        "env": body.get("env"),
         "messages": messages,
     });
     write_json_atomic(target, &chat).await?;

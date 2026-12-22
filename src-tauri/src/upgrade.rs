@@ -3,6 +3,7 @@
 //! 清单始终记录「启用时」的相对路径（见 `mods.rs`），停用只是把模组项搬到停用目录，
 //! 所以读写清单里的路径前都要先换算成实际位置。
 
+use crate::archive::{strip_archive_ext, useful_hint};
 use crate::config::{load_config, project_from_config, Project};
 use crate::detect::{
     protected_patchers, protected_plugins, server_disabled_rels, server_mods_rel, PATCHERS_DISABLED_REL,
@@ -107,6 +108,31 @@ impl ModLayout {
         match &entry.rest {
             Some(rest) => path.join(rest),
             None => path,
+        }
+    }
+
+    /// 路径属于哪个模组项（所在目录的序号，小写名称），不在模组目录里时为 None。
+    fn item(&self, rel: &str) -> Option<(usize, String)> {
+        self.split(rel).map(|entry| entry.key())
+    }
+
+    /// 文件全部被跳过、一个都没有写入的模组项，不再算作这次安装的组件。
+    pub fn drop_skipped_keys(
+        &self,
+        skipped: &[String],
+        written: &[String],
+        server: &mut Vec<String>,
+        client: &mut Vec<String>,
+        patcher: &mut Vec<String>,
+    ) {
+        let kept: HashSet<_> = written.iter().filter_map(|rel| self.item(rel)).collect();
+        for (dir, name) in skipped.iter().filter_map(|rel| self.item(rel)).filter(|item| !kept.contains(item)) {
+            let keys = match self.dirs[dir].rel.as_str() {
+                PLUGINS_REL => &mut *client,
+                PATCHERS_REL => &mut *patcher,
+                _ => &mut *server,
+            };
+            keys.retain(|key| key.to_lowercase() != name);
         }
     }
 
@@ -602,6 +628,37 @@ async fn other_owners<'a>(
     owners_of(input.paths, input.project, input.old, input.source, candidates).await
 }
 
+/// 用压缩包文件名，或名称加组件认出同一个模组。没有来源编号的包（本地压缩包）重装时只能靠它们，
+/// 否则会把自己上一次安装的文件当成「别的模组」的。
+#[derive(Debug, Clone, Default)]
+pub struct ModId {
+    source: Option<Source>,
+    name: Option<String>,
+    archive: Option<String>,
+    keys: HashSet<String>,
+}
+
+impl ModId {
+    /// `keys` 是 [`mod_keys`] 的结果
+    pub fn new(source: Option<Source>, name: &str, archive: &str, keys: HashSet<String>) -> Self {
+        // `release.zip` 这类通用名不能说明是同一个模组
+        let key = |text: String| useful_hint(&Some(text)).map(|t| t.to_lowercase());
+        Self { source, name: key(name.to_string()), archive: key(strip_archive_ext(archive)), keys }
+    }
+
+    fn of(manifest: &Value) -> Self {
+        let text = |field: &str| manifest.get(field).and_then(Value::as_str).unwrap_or("");
+        Self::new(Source::of_manifest(manifest), text("name"), text("archive"), mod_keys(manifest))
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        (self.source.is_some() && self.source == other.source)
+            // 没有元数据的包，名称取自第一个组件，可能只是大家都附带的公共库，所以还要求组件完全一致
+            || (self.name.is_some() && self.name == other.name && self.keys == other.keys)
+            || (self.archive.is_some() && self.archive == other.archive)
+    }
+}
+
 /// 哪些文件（按实际位置）还记在别的模组清单里：实际位置 → 那个模组的名字。
 /// `old` 是这次要被取代的旧清单，不算「别的模组」；其他端里同一来源的模组也不算。
 pub async fn owners_of<'a>(
@@ -611,12 +668,25 @@ pub async fn owners_of<'a>(
     source: Option<&Source>,
     candidates: impl Iterator<Item = &'a str>,
 ) -> AppResult<HashMap<String, String>> {
+    let all = all_owners(paths, project, old, source, None, candidates).await?;
+    Ok(all.into_iter().filter_map(|(key, names)| Some((key, names.into_iter().next()?))).collect())
+}
+
+/// 同 [`owners_of`]，但列出每个文件的全部所属模组。给出 `me` 时，看起来就是同一个模组的清单也不算。
+pub async fn all_owners<'a>(
+    paths: &Paths,
+    project: &Project,
+    old: &[OldVersion],
+    source: Option<&Source>,
+    me: Option<&ModId>,
+    candidates: impl Iterator<Item = &'a str>,
+) -> AppResult<HashMap<String, Vec<String>>> {
     let names: HashSet<String> = candidates
         .filter_map(|rel| Path::new(rel).file_name().map(|n| n.to_string_lossy().to_lowercase()))
         .collect();
     let replaced: HashSet<&PathBuf> = old.iter().map(|o| &o.file).collect();
     let config = load_config(paths).await;
-    let mut out = HashMap::new();
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
     let mut projects = vec![project.id.clone()];
     if let Ok(mut entries) = tokio::fs::read_dir(&paths.manifest_root).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -638,6 +708,9 @@ pub async fn owners_of<'a>(
             if replaced.contains(&file) || (!current && same_mod) {
                 continue;
             }
+            if me.is_some_and(|me| me.same(&ModId::of(&manifest))) {
+                continue;
+            }
             let saved = manifest.get("projectPath").and_then(Value::as_str).filter(|p| !p.is_empty());
             let Some(root) = saved.map(str::to_string).or_else(|| default_root.clone()) else { continue };
             let layout = ModLayout::new(Path::new(&root));
@@ -650,7 +723,10 @@ pub async fn owners_of<'a>(
                     .file_name()
                     .is_some_and(|n| names.contains(&n.to_string_lossy().to_lowercase()));
                 if hit {
-                    out.entry(real_key(&normalize_path(&layout.physical(rel)))).or_insert_with(|| name.to_string());
+                    let owners = out.entry(real_key(&normalize_path(&layout.physical(rel)))).or_default();
+                    if !owners.iter().any(|known| known == name) {
+                        owners.push(name.to_string());
+                    }
                 }
             }
         }

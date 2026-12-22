@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.21.0";
+pub const APP_VERSION: &str = "2.22.0";
 
 /// 16 位十六进制随机 id（对应旧实现 crypto.randomBytes(8).toString('hex')）。
 pub fn uid() -> String {
@@ -113,6 +113,25 @@ pub fn contains(a: &Path, b: &Path) -> bool {
 pub async fn read_json_safe(path: impl AsRef<Path>) -> Option<serde_json::Value> {
     let bytes = tokio::fs::read(path.as_ref()).await.ok()?;
     serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+}
+
+/// 读取用户数据文件。文件不存在时用默认值；内容损坏时先另存一份 `*.bad.json` 再用默认值；
+/// 其他读取失败（例如正被别的程序占用）直接报错，免得随后的保存用空数据覆盖原文件。
+pub async fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path, what: &str) -> AppResult<T> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(err) => return Err(AppError::new(format!("读不到{what}，没有做任何改动，请稍后再试: {err}"))),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            let backup = path.with_extension("bad.json");
+            crate::applog::warn("data", format!("{what}已损坏，原文件另存为 {}: {err}", backup.display()));
+            tokio::fs::copy(path, &backup).await?;
+            Ok(T::default())
+        }
+    }
 }
 
 pub async fn write_json(path: impl AsRef<Path>, value: &serde_json::Value) -> AppResult<()> {

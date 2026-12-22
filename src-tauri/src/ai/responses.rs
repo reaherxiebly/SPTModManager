@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 fn part(p: &Part) -> Value {
     match p {
-        Part::Text { text } => json!({ "type": "input_text", "text": text }),
+        Part::Text { text, .. } => json!({ "type": "input_text", "text": text }),
         Part::Media { kind, mime, name, data } => {
             let url = format!("data:{mime};base64,{data}");
             match kind.as_str() {
@@ -99,10 +99,12 @@ pub struct ResponsesReader {
     images: Vec<Image>,
     usage: Option<Usage>,
     stop: String,
+    ended: bool,
 }
 
 impl ResponsesReader {
     fn done(&mut self, response: &Value) {
+        self.ended = true;
         if let Some(u) = response.get("usage").filter(|u| u.is_object()) {
             let n = |path: &str| u.pointer(path).and_then(Value::as_u64).unwrap_or(0);
             self.usage = Some(Usage {
@@ -123,7 +125,12 @@ impl ResponsesReader {
 }
 
 impl Reader for ResponsesReader {
-    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), String> {
+    fn ended(&self) -> bool {
+        self.ended
+    }
+
+    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), Refusal> {
+        let unknown = || Refusal { status: 400, message: "服务商没有说明原因".into() };
         let kind = data.get("type").and_then(Value::as_str).unwrap_or("");
         let delta = || data.get("delta").and_then(Value::as_str).unwrap_or("").to_string();
         match kind {
@@ -150,12 +157,12 @@ impl Reader for ResponsesReader {
             "response.output_item.done" => self.items.push(data["item"].clone()),
             "response.completed" | "response.incomplete" => self.done(&data["response"]),
             "response.failed" => {
-                return Err(super::http::error_text(&data["response"]).unwrap_or_else(|| "服务商没有说明原因".into()))
+                return Err(super::http::refusal(&data["response"]).unwrap_or_else(unknown))
             }
-            "error" => return Err(super::http::error_text(data).unwrap_or_else(|| "服务商没有说明原因".into())),
+            "error" => return Err(super::http::refusal(data).unwrap_or_else(unknown)),
             "" => {
-                if let Some(message) = super::http::error_text(data) {
-                    return Err(message);
+                if let Some(refusal) = super::http::refusal(data) {
+                    return Err(refusal);
                 }
                 if data.get("output").is_some() {
                     self.done(data);
@@ -183,7 +190,7 @@ impl Reader for ResponsesReader {
                         text.push_str(piece.unwrap_or(""));
                     }
                 }
-                "image_generation_call" => self.images.push(Image { mime: "image/png".into(), data: get("result").into() }),
+                "image_generation_call" => self.images.extend(image("image/png", get("result"))),
                 _ => {}
             }
         }
@@ -210,6 +217,7 @@ impl Reader for ResponsesReader {
             raw: Some(Raw { tag: tag.into(), items: json!(self.items) }),
             usage: self.usage,
             stop,
+            cut: false,
         }
     }
 }

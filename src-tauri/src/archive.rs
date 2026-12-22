@@ -1,11 +1,13 @@
 //! 压缩包解压、结构分析、安装状态与安装写入。
 
 use crate::compat::{compat_json, compat_label, detect_compat, Compat};
+use crate::conflicts::{self, OnConflict, Scan};
 use crate::config::{project_from_config, Config, Project};
 use crate::detect::{scan_client_mods, scan_server_mods, server_base_name, ModRow};
 use crate::error::{AppError, AppResult};
 use crate::install_tx::{self, brief, InstallTx};
 use crate::paths::Paths;
+use crate::source::Source;
 use crate::upgrade::{self, ModLayout, RetainedFile, StaleInput};
 use crate::util::{
     assert_inside, norm_key, path_exists, read_json_safe, relative_string, rmrf, sanitize_name, uid,
@@ -545,7 +547,7 @@ pub fn strip_version_suffix(name: &str) -> String {
 }
 
 /// 外壳目录名作为安装目录名的候选（过滤 release / build 之类的通用名）。
-fn useful_hint(hint: &Option<String>) -> Option<String> {
+pub fn useful_hint(hint: &Option<String>) -> Option<String> {
     const GENERIC: &[&str] = &[
         "release", "releases", "build", "builds", "bin", "dist", "output", "files", "file", "mod",
         "mods", "new folder", "新建文件夹", "extracted", "download", "downloads", "package", "publish",
@@ -1231,19 +1233,69 @@ pub async fn install_to_project(
     archive_name: &str,
     extra: &Value,
 ) -> AppResult<InstallResult> {
-    install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, None).await
+    install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, None, OnConflict::Overwrite)
+        .await
 }
 
-/// 安装分析结果到指定端，可按组件（`Some("server")` / `Some("client")` / `None`=全部）筛选写入。
-pub async fn install_to_project_filtered(
+/// 安装前算好的写入计划，还没有改动任何文件。安装和冲突预览共用，保证预览列出的就是要写的文件。
+pub struct Staged {
+    filter: Option<&'static str>,
+    skipped_server: bool,
+    sides: HashSet<&'static str>,
+    incoming: Incoming,
+    layout: ModLayout,
+    placement: upgrade::Placement,
+    /// 与 `incoming.files` 一一对应的写入位置
+    targets: Vec<PathBuf>,
+    pub old: Vec<upgrade::OldVersion>,
+    other_half: bool,
+    pub source: Option<Source>,
+    confirmed: bool,
+}
+
+impl Staged {
+    /// 要写入的文件：（来源，清单路径，写入位置）
+    pub fn files(&self) -> impl Iterator<Item = (&Path, &str, &Path)> {
+        self.incoming.files.iter().zip(&self.targets).map(|((src, rel), dst)| (src.as_path(), rel.as_str(), dst.as_path()))
+    }
+
+    /// 这次安装的模组身份，组件按实际要装的那一侧计算，和写进清单的一致
+    pub fn mod_id(&self, analysis: &Analysis, name: &str, archive: &str) -> upgrade::ModId {
+        let none: &[String] = &[];
+        let (client, server) = (self.filter != Some("server"), self.filter != Some("client"));
+        let keys = crate::library::mod_keys(&json!({
+            "serverKeys": if server { &analysis.server_keys } else { none },
+            "clientKeys": if client { &analysis.client_keys } else { none },
+            "patcherKeys": if client { &analysis.patcher_keys } else { none },
+        }));
+        upgrade::ModId::new(self.source.clone(), name, archive, keys)
+    }
+
+    /// 去掉这些写入位置，返回去掉的清单路径
+    fn skip(&mut self, skip: &HashSet<PathBuf>) -> Vec<String> {
+        let files = std::mem::take(&mut self.incoming.files);
+        let targets = std::mem::take(&mut self.targets);
+        let mut skipped = Vec::new();
+        for ((src, rel), target) in files.into_iter().zip(targets) {
+            if skip.contains(&target) {
+                skipped.push(rel);
+            } else {
+                self.incoming.files.push((src, rel));
+                self.targets.push(target);
+            }
+        }
+        skipped
+    }
+}
+
+/// 算出要写哪些文件、写到哪里、取代哪些旧清单。只读取，不改动任何文件。
+pub async fn stage(
     paths: &Paths,
     analysis: &Analysis,
     project: &Project,
-    mod_name: &str,
-    archive_name: &str,
     extra: &Value,
     component_filter: Option<&str>,
-) -> AppResult<InstallResult> {
+) -> AppResult<Staged> {
     let mut filter = match component_filter {
         Some("server") => Some("server"),
         Some("client") => Some("client"),
@@ -1280,10 +1332,107 @@ pub async fn install_to_project_filtered(
     if selected_parts.iter().any(|part| part_side(&part.rel_base) == "server") {
         require_server_dir(&root, &project.name)?;
     }
+    let base = server_base_name(&root).await;
+    let incoming = collect_incoming(&root, &base, &selected_parts)?;
+    // 来源字段与清单里的同名，规则也一样
+    let source = Source::of_manifest(extra);
+    let confirmed = upgrade::is_confirmed(extra);
+    let layout = ModLayout::new(&root);
+    let sides: HashSet<&'static str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
+    let scope = match (filter, sides.iter().next()) {
+        (Some(side), _) => upgrade::Scope::Selected(side),
+        (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
+        _ => upgrade::Scope::Both,
+    };
+    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, source.as_ref(), scope).await?;
+    let old_files: Vec<&str> =
+        if confirmed { old.iter().flat_map(|o| o.own_files()).collect() } else { Vec::new() };
+    let placement =
+        layout.placement(incoming.files.iter().map(|(_, rel)| rel.as_str()), old_files.into_iter());
+    let mut targets = Vec::with_capacity(incoming.files.len());
+    for (_, rel) in &incoming.files {
+        targets.push(assert_inside(&root, &layout.target(&placement, rel))?);
+    }
+    Ok(Staged {
+        filter,
+        skipped_server,
+        sides,
+        incoming,
+        layout,
+        placement,
+        targets,
+        old,
+        other_half,
+        source,
+        confirmed,
+    })
+}
+
+/// 安装分析结果到指定端，可按组件（`Some("server")` / `Some("client")` / `None`=全部）筛选写入。
+/// `on_conflict` 决定别的模组也在用的文件是覆盖还是跳过；先问用户由 [`install_to_sides`] 负责。
+#[allow(clippy::too_many_arguments)]
+pub async fn install_to_project_filtered(
+    paths: &Paths,
+    analysis: &Analysis,
+    project: &Project,
+    mod_name: &str,
+    archive_name: &str,
+    extra: &Value,
+    component_filter: Option<&str>,
+    on_conflict: OnConflict,
+) -> AppResult<InstallResult> {
+    let root = PathBuf::from(&project.path);
     // 从这里开始到提交或回滚，其他安装与中断恢复都要等待
     let _guard = install_tx::lock().await;
+    let mut staged = stage(paths, analysis, project, extra, component_filter).await?;
+    let mut skip_note = None;
+    let mut skipped = Vec::new();
+    if on_conflict == OnConflict::Skip {
+        let name = if mod_name.is_empty() { &analysis.name } else { mod_name };
+        let me = staged.mod_id(analysis, name, archive_name);
+        let found = conflicts::find(paths, project, &staged, &me).await?;
+        skipped = staged.skip(&found.iter().map(|c| c.target.clone()).collect());
+        if !skipped.is_empty() {
+            skip_note = Some(format!("跳过了 {} 个其他模组也在用的文件，保留原来的版本：{}", skipped.len(), brief(&skipped)));
+        }
+        if staged.incoming.files.is_empty() && !skipped.is_empty() {
+            return Ok(InstallResult {
+                files_written: 0,
+                manifest_id: String::new(),
+                server_keys: Vec::new(),
+                client_keys: Vec::new(),
+                patcher_keys: Vec::new(),
+                skipped_server: staged.skipped_server,
+                removed_files: Vec::new(),
+                retained_files: Vec::new(),
+                note: "要写入的文件都和其他模组冲突，已全部跳过，没有安装".to_string(),
+            });
+        }
+    }
+    let Staged {
+        filter,
+        skipped_server,
+        sides,
+        incoming,
+        layout,
+        placement,
+        targets,
+        old,
+        other_half,
+        source,
+        confirmed,
+    } = staged;
+    for ((_, rel), target) in incoming.files.iter().zip(&targets) {
+        let readonly = std::fs::metadata(target).map(|m| m.permissions().readonly()).unwrap_or(false);
+        if readonly && upgrade::is_user_config(rel) {
+            return Err(AppError::new(format!(
+                "{} 被设为只读，安装会覆盖它。请先取消只读（需要的话先备份）再安装",
+                target.display()
+            )));
+        }
+    }
     // 装服务端模组前先备份档案；备份失败不拦着安装，只在结果里提醒
-    let profile_note = if selected_parts.iter().any(|part| part_side(&part.rel_base) == "server") {
+    let profile_note = if sides.contains("server") {
         let label = if mod_name.is_empty() { archive_name } else { mod_name };
         let backup =
             crate::profile_backup::backup_profiles(paths, &project.id, &root, &format!("安装「{label}」前")).await;
@@ -1291,24 +1440,30 @@ pub async fn install_to_project_filtered(
     } else {
         None
     };
-    let base = server_base_name(&root).await;
-    let incoming = collect_incoming(&root, &base, &selected_parts)?;
 
-    let manifest_server_keys = if filter == Some("client") {
+    let mut manifest_server_keys = if filter == Some("client") {
         Vec::new()
     } else {
         analysis.server_keys.clone()
     };
-    let manifest_client_keys = if filter == Some("server") {
+    let mut manifest_client_keys = if filter == Some("server") {
         Vec::new()
     } else {
         analysis.client_keys.clone()
     };
-    let manifest_patcher_keys = if filter == Some("server") {
+    let mut manifest_patcher_keys = if filter == Some("server") {
         Vec::new()
     } else {
         analysis.patcher_keys.clone()
     };
+    let written: Vec<String> = incoming.files.iter().map(|(_, rel)| rel.clone()).collect();
+    layout.drop_skipped_keys(
+        &skipped,
+        &written,
+        &mut manifest_server_keys,
+        &mut manifest_client_keys,
+        &mut manifest_patcher_keys,
+    );
 
     let manifest_id = uid();
     let mut manifest = json!({
@@ -1377,16 +1532,6 @@ pub async fn install_to_project_filtered(
         }
     }
 
-    let source = crate::source::Source::of_manifest(&manifest);
-    let confirmed = upgrade::is_confirmed(&manifest);
-    let layout = ModLayout::new(&root);
-    let sides: HashSet<&str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
-    let scope = match (filter, sides.iter().next()) {
-        (Some(side), _) => upgrade::Scope::Selected(side),
-        (None, Some(side)) if sides.len() == 1 => upgrade::Scope::Archive(side),
-        _ => upgrade::Scope::Both,
-    };
-    let upgrade::Installed { old, other_half } = upgrade::old_versions(paths, project, source.as_ref(), scope).await?;
     // 这次安装没有提供的来源信息沿用旧清单，否则列表里会丢掉「前置 → 某模组」的标记
     for field in ["forgeName", "depFor", "dependencies"] {
         if extra.get(field).is_none() {
@@ -1395,23 +1540,6 @@ pub async fn install_to_project_filtered(
             }
         }
     }
-    let old_files: Vec<&str> =
-        if confirmed { old.iter().flat_map(|o| o.own_files()).collect() } else { Vec::new() };
-    let placement =
-        layout.placement(incoming.files.iter().map(|(_, rel)| rel.as_str()), old_files.into_iter());
-    let mut targets = Vec::with_capacity(incoming.files.len());
-    for (_, rel) in &incoming.files {
-        let target = assert_inside(&root, &layout.target(&placement, rel))?;
-        let readonly = std::fs::metadata(&target).map(|m| m.permissions().readonly()).unwrap_or(false);
-        if readonly && upgrade::is_user_config(rel) {
-            return Err(AppError::new(format!(
-                "{} 被设为只读，安装会覆盖它。请先取消只读（需要的话先备份）再安装",
-                target.display()
-            )));
-        }
-        targets.push(target);
-    }
-    let written: Vec<String> = incoming.files.iter().map(|(_, rel)| rel.clone()).collect();
     // 别的模组清单里也有、这次会被覆盖的文件，装完后告诉用户（只用于提示，读不到清单不影响安装）
     let overlaps = {
         let owners = upgrade::owners_of(paths, project, &old, source.as_ref(), written.iter().map(String::as_str))
@@ -1514,6 +1642,7 @@ pub async fn install_to_project_filtered(
         let side = if sides.contains("server") { "客户端" } else { "服务端" };
         notes.push(format!("这个压缩包不含{side}部分，之前单独安装的{side}部分没有改动"));
     }
+    notes.extend(skip_note);
     for (owner, files) in &overlaps {
         notes.push(format!(
             "{} 个文件「{owner}」也装在同一位置，已换成这次安装的版本：{}",
@@ -1675,7 +1804,15 @@ pub struct SidesReport {
     pub error: Option<String>,
 }
 
-/// 依次安装到各端，每一端装同样的组件。
+/// 安装到多个端的结果：发现冲突、需要先问用户，或者已经装完。
+pub enum SidesOutcome {
+    /// 会覆盖其他模组的文件（格式见 [`Scan::groups`]）。所有端都还没有改动
+    Conflicts(Vec<Value>),
+    Done(SidesReport),
+}
+
+/// 每一端都装同样的组件，见 [`install_to_each`]。
+#[allow(clippy::too_many_arguments)]
 pub async fn install_to_sides(
     paths: &Paths,
     analysis: &Analysis,
@@ -1684,13 +1821,22 @@ pub async fn install_to_sides(
     archive_name: &str,
     extra: &Value,
     component_filter: Option<&str>,
-) -> SidesReport {
-    let targets: Vec<(Project, Option<&str>)> = targets.iter().map(|p| (p.clone(), component_filter)).collect();
-    install_to_each(paths, analysis, &targets, mod_name, archive_name, extra).await
+    on_conflict: Option<OnConflict>,
+) -> SidesOutcome {
+    let targets = same_side(targets, component_filter);
+    install_to_each(paths, analysis, &targets, mod_name, archive_name, extra, on_conflict).await
 }
 
-/// 依次安装到各端，`targets` 为（端，只装哪一侧）。某一端失败时它自己会恢复原样，
-/// 后面的端不再安装，避免两端版本越差越远；每一端装没装上都写进结果。
+/// 各端都只装 `component_filter` 这一侧（`None` 为全部）。
+pub fn same_side<'a>(targets: &[Project], component_filter: Option<&'a str>) -> Vec<(Project, Option<&'a str>)> {
+    targets.iter().map(|project| (project.clone(), component_filter)).collect()
+}
+
+/// 依次安装到各端，`targets` 为（端，只装哪一侧）。
+/// `on_conflict` 为 `None` 时先检查全部端，发现会覆盖其他模组的文件就原样返回，不写任何文件。
+///
+/// 某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
+/// 每一端装没装上都写进结果。
 pub async fn install_to_each(
     paths: &Paths,
     analysis: &Analysis,
@@ -1698,7 +1844,16 @@ pub async fn install_to_each(
     mod_name: &str,
     archive_name: &str,
     extra: &Value,
-) -> SidesReport {
+    on_conflict: Option<OnConflict>,
+) -> SidesOutcome {
+    if on_conflict.is_none() {
+        let mut scan = Scan::default();
+        scan.add(paths, analysis, targets, mod_name, archive_name, extra).await;
+        if !scan.groups.is_empty() {
+            return SidesOutcome::Conflicts(scan.groups);
+        }
+    }
+    let on_conflict = on_conflict.unwrap_or(OnConflict::Overwrite);
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     let mut first_error: Option<String> = None;
@@ -1712,9 +1867,18 @@ pub async fn install_to_each(
             rows.push(row);
             continue;
         }
-        match install_to_project_filtered(paths, analysis, project, mod_name, archive_name, extra, *component_filter)
-            .await
-        {
+        let installed = install_to_project_filtered(
+            paths,
+            analysis,
+            project,
+            mod_name,
+            archive_name,
+            extra,
+            *component_filter,
+            on_conflict,
+        )
+        .await;
+        match installed {
             Ok(result) => {
                 let note = if result.note.is_empty() { String::new() } else { format!("（{}）", result.note) };
                 lines.push(format!("{}已安装 {} 个文件{note}", project.name, result.files_written));
@@ -1733,7 +1897,7 @@ pub async fn install_to_each(
         rows.push(row);
     }
     let error = first_error.map(|err| if targets.len() > 1 { lines.join("；") } else { err });
-    SidesReport { rows, error }
+    SidesOutcome::Done(SidesReport { rows, error })
 }
 
 /// 解压并分析一个本地压缩包（调用方负责清理 tmp 目录）。
@@ -2073,7 +2237,7 @@ mod tests {
             kind: "headless".into(),
         };
         // 明确只装服务端：拒绝
-        let err = install_to_project_filtered(&paths, &analysis, &project, "", "Foo.zip", &json!({}), Some("server")).await.unwrap_err();
+        let err = install_to_project_filtered(&paths, &analysis, &project, "", "Foo.zip", &json!({}), Some("server"), OnConflict::Overwrite).await.unwrap_err();
         assert!(err.error.contains("没有 SPT 服务端"), "{}", err.error);
         assert!(!target.join("SPT_Runtime").exists(), "不能凭空创建 SPT_Runtime");
         // 整包安装：自动只装客户端部分，并在结果里标记
@@ -2817,7 +2981,12 @@ mod upgrade_tests {
         let fika_dll = put(Path::new(&env.fika.path), r"BepInEx\plugins\Demo.dll", b"old");
         let run = |targets: Vec<Project>| {
             let (paths, pack) = (env.paths.clone(), pack.clone());
-            async move { install_to_sides(&paths, &pack, &targets, "Demo", "Demo.zip", &json!({}), None).await }
+            async move {
+                match install_to_sides(&paths, &pack, &targets, "Demo", "Demo.zip", &json!({}), None, None).await {
+                    SidesOutcome::Done(report) => report,
+                    SidesOutcome::Conflicts(groups) => panic!("不应有冲突: {groups:?}"),
+                }
+            }
         };
 
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&fika_dll).unwrap();
@@ -2842,5 +3011,195 @@ mod upgrade_tests {
         assert!(report.rows.iter().all(|r| r["ok"] == json!(true) && r["filesWritten"] == json!(1)));
         assert_eq!(report.rows[1]["projectName"], json!("Fika 端"));
         assert!(read_json_safe(env.paths.manifest_dir("headless").join(format!("{}.json", report.rows[1]["manifestId"].as_str().unwrap()))).await.is_some());
+    }
+
+    // ---------------- 安装前的冲突预览 ----------------
+
+    const LIB: &str = r"BepInEx\plugins\Common\lib.dll";
+    const DEMO: &[(&str, &[u8])] =
+        &[("BepInEx/plugins/Demo.dll", CLIENT), ("BepInEx/plugins/Common/lib.dll", CLIENT)];
+
+    impl Env {
+        /// 游戏目录、清单、事务目录和档案备份的全部内容：没有写入时应当原样不变
+        fn everything(&self) -> impl PartialEq + std::fmt::Debug {
+            let data = &self.paths.data_dir;
+            (
+                snapshot(&self.game()),
+                snapshot(Path::new(&self.fika.path)),
+                snapshot(&self.paths.manifest_root),
+                snapshot(&self.paths.transaction_root),
+                snapshot(&data.join("profile-backups")),
+            )
+        }
+
+        /// 已经装好的另一个模组，占用 `Common\lib.dll`
+        async fn other_mod(&self, project: &Project, data: &[u8]) {
+            put(Path::new(&project.path), LIB, data);
+            write_json(
+                self.paths.manifest_dir(&project.id).join("other.json"),
+                &json!({ "id": "other", "name": "另一个模组", "clientKeys": ["Common"], "files": [LIB], "projectPath": project.path }),
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn sides(&self, pack: &Analysis, targets: &[Project], choice: Option<OnConflict>) -> SidesOutcome {
+            install_to_sides(&self.paths, pack, targets, "Demo", "Demo.zip", &json!({}), None, choice).await
+        }
+    }
+
+    fn groups(outcome: SidesOutcome) -> Vec<Value> {
+        match outcome {
+            SidesOutcome::Conflicts(groups) => groups,
+            SidesOutcome::Done(report) => panic!("应当先询问: {:?} {:?}", report.rows, report.error),
+        }
+    }
+
+    fn done(outcome: SidesOutcome) -> Vec<Value> {
+        match outcome {
+            SidesOutcome::Done(SidesReport { rows, error: None }) => rows,
+            SidesOutcome::Done(report) => panic!("安装失败: {:?}", report.error),
+            SidesOutcome::Conflicts(groups) => panic!("不应有冲突: {groups:?}"),
+        }
+    }
+
+    /// 只有第二端有冲突时，第一端也不能先写。取消就是到此为止，不再调用安装。
+    #[tokio::test]
+    async fn conflicts_are_listed_before_anything_is_written() {
+        let env = Env::new("preview", "SPT");
+        put(&env.game(), r"SPT\user\profiles\p.json", b"{}");
+        env.other_mod(&env.fika, b"from other mod").await;
+        let pack = env.package(&[DEMO[0], DEMO[1], ("SPT/user/mods/Demo/Demo.dll", SERVER)]).await;
+        let before = env.everything();
+        let found = groups(env.sides(&pack, &[env.main.clone(), env.fika.clone()], None).await);
+        assert_eq!(env.everything(), before, "询问之前不能改动任何文件");
+        assert_eq!(
+            found,
+            vec![json!({
+                "archive": "Demo.zip", "modName": "Demo", "project": "headless", "projectName": "Fika 端",
+                "owner": "另一个模组", "files": [LIB],
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn overwrite_replaces_the_conflicting_files() {
+        let env = Env::new("overwrite", "SPT");
+        env.other_mod(&env.main, b"from other mod").await;
+        let pack = env.package(DEMO).await;
+        let rows = done(env.sides(&pack, std::slice::from_ref(&env.main), Some(OnConflict::Overwrite)).await);
+        assert_eq!(rows[0]["filesWritten"], json!(2));
+        assert_eq!(std::fs::read(env.game().join(LIB)).unwrap(), CLIENT);
+    }
+
+    /// 跳过的文件不写入，也不记进清单：卸载这个模组时不会动它
+    #[tokio::test]
+    async fn skip_keeps_the_other_mods_files() {
+        let env = Env::new("skip", "SPT");
+        env.other_mod(&env.main, b"from other mod").await;
+        let pack = env.package(DEMO).await;
+        let rows = done(env.sides(&pack, std::slice::from_ref(&env.main), Some(OnConflict::Skip)).await);
+        assert_eq!(rows[0]["filesWritten"], json!(1));
+        assert!(rows[0]["note"].as_str().unwrap().contains(LIB), "{rows:?}");
+        assert_eq!(std::fs::read(env.game().join(LIB)).unwrap(), b"from other mod");
+        let manifests = env.manifests().await;
+        let mine = manifests.iter().find(|m| m["id"] != "other").unwrap();
+        assert_eq!(files_of(mine), vec![r"BepInEx\plugins\Demo.dll"]);
+        assert_eq!(mine["clientKeys"], json!(["Demo.dll"]), "全部跳过的组件不算装上了");
+        env.assert_no_transactions();
+    }
+
+    #[tokio::test]
+    async fn skipping_every_file_installs_nothing() {
+        let env = Env::new("skipall", "SPT");
+        env.other_mod(&env.main, b"from other mod").await;
+        let pack = env.package(&DEMO[1..]).await;
+        let before = env.everything();
+        let rows = done(env.sides(&pack, std::slice::from_ref(&env.main), Some(OnConflict::Skip)).await);
+        assert_eq!((&rows[0]["filesWritten"], env.everything() == before), (&json!(0), true));
+        assert!(rows[0]["note"].as_str().unwrap().contains("没有安装"));
+    }
+
+    /// 内容相同、文件已经不在、同一个模组重装或升级，都不需要问
+    #[tokio::test]
+    async fn harmless_overlaps_do_not_ask() {
+        let env = Env::new("harmless", "SPT");
+        let main = [env.main.clone()];
+        env.other_mod(&env.main, CLIENT).await;
+        let pack = env.package(DEMO).await;
+        done(env.sides(&pack, &main, None).await);
+
+        std::fs::remove_file(env.game().join(LIB)).unwrap();
+        write_json(
+            env.paths.manifest_dir("main").join("gone.json"),
+            &json!({ "id": "gone", "name": "文件已删的模组", "files": [r"BepInEx\plugins\Gone.dll"], "projectPath": env.main.path }),
+        )
+        .await
+        .unwrap();
+        let gone = env.package(&[("BepInEx/plugins/Gone.dll", CLIENT)]).await;
+        done(env.sides(&gone, &main, None).await);
+
+        // 没有 Forge 编号的本地包：靠压缩包名，或名称加组件认出是自己
+        for (name, archive) in [("Demo", "renamed.zip"), ("改过的名字", "Demo-2.0.zip")] {
+            let env = Env::new("self", "SPT");
+            let main = [env.main.clone()];
+            env.install(&DEMO[..1], json!({})).await.unwrap();
+            let v2 = env.package(&[("BepInEx/plugins/Demo.dll", b"MZ..BSJB..BepInEx..v2")]).await;
+            done(install_to_sides(&env.paths, &v2, &main, name, archive, &json!({}), None, None).await);
+        }
+        // 真正的另一个模组仍然要问
+        let v3 = env.package(&[("BepInEx/plugins/Demo.dll", b"MZ..BSJB..BepInEx..other")]).await;
+        let outcome = install_to_sides(&env.paths, &v3, &main, "Unrelated", "Unrelated.zip", &json!({}), None, None).await;
+        assert_eq!(groups(outcome).len(), 1);
+    }
+
+    /// 没有元数据的包，名称取自第一个组件。两个模组都附带 `Common` 时名称相同，不能当成同一个模组
+    #[tokio::test]
+    async fn mods_named_after_a_shared_folder_are_still_different() {
+        let env = Env::new("samename", "SPT");
+        let zeta = env.package(&[DEMO[1], ("BepInEx/plugins/Zeta.dll", CLIENT)]).await;
+        let lib: (&str, &[u8]) = ("BepInEx/plugins/Common/lib.dll", b"MZ..BSJB..BepInEx..other build");
+        let yankee = env.package(&[lib, ("BepInEx/plugins/Yankee.dll", CLIENT)]).await;
+        assert_eq!((zeta.name.as_str(), yankee.name.as_str()), ("Common", "Common"));
+        let main = [env.main.clone()];
+        done(install_to_sides(&env.paths, &zeta, &main, "", "Zeta.zip", &json!({}), None, None).await);
+        let outcome = install_to_sides(&env.paths, &yankee, &main, "", "Yankee.zip", &json!({}), None, None).await;
+        assert_eq!(groups(outcome)[0]["files"], json!([LIB]));
+    }
+
+    /// 同一批里互相覆盖的文件，装之前也要列出来
+    #[tokio::test]
+    async fn conflicts_inside_one_batch_are_listed() {
+        let env = Env::new("batch", "SPT");
+        let main = [env.main.clone()];
+        let first = env.package(DEMO).await;
+        let same = env.package(&[("BepInEx/plugins/Same.dll", CLIENT), DEMO[1]]).await;
+        let differs =
+            env.package(&[("BepInEx/plugins/Common/lib.dll", b"MZ..BSJB..BepInEx..other build")]).await;
+        let mut scan = Scan::default();
+        scan.add(&env.paths, &first, &same_side(&main, None), "First", "First.zip", &json!({})).await;
+        scan.add(&env.paths, &same, &same_side(&main, None), "Same", "Same.zip", &json!({})).await;
+        assert!(scan.groups.is_empty(), "{:?}", scan.groups);
+        scan.add(&env.paths, &differs, &same_side(&main, None), "Third", "Third.zip", &json!({})).await;
+        assert_eq!(scan.groups.len(), 1);
+        assert_eq!((&scan.groups[0]["modName"], &scan.groups[0]["owner"]), (&json!("Third"), &json!("Same")));
+    }
+
+    /// 文件同时归几个模组时全部列出；对方停用时比较的是停用目录里的那份
+    #[tokio::test]
+    async fn every_owner_is_named_even_when_disabled() {
+        let env = Env::new("owners", "SPT");
+        env.other_mod(&env.main, b"from other mod").await;
+        write_json(
+            env.paths.manifest_dir("main").join("third.json"),
+            &json!({ "id": "third", "name": "第三个模组", "files": [LIB], "projectPath": env.main.path }),
+        )
+        .await
+        .unwrap();
+        toggle_mod(&env.main, "client", "Common", false).await.unwrap();
+        let pack = env.package(DEMO).await;
+        let found = groups(env.sides(&pack, std::slice::from_ref(&env.main), None).await);
+        let owner = found[0]["owner"].as_str().unwrap();
+        assert!(owner.contains("另一个模组") && owner.contains("第三个模组"), "{owner}");
     }
 }

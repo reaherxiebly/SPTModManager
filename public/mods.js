@@ -18,7 +18,7 @@ async function runQueue() {
     while (MODQ.ops.length) {
       const op = MODQ.ops[0];
       op.started = true; rerender('mods', 'launch');
-      try { await op.run(); }
+      try { if (await op.run() === false) op.failed = true; } // 返回 false 表示用户取消，不提示完成
       catch (e) { log(`${op.text.replace(/^正在/, '')}失败：${e.message}`, 'err'); op.failed = true; }
       MODQ.ops.shift();
       await refreshMods();
@@ -68,6 +68,43 @@ on('part-sw', el => {
   const m = endParts(it, el.dataset.end).map(p => p.mod).find(x => x.key === el.dataset.key && x.component === el.dataset.comp);
   if (m && !m.protected && !pendingOf(it.id, el.dataset.end).length) toggleParts(it, el.dataset.end, [m], !m.enabled);
 });
+// ---------------- 安装前的文件冲突：后端查到会覆盖其他模组的文件时先不写，问过再装 ----------------
+/** 列出冲突文件和所属模组：返回 'overwrite' | 'skip'，取消返回 null */
+function askConflicts(groups) {
+  const MAX = 30, n = groups.reduce((s, g) => s + g.files.length, 0);
+  const html = `<p>这次安装会改掉其他模组的 <span class="num">${n}</span> 个文件。现在还没有改动任何文件。</p>
+    <ul class="pan mini" style="max-height:min(340px,42vh)">${groups.map(g => `<li><div style="min-width:0"><b>${esc(g.modName)}</b> <span class="dim">装到${esc(g.projectName || sideLabel(g.project))}，和「${esc(g.owner)}」冲突，<span class="num">${g.files.length}</span> 个文件</span>${g.files.slice(0, MAX).map(f => `<div class="mono wrap" style="font-size:12px">${esc(f)}</div>`).join('')}${g.files.length > MAX ? `<div class="dim">还有 ${g.files.length - MAX} 个</div>` : ''}</div></li>`).join('')}</ul>
+    <p class="dim" style="font-size:12.5px">覆盖：换成这次安装的版本，原来的模组可能受影响。<br>跳过：保留原来的文件，只装其余部分，新模组可能不完整。</p>`;
+  return choose({ title: '和其他模组的文件冲突', html, cls: '', buttons: [{ v: 'skip', t: '跳过这些文件' }, { v: 'overwrite', t: '全部覆盖' }] });
+}
+/** 提交安装；有冲突时问用户，选好后带着选择再提交一次。用户取消时结果带 cancelled */
+async function installAsking(url, body) {
+  const r = await post(url, body);
+  if (!r.conflicts?.length) return r;
+  const onConflict = await askConflicts(r.conflicts);
+  return onConflict ? post(url, { ...body, onConflict }) : { ...r, cancelled: true };
+}
+/** 只检查不安装，用在先装前置之前：没有冲突返回 undefined，取消返回 null，否则返回选择 */
+async function precheckConflicts(url, body) {
+  const r = await post(url, { ...body, checkOnly: true });
+  return r.conflicts?.length ? askConflicts(r.conflicts) : undefined;
+}
+/** 后台下载任务停在冲突上时，问过用户再从压缩包目录接着装。取消时文件留在压缩包目录 */
+async function resumeInstall(r, targets) {
+  const conflicts = r.conflicts || r.result?.conflicts, file = r.file || r.result?.file;
+  if (!conflicts?.length) return r;
+  const out = { ...r, file, installed: [], conflicts: undefined, result: undefined };
+  const onConflict = await askConflicts(conflicts);
+  if (!onConflict) { log(`已取消安装，没有改动任何文件，压缩包保留在：${file}`, 'warn'); return { ...out, cancelled: true }; }
+  // 与下载任务原来的流程一致：Forge 链接已经查过版本，其他链接本来就不拦截
+  const res = (await post('/api/archives/install', { names: [file], targets, force: true, onConflict })).results?.[0];
+  if (!res?.ok) throw new Error(res?.error || '安装没有完成');
+  return { ...out, ok: true, modName: res.modName || r.modName, installed: res.installed };
+}
+/** 选了跳过、而且所有文件都冲突时，一个文件也没写 */
+const wroteAny = rows => (rows || []).some(x => x.filesWritten > 0);
+const forgeHints = names => Object.fromEntries(names.map(n => [n, D.analysis[n]?.forge]).filter(([, f]) => f?.id).map(([n, f]) => [n, { id: f.id, name: f.name }]));
+
 /** 装到某一端：有压缩包就从压缩包装，否则从另一端复制 */
 async function installEnd(it, end) {
   if (pendingOf(it.id, end).length) return;
@@ -87,15 +124,17 @@ async function installEnd(it, end) {
       if (fromArc) {
         const arc = it.archive.name, fg = it.archive.forge;
         const forge = fg?.id ? { [arc]: { id: fg.id, name: fg.name } } : {};
-        const inst = async f => (await post('/api/archives/install', { names: [arc], targets: [end], force: f, forge })).results?.[0];
+        const inst = async f => { const x = await installAsking('/api/archives/install', { names: [arc], targets: [end], force: f, forge }); return x.cancelled ? x : x.results?.[0]; };
         let r = await inst(force);
         if (r?.compatMismatch && !r.ok) {
-          if (!await ask({ title: '版本不是同一系列', text: `「${it.name}」与${sideLabel(end)}的 SPT 不是同一系列。\n${r.error}`, ok: '仍要强制安装' })) { log('已取消安装（版本不兼容）', 'warn'); return; }
+          if (!await ask({ title: '版本不是同一系列', text: `「${it.name}」与${sideLabel(end)}的 SPT 不是同一系列。\n${r.error}`, ok: '仍要强制安装' })) { log('已取消安装（版本不兼容）', 'warn'); return false; }
           r = await inst(true);
         }
+        if (r?.cancelled) { log(`已取消安装 ${it.name}，没有改动任何文件`, 'warn'); return false; }
         if (!r?.ok) throw new Error(r?.error || '安装没有完成');
         log(`${it.name} 安装完成 → ${installedText(r.installed)}`, 'ok');
         if (r.profileBackup) log(r.profileBackup, 'info');
+        if (!wroteAny(r.installed)) return false;
       } else {
         for (const s of slots) await post('/api/mods/copy', { from: s.copyFrom, to: end, component: s.copyComponent, key: s.copyKey });
         log(`已把 ${it.name} 从${sideLabel(end === 'main' ? 'headless' : 'main')}复制到${sideLabel(end)}`, 'ok');
@@ -457,12 +496,16 @@ on('arc-install', async () => {
       if (choice === 'cancel') { log('已取消安装', 'warn'); return; }
       if (choice !== 'with') flat = [];
     }
+    let onConflict;
     if (flat.length) {
+      // 先问完所选压缩包的冲突，再开始装前置：取消时前置也还没装
+      onConflict = await precheckConflicts('/api/archives/install', { names, targets, forge: forgeHints(names) });
+      if (onConflict === null) { log('已取消安装，没有改动任何文件', 'warn'); return; }
       const failed = await installDepsSequential(flat.map(d => ({ dep: d, parent: { id: d.parentId, name: d.parentName } })), targets);
       if (failed.length && !await ask({ title: '有前置没有装上', text: '仍要继续安装所选压缩包吗？已经装好的前置会保留。', list: failed.map(d => d.name), ok: '继续安装' })) { log('已取消安装所选压缩包（已装好的前置保留）', 'warn'); return; }
     }
     for (const n of names) MU.asel.delete(n); // 先取消选择，安装期间的勾选不会被覆盖
-    await batchInstall(names, targets, false);
+    if (await batchInstall(names, targets, false, onConflict) === false) for (const n of names) MU.asel.add(n); // 取消后恢复选择
   } finally { MU.installing = false; await refreshMods(); }
 });
 async function planArchiveDeps(names) {
@@ -486,23 +529,24 @@ async function installDepsSequential(items, targets) {
     log(`正在安装前置 ${dep.name} v${dep.version}（${parent.name} 需要）…`);
     watchDownloads();
     try {
-      const r = await post('/api/forge/install', { id: dep.id, version: dep.version, targets, depFor: parent, confirmExisting: true });
-      if (r.ok) log(`前置 ${dep.name} v${r.version} 安装完成 → ${installedText(r.installed)}`, 'ok');
+      const r = await installAsking('/api/forge/install', { id: dep.id, version: dep.version, targets, depFor: parent, confirmExisting: true });
+      if (r.cancelled) { failed.push(dep); log(`已取消安装前置 ${dep.name}`, 'warn'); }
+      else if (r.ok) log(`前置 ${dep.name} v${r.version} 安装完成 → ${installedText(r.installed)}`, 'ok');
       else { failed.push(dep); log(`前置 ${dep.name}：${r.compatMismatch ? '版本不兼容（' + r.modCompat + '）' : (r.error || '安装失败')}`, 'warn'); }
     } catch (e) { failed.push(dep); log(`前置 ${dep.name} 安装失败：${e.message}`, 'err'); }
   }
   return failed;
 }
-async function batchInstall(names, targets, force) {
+/** 用户在冲突提示里取消时返回 false */
+async function batchInstall(names, targets, force, onConflict) {
   log(`开始安装 ${names.length} 个压缩包${force ? '（强制，跳过版本校验）' : ''}…`);
   try {
-    const forge = {};
-    for (const n of names) { const f = D.analysis[n]?.forge; if (f?.id) forge[n] = { id: f.id, name: f.name }; }
-    const r = await post('/api/archives/install', { names, targets, force, forge });
+    const r = await installAsking('/api/archives/install', { names, targets, force, forge: forgeHints(names), onConflict });
+    if (r.cancelled) { log('已取消安装，没有改动这些压缩包涉及的任何文件', 'warn'); return false; }
     const bad = [];
     let ok = 0;
     for (const res of r.results || []) {
-      if (res.ok) { ok++; log(`${res.name}${res.modName ? '（' + res.modName + '）' : ''}${res.compat ? ' 适配 ' + res.compat : ''} → ${installedText(res.installed)}`, 'ok'); if (res.profileBackup) log(res.profileBackup, 'info'); }
+      if (res.ok) { if (wroteAny(res.installed)) ok++; log(`${res.name}${res.modName ? '（' + res.modName + '）' : ''}${res.compat ? ' 适配 ' + res.compat : ''} → ${installedText(res.installed)}`, 'ok'); if (res.profileBackup) log(res.profileBackup, 'info'); }
       else if (res.compatMismatch) { bad.push(res.name); log(`${res.name}：${res.error}`, 'warn'); }
       else log(`${res.name}：${res.error}${res.topEntries?.length ? '（压缩包顶层：' + res.topEntries.join('、') + '）' : ''}`, 'err');
     }
@@ -524,7 +568,7 @@ async function downloadByUrl({ url, mode, targets, autoInstall, onProg }) {
   onProg('正在解析链接并下载…（进度见下方下载任务）');
   watchDownloads();
   const job = await post('/api/prep/download-url', { url, mode, targets, autoInstall });
-  return watchJob(job.jobId, onProg);
+  return resumeInstall(await watchJob(job.jobId, onProg), targets);
 }
 async function watchJob(id, onProg) {
   for (;;) {
@@ -635,18 +679,25 @@ on('inst-go', async () => {
   if (!targets.length || I.busy) return;
   I.busy = true; I.err = ''; drawDlg(d);
   try {
+    const body = { uploadId: I.up.uploadId, targets, name: I.name.trim(), archive: I.archive, force: I.force, ...(I.link ? { forgeId: I.link.id, forgeName: I.link.name, forgeFile: I.link.file || '', forgeVersion: I.link.version } : {}) };
+    const cancelled = () => { I.busy = false; drawDlg(d); log('已取消安装，没有改动这个模组涉及的任何文件', 'warn'); };
     if (I.deps.length && I.depsOn) {
+      const c = await precheckConflicts('/api/install', body);
+      if (c === null) { cancelled(); return; }
+      body.onConflict = c;
       const failed = await installDepsSequential(I.deps.map(dep => ({ dep, parent: { id: I.up.forge.id, name: I.up.forge.name } })), targets);
       I.deps = [];
       if (failed.length) { I.busy = false; drawDlg(d); if (!await ask({ title: '有前置没有装上', text: '仍要继续安装这个模组吗？', list: failed.map(x => x.name), ok: '继续安装' })) return; I.busy = true; drawDlg(d); }
     }
-    const r = await post('/api/install', { uploadId: I.up.uploadId, targets, name: I.name.trim(), archive: I.archive, force: I.force, ...(I.link ? { forgeId: I.link.id, forgeName: I.link.name, forgeFile: I.link.file || '', forgeVersion: I.link.version } : {}) });
+    const r = await installAsking('/api/install', body);
+    if (r.cancelled) { cancelled(); return; }
     if (I.link) await post('/api/links/auto', { id: I.link.id, on: !!I.link.auto }).catch(e => log('保存自动更新设置失败：' + e.message, 'warn'));
     for (const x of r.results || []) log(`${I.archive} → ${sideLabel(x.project)}：写入 ${x.filesWritten} 个文件${x.skippedServer ? SKIPPED_SERVER_NOTE : ''}${x.serverKeys?.length ? ' | 服务端：' + x.serverKeys.join('、') : ''}${x.clientKeys?.length ? ' | 客户端：' + x.clientKeys.join('、') : ''}${x.note ? ' | ' + x.note : ''}`, 'ok');
     if (r.profileBackup) log(r.profileBackup, 'info');
     I.busy = false;
     closeDlg(d, 'done');
-    toast(`已安装 ${I.name} 到${targets.map(sideLabel).join('和')}`, { act: '查看', run: () => { MU.sub = 'inst'; MU.q = I.name; go('mods'); rerender('mods'); } });
+    if (!wroteAny(r.results)) toast(`${I.name} 没有安装：文件都被跳过`, { k: 'warn' });
+    else toast(`已安装 ${I.name} 到${targets.map(sideLabel).join('和')}`, { act: '查看', run: () => { MU.sub = 'inst'; MU.q = I.name; go('mods'); rerender('mods'); } });
     await refreshMods();
   } catch (e) {
     I.busy = false;

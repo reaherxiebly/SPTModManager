@@ -97,9 +97,13 @@ async function connect(port) {
   const ws = new WebSocket(page.webSocketDebuggerUrl), wait = new Map(); let id = 0;
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('连不上调试端口')); });
   ws.onmessage = e => { const m = JSON.parse(e.data); wait.get(m.id)?.(m); wait.delete(m.id); };
+  const evaluate = params => new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params })); });
+  // 刚启动时页面可能还在加载，等脚本都就位
+  for (let i = 0; i < 100; i++) { if ((await evaluate({ expression: "typeof AC === 'object' && document.readyState === 'complete'" })).result?.result?.value) break; await sleep(100); }
   return async body => {
     const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ') + '｜' + (AC.err || '')); }; const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }; ${body} })()`;
-    const m = await new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); });
+    const m = await evaluate({ expression, awaitPromise: true, returnByValue: true });
+    if (m.error) throw new Error(m.error.message);
     const bad = m.result?.exceptionDetails; if (bad) throw new Error(bad.exception?.description?.split('\n')[0] || bad.text);
     return m.result?.result?.value;
   };
