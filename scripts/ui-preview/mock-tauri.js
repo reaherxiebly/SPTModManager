@@ -98,6 +98,10 @@
     },
     list_archives: () => ({ dir: state.archiveDir, files: archives }),
     archives_status: () => ({ statuses: {} }),
+    // AI 助手没启用、没有标签和译文时的样子
+    ai_config: () => ({ enabled: false, providers: [] }),
+    mod_tags: () => ({ tags: [], mods: [] }),
+    translations: () => ({}),
     analyze_archive: ({ body }) => analysis(body.name),
     forge_spt_versions: () => ({ versions: ['4.1.6', '4.1.5', '4.1.4', '4.1.3', '4.0.14', '4.0.13'], forgeListed: ['4.1.6', '4.1.5', '4.1.4', '4.1.3', '4.0.14', '4.0.13'] }),
     forge_categories: () => ({ categories: [{ id: 1, title: 'AI' }, { id: 2, title: 'Gameplay' }, { id: 3, title: 'Graphics' }] }),
