@@ -2548,6 +2548,46 @@ pub async fn append_client_log(body: Value) -> AppResult<Value> {
     Ok(json!({ "ok": true, "written": written }))
 }
 
+// ---------------------------------------------------------------- 档案备份
+
+/// 某个端的档案备份列表。
+#[tauri::command]
+pub async fn profile_backups(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, if project.is_empty() { "main" } else { &project })?;
+    let profiles = crate::profile_backup::profiles_dir(Path::new(&target.path));
+    Ok(json!({
+        "project": target.id,
+        "hasServer": profiles.is_some(),
+        "backups": crate::profile_backup::list(&state.paths, &target.id).await,
+    }))
+}
+
+/// 用一份备份覆盖某个端的当前档案（服务端须已关闭，覆盖前自动再备份一次）。
+#[tauri::command]
+pub async fn restore_profile_backup(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, body.get("project").and_then(Value::as_str).unwrap_or("main"))?;
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    crate::profile_backup::restore(&state.paths, &target.id, Path::new(&target.path), id).await
+}
+
+/// 在资源管理器中打开某个端的档案备份目录。
+#[tauri::command]
+pub async fn open_profile_backup_dir(state: tauri::State<'_, AppState>, project: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let target = require_project(&config, if project.is_empty() { "main" } else { &project })?;
+    let dir = crate::profile_backup::backup_root(&state.paths, &target.id);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| AppError::new(format!("创建备份目录失败: {e}")))?;
+    std::process::Command::new("explorer.exe")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| AppError::new(format!("打开备份目录失败: {e}")))?;
+    Ok(json!({ "ok": true, "path": dir.to_string_lossy() }))
+}
+
 /// 在资源管理器中打开本地应用日志目录。
 #[tauri::command]
 pub async fn open_log_dir(state: tauri::State<'_, AppState>) -> AppResult<Value> {

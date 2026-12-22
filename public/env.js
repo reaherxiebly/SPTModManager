@@ -504,7 +504,7 @@ ENTER.setup = opts => { if (opts?.method) SU.way = { existing: 'have', manual: '
 
 // ---------------- 设置 ----------------
 const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc: 'dir' };
-const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['gfx', '画面'], ['net', '网络与下载'], ['log', '日志与上报'], ['look', '外观']];
+const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
   const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录', archiveDir: '选择模组压缩包目录' }[k];
@@ -535,6 +535,47 @@ on('net-save', async () => {
 });
 on('log-dir', async () => { try { const r = await post('/api/logs/open-dir', {}); log('已打开日志目录：' + (r.path || ''), 'info'); } catch (e) { log('打开日志目录失败：' + e.message, 'err'); } });
 on('look', el => setLook(el.dataset.k, el.dataset.v));
+// 档案备份：装、卸服务端模组前自动备份，这里列出并恢复
+const BAK = { main: null, headless: null, err: {}, busy: false };
+const bakLabel = p => (p === 'headless' ? 'Fika 端' : '主端');
+async function loadBackups() {
+  for (const p of ['main', ...(hasFika() ? ['headless'] : [])]) {
+    try { BAK[p] = await api('/api/profile-backups?project=' + p); BAK.err[p] = ''; }
+    catch (e) { BAK[p] = null; BAK.err[p] = e.message; }
+  }
+  rerender('set'); redrawDlgs();
+}
+const bakRow = p => {
+  const b = BAK[p], list = b?.backups || [], last = list[0];
+  const info = BAK.err[p] ? `<span class="bad">${esc(BAK.err[p])}</span>`
+    : !b ? '读取中…'
+    : !b.hasServer ? '这个端没有服务端，没有档案需要备份'
+    : !last ? '还没有备份。装、卸服务端模组前会自动备份'
+    : `最近一次 ${esc(fmtDate(last.createdAt))}（${esc(last.reason)}），共 <span class="num">${list.length}</span> 份`;
+  return `<div class="opt"><div><b>${bakLabel(p)}</b><small>${info}</small></div><button type="button" class="btn sm" data-act="bak-list" data-p="${p}"${attr('disabled', !last)}>恢复…</button><button type="button" class="btn sm gho" data-act="bak-dir" data-p="${p}">打开目录</button></div>`;
+};
+on('bak-dir', async el => { try { const r = await post('/api/profile-backups/open-dir', { project: el.dataset.p }); log('已打开档案备份目录：' + (r.path || ''), 'info'); } catch (e) { log('打开档案备份目录失败：' + e.message, 'err'); } });
+on('bak-list', el => {
+  const p = el.dataset.p;
+  openDlg({
+    cls: 'w', busy: () => BAK.busy,
+    render: () => `${dlgHead(`恢复${bakLabel(p)}档案`, '恢复前请先关闭服务端。当前档案会先自动备份一份，恢复错了还能换回来')}<div class="db"><ul class="pan mini">${(BAK[p]?.backups || []).map(b => `<li data-key="${esc(b.id)}"><span class="wrap">${esc(fmtDate(b.createdAt))} · ${esc(b.reason)} · <span class="num">${b.files}</span> 个档案</span><button type="button" class="btn sm" data-act="bak-restore" data-p="${p}" data-id="${esc(b.id)}"${attr('disabled', BAK.busy)}>恢复</button></li>`).join('') || '<li class="dim">没有备份</li>'}</ul></div><footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x" data-af>关闭</button></span></footer>`,
+  });
+});
+on('bak-restore', async el => {
+  const p = el.dataset.p, b = (BAK[p]?.backups || []).find(x => x.id === el.dataset.id);
+  if (!b || BAK.busy) return;
+  const ok = await ask({ title: '用这份备份覆盖当前档案？', text: `${fmtDate(b.createdAt)}（${b.reason}）的 ${b.files} 个档案会覆盖${bakLabel(p)}现在的同名档案。`, note: '覆盖前会先把当前档案备份一份。备份里没有的档案文件不会被删除。', ok: '恢复', danger: true });
+  if (!ok) return;
+  BAK.busy = true; redrawDlgs();
+  try {
+    const r = await post('/api/profile-backups/restore', { project: p, id: b.id });
+    log(`已恢复${bakLabel(p)}的 ${r.restored} 个档案${r.safety ? '，恢复前的档案备份在 ' + r.safety : ''}${r.kept?.length ? `；备份里没有的 ${r.kept.length} 个档案保持不变` : ''}`, 'ok');
+    toast(`已恢复${bakLabel(p)}档案`);
+    BAK.busy = false; closeDlg(topDlg());
+  } catch (e) { log('恢复档案失败：' + e.message, 'err'); }
+  finally { BAK.busy = false; await loadBackups(); }
+});
 R.set = function renderSet() {
   const el = $('#scr-set');
   if (!D.state) return;
@@ -555,6 +596,7 @@ R.set = function renderSet() {
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${cur && newest && cmpVer(newest.version.split('.').map(Number), cur.split('.').map(Number)) > 0 ? `有新版本 <span class="num">${esc(newest.version)}</span>${seriesOf(newest.version) === seriesOf(cur) ? '，同系列内升级' : '，跨系列需要全新安装'}` : '安装新版本、换一个目录，或检查运行库'}</small></div><button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
   <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
+  <section id="set-bak" aria-labelledby="h-bak"><h2 id="h-bak">档案备份</h2><div class="pan">${bakRow('main')}${F ? bakRow('headless') : ''}</div></section>
   <section id="set-gfx" aria-labelledby="h-gfx"><h2 id="h-gfx">画面</h2><div class="pan">
   <div class="opt"><div><b>显示模式</b><small>选择后立即写入，下次启动主端生效，优先于快照</small></div>${sel('SEX.disp', [['', '跟随游戏内设置'], ['fullscreen', '独占全屏'], ['borderless', '无边框窗口化'], ['windowed', '窗口化']], s.displayMode || '', '显示模式')}</div>
   <div class="opt"><div><b>画面设置快照</b><small>退出游戏时自动保存画质、音量、语言等设置；${F ? '启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动' : '设置了 Fika 端时，启动主端前会自动恢复'}</small></div><span class="dim">${s.prefsSnapshot ? `已保存 <span class="num">${s.prefsSnapshot.keys}</span> 项` : '还没有快照'}</span><button type="button" class="btn sm" data-act="set-snap"${attr('disabled', SE.sb)}>${SE.sb ? '<span class="spin"></span>' : ''}立即保存</button></div></div></section>
@@ -582,7 +624,7 @@ R.set = function renderSet() {
     });
   }
 };
-ENTER.set = () => { if (!SU.rt) loadRuntimes(); };
+ENTER.set = () => { if (!SU.rt) loadRuntimes(); loadBackups(); };
 
 // ---------------- 上报问题 ----------------
 const RP_CATS = [['startup', '启动或闪退'], ['mods', '模组'], ['install', '安装 SPT'], ['fika', '联机'], ['download', '下载或网络'], ['localization', '汉化'], ['ui', '其他']];
