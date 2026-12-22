@@ -9,6 +9,7 @@ use crate::config::{list_projects, Config, Project};
 use crate::detect::{detect_project, ModRow};
 use crate::error::{AppError, AppResult};
 use crate::forge::{forge_data, sort_forge_versions, urlencode, Forge};
+use crate::conflicts::OnConflict;
 use crate::forge_ops::perform_forge_install_each;
 use crate::github::{self, GitHub};
 use crate::library::Library;
@@ -655,7 +656,8 @@ pub async fn update(
             Some(link) if id.forge_id().is_none() => github.update(paths, config, library, link, version, targets).await?,
             _ => {
                 let targets: Vec<(Project, Option<&str>)> = targets.into_iter().map(|t| (t.project, t.only)).collect();
-                perform_forge_install_each(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra).await?
+                perform_forge_install_each(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra, Some(OnConflict::Overwrite))
+                    .await?
             }
         };
         if result["ok"] != json!(true) {
@@ -1138,7 +1140,7 @@ mod flow_tests {
         env.downloaded("1.0.0", &[("BepInEx/plugins/Demo/Demo.dll", CLIENT)]).await;
         let main = [env.project("main")];
         crate::forge_ops::perform_forge_install(
-            &env.paths, &env.config, &env.forge, &env.library, "77", "1.0.0", &main, false, &json!({ "forgeName": "Demo Mod" }),
+            &env.paths, &env.config, &env.forge, &env.library, "77", "1.0.0", &main, false, &json!({ "forgeName": "Demo Mod" }), None,
         )
         .await
         .unwrap();
@@ -1298,7 +1300,7 @@ mod flow_tests {
             let (env, files) = (&env, &files);
             async move {
                 let main = [env.project("main")];
-                env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", files, &main, force).await.unwrap()
+                env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", files, &main, force, None).await.unwrap()
             }
         };
         let done = install(false).await;
@@ -1319,5 +1321,37 @@ mod flow_tests {
         // 改成从 Forge 更新：只留一个来源
         links::link(&env.paths, &[env.target("headless", "client", "Demo")], &demo("1.0.0")).await.unwrap();
         assert_eq!(env.link_of("headless", "client", "Demo").await.unwrap(), demo("1.0.0"));
+    }
+
+    /// 从 GitHub 下载安装也先问：有一个文件冲突时，一起选的其他文件也还不能写
+    #[tokio::test]
+    async fn github_files_ask_before_touching_other_mods() {
+        let env = Env::new("askfirst").await;
+        env.fetched("Demo-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Demo.dll", CLIENT)]).await;
+        env.fetched("DemoFikaSync-1.2.0.zip", "1.2.0", &[("BepInEx/plugins/Demo/Fika.dll", CLIENT)]).await;
+        const TAKEN: &str = r"BepInEx\plugins\Demo\Fika.dll";
+        put(&env.dir("main"), TAKEN, b"from other mod");
+        write_json_atomic(
+            &env.paths.manifest_dir("main").join("other.json"),
+            &json!({ "id": "other", "name": "另一个模组", "files": [TAKEN], "projectPath": env.dir("main").to_string_lossy() }),
+        )
+        .await
+        .unwrap();
+        let files = ["Demo-1.2.0.zip".to_string(), "DemoFikaSync-1.2.0.zip".to_string()];
+        let main = [env.project("main")];
+        let install = |choice| {
+            env.github.download_files(&env.paths, &env.config, &env.library, "Owner/Demo-Mod", "v1.2.0", &files, &main, false, choice)
+        };
+        let asked = install(None).await.unwrap();
+        assert_eq!((&asked["results"], &asked["conflicts"][0]["files"]), (&json!([]), &json!([TAKEN])), "{asked}");
+        assert!(!env.dir("main").join(r"BepInEx\plugins\Demo\Demo.dll").exists());
+
+        let done = install(Some(OnConflict::Skip)).await.unwrap();
+        assert_eq!(done["results"][0]["ok"], json!(true), "{done}");
+        assert!(env.dir("main").join(r"BepInEx\plugins\Demo\Demo.dll").exists());
+        assert_eq!(std::fs::read(env.dir("main").join(TAKEN)).unwrap(), b"from other mod");
+        // 同一个来源再装一次，不算和别的模组冲突
+        let again = install(None).await.unwrap();
+        assert_eq!(again["conflicts"].as_array().map(|g| g.iter().all(|c| c["owner"] == json!("另一个模组"))), Some(true));
     }
 }

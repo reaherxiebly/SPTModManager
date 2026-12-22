@@ -124,13 +124,18 @@ async function ghDownload(o) {
   log(`正在从 GitHub 下载 ${name}：${o.files.map(f => f.name).join('、')}`);
   watchDownloads();
   let list;
-  try { list = (await post('/api/github/download', { repo: o.repo, tag: o.tag, files: o.files.map(f => f.name), targets: o.targets, install: inst, force: !!o.force })).results || []; }
+  try {
+    const r = await installAsking('/api/github/download', { repo: o.repo, tag: o.tag, files: o.files.map(f => f.name), targets: o.targets, install: inst, force: !!o.force, onConflict: o.onConflict });
+    if (r.cancelled) { log(`已取消安装 ${name}，没有改动任何文件，下载的文件保留在压缩包目录`, 'warn'); await loadArchives(); rerender('mods'); return; }
+    list = r.results || [];
+  }
   catch (e) { log(`从 GitHub 下载 ${name} 失败：${e.message}`, 'err'); return; }
   const good = list.filter(r => r.ok), odd = list.filter(r => r.compatMismatch);
   for (const r of good) log(inst ? `${r.modName || r.file} ${o.version} 下载并安装完成 → ${installedText(r.installed)}` : `${r.reused ? '已复用本地文件' : '下载完成'}：${r.file}`, 'ok');
   for (const r of list) if (r.profileBackup) log(r.profileBackup, 'info');
   for (const r of list) if (!r.ok && !r.compatMismatch) log(`${r.file} ${inst ? '没有装上' : '下载失败'}：${r.error}`, 'err');
-  if (good.length) {
+  if (inst && good.length && !good.some(r => wroteAny(r.installed))) toast(`${good[0].modName || good[0].file} 没有安装：文件都被跳过`, { k: 'warn' });
+  else if (good.length) {
     const t = good[0].modName || good[0].file;
     toast(inst ? `已安装 ${t} ${o.version} 到${o.targets.map(sideLabel).join('和')}` : `已下载 ${good.length > 1 ? good.length + ' 个文件' : good[0].file}`, { act: '查看', run: () => { MU.sub = inst ? 'inst' : 'arc'; MU.q = inst ? t : ''; go('mods'); rerender('mods'); } });
   }
