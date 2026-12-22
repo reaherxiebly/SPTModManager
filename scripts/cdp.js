@@ -1,7 +1,7 @@
 'use strict';
-// capture-screenshots.js 与 verify-2.9.0.js 共用：通过 WebView2 远程调试端口（CDP）连接管理器页面。
+// 界面脚本（smoke-ui、smoke-flows、verify-2.9.0、capture-screenshots）共用：通过 WebView2 远程调试端口（CDP）连接管理器页面。
 // 端口默认 9222，可用环境变量 SPT_MM_CDP_PORT 改成别的（9222 常被开了远程调试的 Chrome 占用）。
-// 只连接地址是 tauri.localhost 的页面，并且要求应用用的是独立的测试数据目录（见 requireTestDataDir）。
+// 只连接地址是 tauri.localhost 的页面；会改配置的脚本还要先调用 requireTestDataDir，确认应用用的是独立的测试数据目录。
 const http = require('http');
 const crypto = require('crypto');
 const net = require('net');
@@ -74,7 +74,7 @@ async function openApp() {
   let targets;
   try { targets = await getJson('/json/list'); }
   catch (e) { throw new Error(`连不上 127.0.0.1:${PORT} 的远程调试端口（${e.message}）。先按 docs/DEVELOPMENT.md「测试环境」启动应用`); }
-  const page = targets.find(t => t.type === 'page' && /^(https?:\/\/tauri\.localhost|tauri:\/\/localhost)/i.test(t.url || ''));
+  const page = targets.find(t => t.type === 'page' && /^(https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?=[:/]|$)/i.test(t.url || ''));
   if (!page) throw new Error(`端口 ${PORT} 上没有管理器页面（tauri.localhost），只找到：${targets.map(t => t.url).join(', ').slice(0, 300) || '(无)'}`);
   const { socket, rest } = await connect(page.webSocketDebuggerUrl);
   let id = 0;
@@ -82,12 +82,17 @@ async function openApp() {
   const events = [];
   createReader(socket, rest, raw => {
     const msg = JSON.parse(raw);
-    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id).resolve(msg); pending.delete(msg.id); }
     else if (msg.method) events.push(msg);
   });
-  const send = (method, params) => new Promise(resolve => {
+  // 应用中途退出时让等待中的调用报错；否则 Node 会因为没有待办事件而以退出码 0 结束，看起来像通过
+  let closed = false;
+  const lost = () => new Error('与管理器页面的连接已断开，应用可能已退出');
+  socket.on('close', () => { closed = true; for (const p of pending.values()) p.reject(lost()); pending.clear(); });
+  const send = (method, params) => new Promise((resolve, reject) => {
+    if (closed) return reject(lost());
     const callId = ++id;
-    pending.set(callId, resolve);
+    pending.set(callId, { resolve, reject });
     socket.write(encodeFrame(JSON.stringify({ id: callId, method, params: params || {} })));
   });
   /** 在页面全局作用域求值（能读到各模块顶层的 const，如 D、MU、LB）；异常时返回 { __error } */
