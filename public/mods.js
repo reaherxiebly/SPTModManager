@@ -326,7 +326,8 @@ on('ed-save', async () => {
 });
 on('mod-ver', el => { const it = D.unified.find(x => x.id === el.dataset.id); if (it?.link && isGh(it.link.id)) return openGet(it.link.name, { key: it.link.id }); if (it?.forgeId) openForgeFromMods(it.forgeId); });
 on('forge-web', async el => {
-  try { const r = await api('/api/forge/mod?id=' + encodeURIComponent(el.dataset.fid)); if (r.mod?.detailUrl) await post('/api/open-external', { url: r.mod.detailUrl }); }
+  // 搜索结果里带着页面地址，直接打开；没有时按编号查
+  try { const url = el.dataset.url || (await api('/api/forge/mod?id=' + encodeURIComponent(el.dataset.fid))).mod?.detailUrl; if (url) await post('/api/open-external', { url }); }
   catch (e) { log('打开 Forge 页面失败：' + e.message, 'err'); }
 });
 on('mods-refresh', async () => { MU.reloading = true; rerender('mods'); await refreshMods(); MU.reloading = false; rerender('mods'); toast('列表已刷新'); autoAnalyzeAll(); });

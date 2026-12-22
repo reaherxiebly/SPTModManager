@@ -727,19 +727,20 @@ pub async fn search(forge: &Arc<Forge>, text: &str) -> AppResult<Value> {
         None => format!("/mods?query={}&per_page=8", urlencode(text)),
     };
     let value = forge.get(&query, 600_000).await?;
-    let results: Vec<Value> = forge_data(&value)
-        .iter()
-        .map(|m| {
-            json!({
-                "id": m.get("id"),
-                "name": m.get("name"),
-                "author": m.pointer("/owner/name").cloned().unwrap_or(json!("")),
-                "downloads": m.get("downloads").cloned().unwrap_or(json!(0)),
-                "thumbnail": m.get("thumbnail").cloned().unwrap_or(json!("")),
-            })
-        })
-        .collect();
+    let results: Vec<Value> = forge_data(&value).iter().map(search_row).collect();
     Ok(json!({ "results": results }))
+}
+
+/// 搜索结果的一行。`detailUrl` 是它在 Forge 上的页面，Forge 没给时为空。
+fn search_row(m: &Value) -> Value {
+    json!({
+        "id": m.get("id"),
+        "name": m.get("name"),
+        "author": m.pointer("/owner/name").cloned().unwrap_or(json!("")),
+        "downloads": m.get("downloads").cloned().unwrap_or(json!(0)),
+        "thumbnail": m.get("thumbnail").cloned().unwrap_or(json!("")),
+        "detailUrl": m.get("detail_url").and_then(Value::as_str).unwrap_or(""),
+    })
 }
 
 fn mod_id_in(text: &str) -> Option<u64> {
@@ -751,6 +752,16 @@ fn mod_id_in(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_rows_carry_the_mod_page() {
+        let url = "https://sp-mod.com/mod/791/sain";
+        let row = search_row(&json!({ "id": 791, "name": "SAIN", "owner": { "name": "Solarint" }, "downloads": 5, "detail_url": url }));
+        assert_eq!((row["id"].as_u64(), row["author"].as_str(), row["detailUrl"].as_str()), (Some(791), Some("Solarint"), Some(url)));
+        for m in [json!({ "id": 1 }), json!({ "id": 1, "detail_url": null })] {
+            assert_eq!(search_row(&m)["detailUrl"], "");
+        }
+    }
 
     fn release(version: &str, constraint: &str, day: u32) -> Release {
         Release {

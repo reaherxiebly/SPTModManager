@@ -71,11 +71,16 @@
       ok('标题', txt('.dlg h2') + ' / ' + txt('.dlg .dh p'));
       ok('版本已自动选好', LK.ver === '1.2.0' && /和识别到的版本 1.2.0 一致/.test(txt('.dlg .db')));
       ok('预选单选框', $('.lkl input:checked')?.dataset.id === '8');
+      const web = () => { const b = $('.lkl [data-act=forge-web]'), n = calls('open_external').length, p = LK.pick?.id; b.click(); return w(() => calls('open_external').length > n).then(r => r && LK.pick?.id === p && calls('open_external').at(-1).url); };
+      ok('每条结果都能打开网页', $$('.lkl .lkr').length === $$('.lkl [data-act=forge-web]').length);
+      ok('打开网页不改变选择', /\/mod\/\d+$/.test(await web()));
       ok('没有警告', !/名称对不上/.test(txt('.dlg')));
       set($('[data-bind="LK.q"]'), 'https://forge.sp-tarkov.com/mod/55/raid-timer-plus');
       ok('粘贴链接', await w(() => !LK.load && LK.rows?.length === 1 && LK.rows[0].id === 55));
       ok('换搜索后取消原来的选择', !LK.pick && $('[data-act=lk-ok]').disabled);
-      await w(() => $('.lkl input')?.dataset.id === '55'); $('.lkl input').click(); await w(() => LK.vs && LK.pick);
+      await w(() => $('.lkl input')?.dataset.id === '55');
+      ok('结果里没有地址时按编号查', await web() === 'https://forge.sp-tarkov.com/mod/55' && !LK.pick);
+      $('.lkl input').click(); await w(() => LK.vs && LK.pick);
       ok('名称对不上时警告', /名称对不上/.test(txt('.dlg')));
       ok('版本要自己选', /没有识别出能对上的版本号/.test(txt('.dlg')) && $('[data-act=lk-ok]').disabled);
       set($('[data-bind="LK.q"]'), 'waypoints'); await w(() => !LK.load && $('.lkl input')?.dataset.id === '8');
