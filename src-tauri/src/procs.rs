@@ -6,7 +6,9 @@ use crate::util::win_key;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, BOOL, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
     PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -170,9 +172,23 @@ fn is_suspended(pid: u32) -> bool {
     }
 }
 
-/// 列出受管理的进程。
+/// 一次进程扫描的结果。
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub rows: Vec<ProcRow>,
+    /// 正在运行、但读不到完整路径的受管理进程名（例如由其他用户启动、没有权限查询）
+    pub unreadable: Vec<String>,
+}
+
+/// 列出受管理的进程；读不到路径的进程不在其中。
 pub fn list_processes() -> AppResult<Vec<ProcRow>> {
+    Ok(scan_processes()?.rows)
+}
+
+/// 扫描受管理的进程，读不到路径的单独列出，供必须确认“确实没在运行”的操作使用。
+pub fn scan_processes() -> AppResult<Scan> {
     let mut rows = Vec::new();
+    let mut unreadable = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
             .map_err(|e| AppError::new(format!("进程枚举失败: {e}")))?;
@@ -192,17 +208,24 @@ pub fn list_processes() -> AppResult<Vec<ProcRow>> {
                 if WATCHED_EXES.iter().any(|watched| watched.eq_ignore_ascii_case(&name)) {
                     let pid = entry.th32ProcessID;
                     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-                    if let Ok(handle) = handle {
-                        if let (Some(exe), Some(ticks)) = (process_image(handle), process_times(handle)) {
-                            rows.push(ProcRow {
-                                pid,
-                                parent_pid: entry.th32ParentProcessID,
-                                exe,
-                                start_ticks: ticks.to_string(),
-                                suspended: is_suspended(pid),
-                            });
+                    match handle {
+                        Ok(handle) => {
+                            if let (Some(exe), Some(ticks)) = (process_image(handle), process_times(handle)) {
+                                rows.push(ProcRow {
+                                    pid,
+                                    parent_pid: entry.th32ParentProcessID,
+                                    exe,
+                                    start_ticks: ticks.to_string(),
+                                    suspended: is_suspended(pid),
+                                });
+                            } else {
+                                unreadable.push(name);
+                            }
+                            let _ = CloseHandle(handle);
                         }
-                        let _ = CloseHandle(handle);
+                        // 扫描期间已经退出的进程不算
+                        Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => {}
+                        Err(_) => unreadable.push(name),
                     }
                 }
                 if Process32NextW(snapshot, &mut entry).is_err() {
@@ -212,7 +235,7 @@ pub fn list_processes() -> AppResult<Vec<ProcRow>> {
         }
         let _ = CloseHandle(snapshot);
     }
-    Ok(rows)
+    Ok(Scan { rows, unreadable })
 }
 
 /// 按配置目录归类进程；只保留可核验（PID/路径/创建时间齐全）的项。
