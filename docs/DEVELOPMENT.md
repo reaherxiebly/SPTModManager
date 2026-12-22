@@ -201,7 +201,29 @@ powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 
 ## 测试环境
 
-运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。`scripts/smoke-updates.js` 会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`scripts/smoke-ui.js` 已按 v2.21.0 的新界面更新；`scripts/capture-screenshots.js` 和 `scripts/verify-2.9.0.js` 仍按旧界面的页面结构编写，用于新界面前需要改写。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+运行界面测试或截图脚本前，请设置独立的 `SPT_MM_DATA_DIR` 和 `WEBVIEW2_USER_DATA_FOLDER`。演示脚本会更改应用配置，请仅使用测试目录与合成数据。可选的 FilmLook 压缩包测试通过环境变量 `SPT_MM_TEST_FILMLOOK_ARCHIVE` 指定测试文件。
+
+界面脚本通过 WebView2 远程调试端口驱动应用。先用测试目录启动 debug 版：
+
+```powershell
+$env:SPT_MM_DATA_DIR = "$PWD\.work\test-data"
+$env:WEBVIEW2_USER_DATA_FOLDER = "$PWD\.work\test-webview"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+.\src-tauri\target\debug\spt-mod-manager.exe
+```
+
+再在另一个终端运行脚本：
+
+| 脚本 | 作用 |
+|---|---|
+| `scripts/smoke-ui.js` | 检查页面、桥接与各接口是否正常，列出控制台错误；只读取，不改配置 |
+| `scripts/smoke-flows.js` | 检查配置、模组扫描、压缩包分析安装、启停和卸载。先运行 `scripts\make-fixtures.ps1`，再把 `.work\smoke\SmokeMod-spt4.1.5.zip` 复制到应用的模组压缩包目录 |
+| `scripts/verify-2.9.0.js` | 在 `.work\verify-2.9.0\env` 生成两个游戏目录和 10 个模组压缩包，检查服务端模组名称解析、压缩包批量操作栏与布局、Forge 缩略图代理和控制台错误，截图留在 `.work\verify-2.9.0` |
+| `scripts/capture-screenshots.js` | 先运行 `make-demo-env.ps1` 重建 `.work\demo`，再截 README 引用的 8 张 `docs/images/ui-*.png`（1460×950，2 倍像素，浅色主题，关闭动画）。`SPT_MM_SHOT_DIR` 可以改输出目录，试跑时避免覆盖文档配图 |
+
+这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
+
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。
 
 ## 版本历史
 
