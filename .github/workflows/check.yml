@@ -30,6 +30,9 @@ jobs:
       - name: 界面脚本语法
         run: node scripts/check-ui.js
 
+      - name: 功能与画板对照表
+        run: node scripts/check-design.js
+
       # .cargo/config.toml 把 crates.io 换成国内 rsproxy 镜像，GitHub 云端直连官方源更快更稳
       - name: 使用 crates.io 官方源
         run: Remove-Item -LiteralPath .cargo/config.toml -Force -ErrorAction SilentlyContinue

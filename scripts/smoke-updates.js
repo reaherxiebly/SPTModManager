@@ -1,0 +1,174 @@
+'use strict';
+// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 安装时关联 → 自动更新」，再核对磁盘上的结果。
+// 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
+//
+//   npm run build:debug -- --no-bundle
+//   node scripts/smoke-updates.js [程序路径]
+//
+// 游戏目录、数据目录、浏览器目录都建在系统临时目录里，Forge 换成本机的假接口，不联网，结束后全部删掉。
+// 管理器同时只能开一个：运行前先关掉正在用的管理器。
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+const { spawn, execFileSync } = require('child_process');
+
+const exe = path.resolve(process.argv[2] || path.join(__dirname, '..', 'src-tauri', 'target', 'debug', 'spt-mod-manager.exe'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spt-smoke-updates-'));
+const at = (...p) => path.join(root, ...p);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+const ok = (name, pass, detail = '') => { results.push(!!pass); console.log(`${pass ? '通过' : '!! 没通过'}  ${name}${detail && !pass ? '：' + detail : ''}`); };
+
+// ---------------- 假的游戏目录、压缩包 ----------------
+const dll = text => Buffer.from(`MZ....BSJB....BepInEx....UnityEngine....${text}`);
+function put(file, data) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); }
+/** 只存储不压缩的 zip */
+function zip(file, entries) {
+  const parts = [], dir = []; let offset = 0;
+  for (const [name, data] of entries) {
+    const n = Buffer.from(name), h = Buffer.alloc(30), c = Buffer.alloc(46), crc = zlib.crc32(data);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x5a21, 12); h.writeUInt32LE(crc, 14); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(n.length, 26);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(0x5a21, 14); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(offset, 42);
+    parts.push(h, n, data); dir.push(c, n); offset += 30 + n.length + data.length;
+  }
+  const size = dir.reduce((s, b) => s + b.length, 0), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(offset, 16);
+  put(file, Buffer.concat([...parts, ...dir, end]));
+}
+function prepare() {
+  put(at('game', 'SPT_Runtime', 'SPT.Server.exe'), '');
+  put(at('game', 'SPT_Runtime', 'SPT_Data', 'configs', 'core.json'), '{"sptVersion":"4.1.5"}');
+  put(at('game', 'BepInEx', 'plugins', 'Demo.dll'), dll('demo 1.0.0'));
+  zip(at('downloads', 'Demo-1.1.0.zip'), [['BepInEx/plugins/Demo.dll', dll('demo 1.1.0')]]);
+  zip(at('downloads', 'HelperLib-2.0.0.zip'), [['BepInEx/plugins/HelperLib.dll', dll('helper 2.0.0')]]);
+  zip(at('downloads', 'Other-1.2.0.zip'), [['BepInEx/plugins/Other/Other.dll', dll('other 1.2.0')]]);
+  zip(at('inbox', 'Other-1.0.0.zip'), [['BepInEx/plugins/Other/Other.dll', dll('other 1.0.0')]]);
+  put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
+}
+
+// ---------------- 假的 Forge ----------------
+const version = (v, constraint, day) => ({ id: day, version: v, spt_version_constraint: constraint, content_length: 1234, description: '', fika_compatibility: 'compatible', published_at: `2026-10-${String(day).padStart(2, '0')}T00:00:00Z`, link: '' });
+const MODS = {
+  77: { name: 'Demo Mod', versions: [version('2.0.0', '~5.0.0', 9), version('1.1.0', '~4.1.0', 5), version('1.0.0', '~4.1.0', 1)] },
+  6: { name: 'Helper Lib', versions: [version('2.0.0', '~4.1.0', 3)] },
+  88: { name: 'Other Mod', versions: [version('1.2.0', '~4.1.0', 6), version('1.0.0', '~4.1.0', 2)] },
+};
+function forge(url) {
+  const u = new URL(url, 'http://x'), p = u.pathname, card = id => ({ id: Number(id), name: MODS[id].name, owner: { name: 'somebody' }, downloads: 100, detail_url: '', versions: MODS[id].versions });
+  const list = data => ({ success: true, data, meta: { current_page: 1, last_page: 1 } });
+  let m;
+  if ((m = /^\/mod\/(\d+)\/versions$/.exec(p))) return list(MODS[m[1]]?.versions || []);
+  if ((m = /^\/mod\/(\d+)$/.exec(p))) return MODS[m[1]] ? { success: true, data: card(m[1]) } : null;
+  if (p === '/mods/dependencies') return { success: true, data: { [u.searchParams.get('mods')]: u.searchParams.get('mods') === '77:1.1.0' ? [{ id: 6, name: 'Helper Lib', latest_compatible_version: MODS[6].versions[0] }] : [] } };
+  if (p === '/mods') {
+    const ids = u.searchParams.get('filter[id]'), q = (u.searchParams.get('query') || '').toLowerCase().split(/\s+/)[0];
+    return list(Object.keys(MODS).filter(id => ids ? ids.split(',').includes(id) : MODS[id].name.toLowerCase().includes(q)).map(card));
+  }
+  if (p === '/spt/versions') return list(['4.1.5', '4.1.0', '4.0.13'].map((v, i) => ({ id: i + 1, version: v })));
+  return list([]);
+}
+
+// ---------------- 连上程序的界面 ----------------
+async function connect(port) {
+  let page;
+  for (let i = 0; i < 150 && !page; i++) {
+    try { page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page' && /tauri|index/.test(t.url)); } catch { /* 还没启动好 */ }
+    if (!page) await sleep(200);
+  }
+  if (!page) throw new Error('程序没有打开调试端口。是不是已经有一个管理器在运行？');
+  const ws = new WebSocket(page.webSocketDebuggerUrl), wait = new Map(); let id = 0;
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('连不上调试端口')); });
+  ws.onmessage = e => { const m = JSON.parse(e.data); wait.get(m.id)?.(m); wait.delete(m.id); };
+  return async body => {
+    const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ')); }; ${body} })()`;
+    const m = await new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); });
+    const bad = m.result?.exceptionDetails; if (bad) throw new Error(bad.exception?.description?.split('\n')[0] || bad.text);
+    return m.result?.result?.value;
+  };
+}
+
+const text = file => { try { return fs.readFileSync(file, 'latin1'); } catch { return ''; } };
+const plugin = (...p) => text(at('game', 'BepInEx', 'plugins', ...p));
+function manifests() {
+  const out = [], walk = d => { for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.json') && out.push(JSON.parse(fs.readFileSync(path.join(d, e.name), 'utf8'))); };
+  walk(at('data', 'manifests'));
+  return out;
+}
+const manifestOf = id => manifests().find(m => m.forgeId === id);
+
+async function run(js) {
+  await js(`await until(() => D.state && D.unified.length); go('mods'); await until(() => $('.mods .tn'));`);
+
+  // 两个来源编号写法都要认：数字和字符串
+  for (const [id, v, name] of [['77', '1.1.0', 'Demo-1.1.0.zip'], ['"6"', '2.0.0', 'HelperLib-2.0.0.zip'], ['88', '1.2.0', 'Other-1.2.0.zip']]) {
+    const r = await js(`return (await post('/api/forge/link-archive', { id: ${id}, version: '${v}', name: '${name}', modName: '', force: true })).ok;`);
+    ok(`压缩包 ${name} 关联到 Forge`, r === true, JSON.stringify(r));
+  }
+
+  // 手动拷进去的模组：在界面里关联
+  await js(`$$('.mods .tn').find(x => /Demo/.test(x.textContent)).click(); (await until(() => $('.ub.q [data-act=up-quick]'))).click();
+    await until(() => DLG.length === 1 && LK.vs); const s = $('#lk-v'); s.value = '1.0.0'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true }));
+    (await until(() => { const b = $('[data-act=lk-ok]'); return !b.disabled && b; })).click(); await until(() => !DLG.length);`);
+  const links = JSON.parse(text(at('data', 'library', 'mod-links.json')) || '{}');
+  ok('手动装的模组关联后有记录', links.mods?.some(x => x.forgeId === 77 && x.version === '1.0.0'), JSON.stringify(links));
+
+  // 更新，并一起装上缺的前置
+  const asked = await js(`(await until(() => $('.ub [data-act=up-one]'))).click(); const b = await until(() => $('.dlg [data-v=with]')); const t = $('.dlg').textContent; b.click(); await until(() => UP.run); await until(() => !UP.run, 30000); return t;`);
+  ok('更新前询问缺少的前置', /Helper Lib/.test(asked), asked);
+  ok('模组文件换成新版', plugin('Demo.dll').includes('demo 1.1.0'), plugin('Demo.dll'));
+  ok('前置已装上', plugin('HelperLib.dll').includes('helper 2.0.0'));
+  ok('更新后有安装清单和来源', manifestOf(77)?.forgeVersion === '1.1.0', JSON.stringify(manifestOf(77)));
+  ok('前置记着是谁需要的', String(manifestOf(6)?.depFor?.id) === '77', JSON.stringify(manifestOf(6)?.depFor));
+
+  // 拖入压缩包，在安装确认里关联并打开自动更新
+  await js(`handleFiles([${JSON.stringify(at('inbox', 'Other-1.0.0.zip'))}]); (await until(() => $('.dlg [data-act=inst-link]'))).click(); await until(() => DLG.length === 2 && !LK.load);
+    if (!LK.pick) { const i = $('[data-bind="LK.q"]', topDlg().box); i.value = 'Other'; i.dispatchEvent(new Event('input', { bubbles: true })); (await until(() => !LK.load && $('.lkl input'))).click(); }
+    await until(() => LK.vs); await until(() => LK.ver === '1.0.0'); $('[data-change=lk-auto]').click(); await until(() => LK.auto);
+    (await until(() => { const b = $('[data-act=lk-ok]'); return !b.disabled && b; })).click(); await until(() => DLG.length === 1);
+    (await until(() => { const b = $('.dlg [data-act=inst-go]'); return !b.disabled && b; })).click(); await until(() => !DLG.length);`);
+  const other = manifestOf(88);
+  ok('安装确认里选的关联写进了清单', other?.forgeVersion === '1.0.0' && other.forgeName === 'Other Mod', JSON.stringify(manifests().map(m => [m.name, m.forgeId, m.forgeVersion])));
+  ok('自动更新开关已保存', JSON.parse(text(at('data', 'library', 'mod-links.json')) || '{}').auto?.includes(88));
+
+  // 再检查一次更新：开了自动更新的直接装好
+  await js(`await checkUpdates(); await until(() => LOGS.some(l => /Other.*已从 1\\.0\\.0 更新到 1\\.2\\.0/.test(l.m)), 30000); await until(() => !UP.run);`);
+  ok('自动更新装好了新版', plugin('Other', 'Other.dll').includes('other 1.2.0'), plugin('Other', 'Other.dll'));
+  ok('只支持 5.0 的新版没有装上', plugin('Demo.dll').includes('demo 1.1.0'));
+
+  // 再拖入同一个模组的旧版：版本对得上，沿用原来的关联
+  const kept = await js(`await until(() => D.unified.some(x => x.link?.id === 88 && x.link.version === '1.2.0')); handleFiles([${JSON.stringify(at('inbox', 'Other-1.0.0.zip'))}]); await until(() => topDlg()?.I?.link); const t = $('.dlg .dl').textContent.replace(/\\s+/g, ' ');
+    (await until(() => { const b = $('.dlg [data-act=inst-go]'); return !b.disabled && b; })).click(); await until(() => !DLG.length); return t;`);
+  ok('重装已关联的模组时沿用关联', /Other Mod 1\.0\.0/.test(kept) && manifestOf(88)?.forgeVersion === '1.0.0', kept);
+
+  // 取消关联
+  await js(`await until(() => D.unified.some(x => /Demo/.test(x.name) && x.link)); await unlinkItem(D.unified.find(x => /Demo/.test(x.name) && x.link)); await until(() => D.unified.some(x => /Demo/.test(x.name) && !x.link));`);
+  ok('取消关联后不动文件', plugin('Demo.dll').includes('demo 1.1.0') && !manifests().some(m => m.forgeId === 77 && m.forgeVersion));
+  const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
+  ok('没有错误日志', !errors, errors);
+}
+
+(async () => {
+  if (!fs.existsSync(exe)) throw new Error('找不到程序：' + exe + '。先运行 npm run build:debug -- --no-bundle');
+  prepare();
+  const server = http.createServer((req, res) => { const data = forge(req.url); res.writeHead(data ? 200 : 404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data || {})); });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const app = spawn(exe, [], {
+    stdio: 'ignore',
+    env: { ...process.env, SPT_MM_DATA_DIR: at('data'), SPT_MM_FORGE_BASE: `http://127.0.0.1:${server.address().port}`, WEBVIEW2_USER_DATA_FOLDER: at('webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+  });
+  try { await run(await connect(port)); }
+  catch (e) { ok('流程走完', false, e.message); }
+  finally {
+    // 只结束自己启动的这个进程和它的网页子进程
+    try { execFileSync('taskkill', ['/PID', String(app.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 已经退出 */ }
+    server.close(); server.closeAllConnections();
+    await sleep(800);
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.log('临时目录没删干净：' + root + '（' + e.code + '）'); }
+  }
+  const bad = results.filter(x => !x).length;
+  console.log(bad ? `有 ${bad} 项没通过` : `全部 ${results.length} 项通过`);
+  process.exit(bad ? 1 : 0);
+})().catch(e => { console.error(e.message); process.exit(1); });
