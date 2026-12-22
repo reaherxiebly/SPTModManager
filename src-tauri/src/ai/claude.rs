@@ -13,6 +13,13 @@ fn part(p: &Part) -> Value {
     }
 }
 
+/// 换过模型的对话里，工具调用的编号是别家起的，Claude 只认字母、数字、下划线和连字符。
+/// 不合格的换成由原编号算出来的；加上是第几条消息，别家重复使用的编号也能分开。
+fn safe_id(id: &str, place: usize) -> String {
+    let fine = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if fine { id.into() } else { format!("toolu_{}", &crate::util::sha256_hex(format!("{place}:{id}").as_bytes())[..24]) }
+}
+
 /// 按预算思考的旧模型：把思考强度换算成 token。
 pub fn budget_of(effort: &str) -> u64 {
     match effort {
@@ -36,12 +43,15 @@ pub fn build(req: &Req) -> Value {
             None => messages.push(json!({ "role": role, "content": blocks })),
         }
     };
-    for msg in req.messages {
+    // 最近一条带工具调用的消息的位置；原样回放的编号不能动
+    let mut place = None;
+    for (index, msg) in req.messages.iter().enumerate() {
         match msg {
             Msg::User { parts } => {
                 push("user", parts.iter().filter(|p| !matches!(p, Part::Text { text } if text.trim().is_empty())).map(part).collect())
             }
             Msg::Assistant { raw: Some(raw), .. } if raw.tag == req.tag => {
+                place = None;
                 push("assistant", raw.items.as_array().cloned().unwrap_or_default())
             }
             Msg::Assistant { text, calls, .. } => {
@@ -49,14 +59,15 @@ pub fn build(req: &Req) -> Value {
                 if !text.trim().is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
                 }
-                blocks.extend(calls.iter().map(|c| json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.args })));
+                place = Some(index);
+                blocks.extend(calls.iter().map(|c| json!({ "type": "tool_use", "id": safe_id(&c.id, index), "name": c.name, "input": c.args })));
                 push("assistant", blocks);
             }
             Msg::Tool { results } => push(
                 "user",
                 results
                     .iter()
-                    .map(|r| json!({ "type": "tool_result", "tool_use_id": r.id, "content": r.content, "is_error": r.error }))
+                    .map(|r| json!({ "type": "tool_result", "tool_use_id": place.map_or(r.id.clone(), |p| safe_id(&r.id, p)), "content": r.content, "is_error": r.error }))
                     .collect(),
             ),
         }
@@ -121,6 +132,7 @@ pub struct ClaudeReader {
     partial: Vec<String>,
     usage: Usage,
     stop: String,
+    ended: bool,
 }
 
 impl ClaudeReader {
@@ -141,7 +153,11 @@ impl ClaudeReader {
 }
 
 impl Reader for ClaudeReader {
-    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), String> {
+    fn ended(&self) -> bool {
+        self.ended || !self.stop.is_empty()
+    }
+
+    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), Refusal> {
         let index = data.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
         match data.get("type").and_then(Value::as_str).unwrap_or("") {
             "message_start" => self.usage(&data["message"]["usage"]),
@@ -201,10 +217,11 @@ impl Reader for ClaudeReader {
                     self.partial.push(String::new());
                 }
             }
-            "ping" | "content_block_stop" | "message_stop" => {}
+            "message_stop" => self.ended = true,
+            "ping" | "content_block_stop" => {}
             _ => {
-                if let Some(message) = super::http::error_text(data) {
-                    return Err(message);
+                if let Some(refusal) = super::http::refusal(data) {
+                    return Err(refusal);
                 }
             }
         }
@@ -241,6 +258,7 @@ impl Reader for ClaudeReader {
             raw: Some(Raw { tag: tag.into(), items: json!(self.blocks) }),
             usage: Some(self.usage).filter(|u| u.input + u.output > 0),
             stop: stop.into(),
+            cut: false,
         }
     }
 }

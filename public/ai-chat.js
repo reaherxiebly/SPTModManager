@@ -5,16 +5,22 @@ const AC = { id: '', title: '', msgs: [], files: [], run: null, live: null, ask:
 const AI_ROUNDS = 40;            // 一条消息最多走多少步，防止一直绕圈
 const AI_RESULT = 24000;         // 一个结果最多发给模型多少字
 const FILE_MAX = 20 * 1048576;
+/** 截断文字，不把一个表情从中间切开（半个表情没法编码，整段对话都会发不出去） */
+const clip = (s, n) => s.length > n ? s.slice(0, n).replace(/[\uD800-\uDBFF]$/, '') : s;
 
 // ---------------- Markdown：先转义再加格式，只认常用写法，链接只允许 http(s) ----------------
 function mdInline(s) {
-  const codes = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0001${codes.length - 1}\u0001`; });
-  s = esc(s)
-    .replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => `<a href="${u}" target="_blank" rel="noopener" title="${u}">${t}</a>`)
-    .replace(/(^|[\s（(：，。])(https?:\/\/[^\s<>"'，。；、）)]+)/g, (_, a, u) => `${a}<a href="${u}" target="_blank" rel="noopener">${u}</a>`)
-    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-  return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${esc(codes[i])}</code>`);
+  // 代码和链接先换成占位符，加粗、斜体就不会伸进网址里
+  const kept = [], keep = html => { kept.push(html); return `\u0001${kept.length - 1}\u0001`; };
+  const link = (u, t) => keep(`<a href="${esc(u)}" target="_blank" rel="noopener" title="${esc(u)}">${t}</a>`);
+  s = String(s).replace(/\u0001/g, '')
+    .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`))
+    .replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => link(u, esc(t)))
+    .replace(/(^|[\s（(：，。*~])(https?:\/\/[^\s<>"'`，。；、）)\u0001]+)/g, (_, a, u) => { const end = /[*~_.,;:!?]*$/.exec(u)[0]; return a + link(u.slice(0, u.length - end.length), esc(u.slice(0, u.length - end.length))) + end; });
+  s = esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  // 链接文字里可能还有代码，多换几层
+  for (let k = 0; k < 3 && s.includes('\u0001'); k++) s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i] ?? '');
+  return s;
 }
 function md(text) {
   const out = [], lines = String(text || '').replace(/\r/g, '').split('\n');
@@ -65,7 +71,7 @@ function md(text) {
 // ---------------- 消息区 ----------------
 const mdCache = new WeakMap();
 const mdOf = m => { if (!mdCache.has(m)) mdCache.set(m, md(m.text)); return mdCache.get(m); };
-const partView = p => p.type === 'text' ? esc(p.text) : p.kind === 'image' && p.data ? `<img src="data:${esc(p.mime)};base64,${p.data}" alt="${esc(p.name)}">` : `<span class="att">${ic('file')}${esc(p.name || KIND[p.kind])}</span>`;
+const partView = p => p.type === 'text' ? esc(p.text) : p.kind === 'image' && p.data ? `<img src="data:${esc(p.mime)};base64,${esc(p.data)}" alt="${esc(p.name)}">` : `<span class="att">${ic('file')}${esc(p.name || KIND[p.kind])}</span>`;
 function resultRow(r, key) {
   const st = r.state, open = AC.open.has(key), more = r.list?.length, icon = st === 'run' ? '<span class="spin dim"></span>' : st === 'ok' ? `<span class="ok" style="display:grid">${ic('chk')}</span>` : `<span class="${st === 'bad' ? 'warn' : 'dim'}" style="display:grid">${ic(st === 'bad' ? 'warn' : 'x')}</span>`;
   const inner = `${icon}<span class="wrap">${esc(r.title || r.name)}</span><span class="r wrap">${esc(st === 'run' ? '正在处理' : r.short || '')}</span>`;
@@ -75,9 +81,9 @@ function askCard(a) {
   return `<div class="mc" role="group" aria-label="需要你确认" data-key="ask"><b>${esc(a.title)}？</b>${a.list.length ? `<dl class="dl">${a.list.map(([k, v]) => `<dt>${esc(k)}</dt><dd class="wrap">${esc(v)}</dd>`).join('')}</dl>` : ''}<div class="row" style="gap:8px"><button type="button" class="btn ${a.danger ? 'dan' : 'pri'}" data-act="ac-yes" id="acYes">${esc(a.ok)}</button><button type="button" class="btn" data-act="ac-no">不要</button>${a.danger ? '' : '<button type="button" class="btn gho push" data-act="ac-all" title="这次对话里不再逐项询问，卸载和删除除外">这次对话都允许</button>'}</div></div>`;
 }
 function msgHtml(m, i) {
-  if (m.role === 'user') return `<div class="mu" data-key="m${i}">${m.parts.map(partView).join(m.parts.length > 1 ? '<br>' : '')}</div>`;
+  if (m.role === 'user') return `<div class="mu" data-key="m${i}">${m.parts.filter(p => !p.hidden).map(partView).join('<br>')}</div>`;
   if (m.role === 'assistant') {
-    const pics = (m.images || []).filter(x => x.data).map(x => `<img src="data:${esc(x.mime)};base64,${x.data}" alt="生成的图片">`).join('');
+    const pics = (m.images || []).filter(x => x.data).map(x => `<img src="data:${esc(x.mime)};base64,${esc(x.data)}" alt="生成的图片">`).join('');
     return (m.thinking ? `<div class="mt th" data-key="t${i}"><button type="button" data-act="ac-more" data-k="t${i}" aria-expanded="${AC.open.has('t' + i)}"><span class="dim">思考过程</span><span class="cv r" style="display:grid">${ic('chev', 'width:13px;height:13px')}</span></button>${fold(AC.open.has('t' + i), `<div class="tx">${esc(m.thinking.trim())}</div>`)}</div>` : '')
       + (m.text || pics ? `<div class="ma" data-key="m${i}">${mdOf(m)}${pics}</div>` : '');
   }
@@ -131,13 +137,15 @@ document.addEventListener('keydown', e => { if (e.target.id === 'acIn' && e.key 
 // ---------------- 附件 ----------------
 const kindOf = f => f.type === 'application/pdf' ? 'pdf' : ['image', 'audio', 'video'].find(k => f.type.startsWith(k + '/'));
 const readB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(new Error('读不出这个文件')); r.readAsDataURL(blob); });
-/** 大图先缩小：清晰度够用，也省不少费用 */
+/** 大图先缩小，清晰度够用也省不少费用；服务商只收 png、jpeg、webp、gif，别的格式转成 jpeg */
 async function shrink(f) {
-  if (f.size < 1048576 || !/^image\/(png|jpe?g|webp|bmp)$/.test(f.type)) return f;
-  const bmp = await createImageBitmap(f), k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return new Promise(res => c.toBlob(b => res(b || f), 'image/jpeg', .88));
+  const plain = /^image\/(png|jpeg|webp|gif)$/.test(f.type);
+  if (plain && (f.size < 1048576 || f.type === 'image/gif')) return f;
+  let bmp; try { bmp = await createImageBitmap(f); } catch { throw new Error('不支持这种图片，请转成 PNG 或 JPG'); }
+  const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('图片转换失败')), 'image/jpeg', .88));
 }
 async function addFiles(files) {
   const x = aiChatModel(); if (!x) return;
@@ -170,15 +178,31 @@ on('ac-all', () => { AC.allow = true; AC.ask?.res(true); });
 
 // ---------------- 执行一个工具 ----------------
 const STOPPED = '用户停止了，这一步没有做。';
+const dirsNow = () => `${D.state?.mainPath}|${D.state?.headlessPath}`;
+/** 有的模型会把 true 写成 "true"、把单个值写成数组，先按说明转换；转不了的返回说明 */
+function fixArgs(t, args) {
+  for (const [k, v] of Object.entries(args)) {
+    const want = t.parameters.properties[k];
+    if (!want) continue;
+    if (v === null) { delete args[k]; continue; }
+    if (want.type === 'boolean' && typeof v !== 'boolean') { if (!/^(true|false)$/i.test(String(v))) return `${k} 要写 true 或 false`; args[k] = /^true$/i.test(String(v)); }
+    else if (want.type === 'integer') { const n = Number(v); if (typeof v === 'object' || String(v).trim() === '' || !Number.isInteger(n)) return `${k} 要写整数`; args[k] = n; }
+    else if (want.type === 'array') { let list = v; if (typeof v === 'string' && /^\s*\[/.test(v)) try { list = JSON.parse(v); } catch { /* 就当成一个值 */ } args[k] = (Array.isArray(list) ? list : [list]).map(x => want.items?.type === 'integer' ? Number(x) : String(x)); }
+    else if (want.type === 'string' && typeof v !== 'string') { if (typeof v === 'object') return `${k} 要写文字`; args[k] = String(v); }
+  }
+  return '';
+}
 async function runTool(call, r, run) {
-  const t = AIT.get(call.name), done = (state, short, content, more) => { Object.assign(r, { state, short, content: typeof content === 'string' ? content : JSON.stringify(content), error: state !== 'ok' }, more); if (r.content.length > AI_RESULT) r.content = r.content.slice(0, AI_RESULT) + '…（内容太长，后面省略了，可以缩小范围再查）'; rerender('ai'); };
-  const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
+  const t = AIT.get(call.name), done = (state, short, content, more) => { Object.assign(r, { state, short, content: typeof content === 'string' ? content : JSON.stringify(content), error: state !== 'ok' }, more); if (r.content.length > AI_RESULT) r.content = clip(r.content, AI_RESULT) + '…（内容太长，后面省略了，可以缩小范围再查）'; rerender('ai'); };
+  const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? { ...call.args } : {};
   if (!t) return done('bad', '没有这个功能', `没有名为 ${call.name} 的工具`);
+  const wrong = args.__invalid === undefined ? fixArgs(t, args) : '参数不是有效的 JSON，请重新调用';
   r.title = aiToolLabel(t, args);
-  if (args.__invalid !== undefined) return done('bad', '参数写错了', '参数不是有效的 JSON，请重新调用');
-  const lack = (t.parameters.required || []).filter(k => args[k] === undefined || args[k] === '');
+  if (wrong) return done('bad', '参数写错了', wrong);
+  const lack = (t.parameters.required || []).filter(k => args[k] === undefined || (args[k] === '' && !t.allowEmpty?.includes(k)));
   if (lack.length) return done('bad', '参数不完整', `缺少参数：${lack.join('、')}`);
   try {
+    const dirs = dirsNow();
     r.state = 'run'; rerender('ai');
     const plan = t.plan ? await t.plan(args) : null;
     if (plan) r.title = aiToolLabel(t, args, plan);
@@ -190,13 +214,15 @@ async function runTool(call, r, run) {
       r.asked = plan?.title || r.title;
       if (run.stop) { r.asked = ''; return done('no', '已停止', STOPPED); }
       if (!ok) return done('no', '没有同意', '用户没有同意这个操作，没有执行。不要重复请求，问问用户想怎么办。');
+      // 确认卡不挡住别的页面，等确认的时候用户可能去换了目录
+      if (dirsNow() !== dirs) return done('bad', '目录变了，没有执行', '等用户确认的时候，游戏目录换过了，这一步没有执行。请重新查看后再调用');
       r.state = 'run'; rerender('ai');
     }
-    run.tool = t;
-    const res = await t.run(args, plan);
+    if (t.level !== 'read') run.tool = { stop: () => t.stop?.(plan) };
+    const res = await t.run(args, plan, run);
     done('ok', res.s, res.d ?? '完成', { list: res.list?.length ? res.list.map(String) : undefined });
   } catch (e) { done(run.stop ? 'no' : 'bad', e.message, `出错：${e.message}`); }
-  finally { run.tool = null; }
+  finally { if (t.level !== 'read') run.tool = null; }
 }
 
 // ---------------- 对话 ----------------
@@ -206,15 +232,22 @@ async function sendAi(text) {
   text = String(text || '').trim();
   if (AC.run || (!text && !AC.files.length)) return;
   if (!aiChatModel()) { rerender('ai'); return; }
-  AC.msgs.push({ role: 'user', parts: [...AC.files, ...(text ? [{ type: 'text', text }] : [])] });
-  AC.title ||= text.replace(/\s+/g, ' ').slice(0, 40) || AC.files[0]?.name || '';
+  const key = AC.key ||= {}, env = aiEnv();
+  key.system ||= aiSystem(); key.env ||= env;
+  const parts = [...AC.files, ...(text ? [{ type: 'text', text }] : [])];
+  if (key.env !== env) { parts.push({ type: 'text', hidden: true, text: `（环境有变化，以这里为准）\n${env}` }); key.env = env; }
+  AC.msgs.push({ role: 'user', parts });
+  AC.title ||= clip(text.replace(/\s+/g, ' '), 40) || AC.files[0]?.name || '';
   AC.files = []; (U.ACX ||= {}).draft = ''; const i = $('#acIn'); if (i) i.value = '';
   AC.stick = true;
   await runAi();
 }
+/** 还没结束的运行。切到别的对话后，做到一半的操作会做完，做完再存进它自己的对话 */
+const AIR = new Set();
 async function runAi() {
   // 对话进行中可能切到另一段：消息和存档都跟着开始时的那一段走，不会串
-  const run = AC.run = { stop: false, id: '' }, msgs = AC.msgs, save = () => saveChat(msgs, key, title), key = AC.key ||= {}, title = AC.title, mine = () => AC.run === run;
+  const msgs = AC.msgs, key = AC.key ||= {}, title = AC.title, run = AC.run = { stop: false, id: '', msgs, key, title }, save = () => saveChat(msgs, key, title), mine = () => AC.run === run;
+  key.system ||= aiSystem(); AIR.add(run);
   AC.err = ''; AC.more = false;
   try {
     for (let round = 0; ; round++) {
@@ -223,7 +256,7 @@ async function runAi() {
       run.id = 'c' + Math.random().toString(36).slice(2);
       const live = AC.live = { text: '', think: '', tool: '', note: '' };
       rerender('ai');
-      const turn = await aiStream({ runId: run.id, provider: x.p.id, model: x.m.id, system: aiSystem(), messages: wire(msgs), tools: x.m.tools === false ? [] : aiToolList(), effort: x.m.effort }, ev => {
+      const turn = await aiStream({ runId: run.id, provider: x.p.id, model: x.m.id, system: key.system, messages: wire(msgs), tools: x.m.tools === false ? [] : aiToolList(), effort: x.m.effort }, ev => {
         if (AC.live !== live) return;
         if (ev.t === 'text') live.text += ev.d; else if (ev.t === 'think') live.think += ev.d;
         else if (ev.t === 'tool') { const t = AIT.get(ev.name); live.tool = typeof t?.label === 'string' ? t.label : ''; }
@@ -236,7 +269,8 @@ async function runAi() {
       if (turn.text || calls.length || turn.images?.length) msgs.push({ role: 'assistant', text: turn.text, thinking: turn.thinking, calls, raw: turn.raw, images: turn.images, model: x.m.name });
       if (turn.stop === 'cancel' || run.stop) { if (calls.length) msgs.push({ role: 'tool', results: calls.map(c => ({ id: c.id, name: c.name, title: aiToolLabel(AIT.get(c.name) || { name: c.name }, c.args), content: STOPPED, error: true, state: 'no', short: '已停止' })) }); break; }
       if (!calls.length) {
-        if (turn.stop === 'length' && mine()) AC.more = '回答太长，到了模型的最大输出就断了。';
+        if (mine() && turn.stop === 'length') AC.more = '回答太长，到了模型的最大输出就断了。';
+        else if (mine() && turn.cut) AC.more = '连接提前结束了，回答可能不完整。';
         else if (turn.stop === 'refusal' && !turn.text) throw new Error('模型拒绝回答这条消息');
         else if (!turn.text && !turn.images?.length) throw new Error('模型没有返回内容' + (note ? `（${note}）` : ''));
         break;
@@ -259,18 +293,26 @@ async function runAi() {
   if (mine()) AC.live = AC.run = null;
   rerender('ai');
   await save();
+  AIR.delete(run);
 }
 on('ac-send', () => sendAi($('#acIn').value));
-on('ac-retry', () => { if (!AC.run) runAi(); });
+on('ac-retry', () => {
+  if (AC.run) return;
+  // 有的模型不接受以自己的话结尾的对话，接着说也要由用户开口
+  if (AC.msgs.at(-1)?.role === 'assistant') AC.msgs.push({ role: 'user', parts: [{ type: 'text', text: '接着上面没说完的地方继续。' }] });
+  runAi();
+});
 on('ac-stop', stopAi);
-function stopAi() { const run = AC.run; if (!run) return; run.stop = true; if (run.id) post('/api/ai/cancel', { runId: run.id }).catch(() => {}); run.tool?.stop?.(); AC.ask?.res(false); rerender('ai'); }
+function stopRun(run) { run.stop = true; if (run.id) post('/api/ai/cancel', { runId: run.id }).catch(() => {}); if (run.tool) { run.tool.stop(); aiDropQueued(); } }
+function stopAi() { if (!AC.run) return; stopRun(AC.run); AC.ask?.res(false); rerender('ai'); }
 
 // ---------------- 保存与历史 ----------------
 let saving = Promise.resolve();
+const GONE = new Set(); // 已经删除的对话，还在收尾的操作不能再把它写回去
 function saveChat(msgs, key, title) {
-  if (!msgs.length || key.gone) return saving;
-  const body = { title, model: msgs.findLast(m => m.model)?.model || '', messages: msgs };
-  saving = saving.then(async () => { if (key.gone) return; try { const r = await post('/api/ai/chat/save', { ...body, id: key.id || '' }); key.id = r.id; if (AC.key === key) AC.id = r.id; } catch (e) { log('保存对话失败：' + e.message, 'warn'); } });
+  if (!msgs.length || GONE.has(key.id)) return saving;
+  const body = { title, model: msgs.findLast(m => m.model)?.model || '', messages: msgs, system: key.system, env: key.env };
+  saving = saving.then(async () => { if (GONE.has(key.id)) return; try { const r = await post('/api/ai/chat/save', { ...body, id: key.id || '' }); key.id = r.id; if (AC.key === key) AC.id = r.id; } catch (e) { log('保存对话失败：' + e.message, 'warn'); } });
   return saving;
 }
 function resetChat() { stopAi(); Object.assign(AC, { run: null, id: '', key: null, title: '', msgs: [], files: [], ask: null, live: null, err: '', more: false, allow: false, usage: null, stick: true, histOpen: false }); AC.open.clear(); }
@@ -278,18 +320,25 @@ on('ac-new', () => { resetChat(); rerender('ai'); requestAnimationFrame(() => $(
 async function loadHist() { try { AC.hist = (await api('/api/ai/chats')).chats || []; } catch (e) { AC.hist = []; log('读取历史对话失败：' + e.message, 'err'); } rerender('ai'); }
 on('ac-hist', () => { AC.histOpen = !AC.histOpen; rerender('ai'); if (AC.histOpen) loadHist(); });
 on('ac-load', async el => {
-  if (el.dataset.id === AC.id) { AC.histOpen = false; rerender('ai'); return; }
-  const c = await api('/api/ai/chat?id=' + encodeURIComponent(el.dataset.id));
+  const id = el.dataset.id;
+  if (id === AC.id) { AC.histOpen = false; rerender('ai'); return; }
+  // 这段对话还有操作没做完：接回原来那份，不从文件里另读一份，否则两份会互相覆盖
+  const live = [...AIR].find(r => r.key.id === id);
+  if (live) { resetChat(); Object.assign(AC, { id, key: live.key, title: live.title, msgs: live.msgs, run: live }); rerender('ai'); return; }
+  const c = await api('/api/ai/chat?id=' + encodeURIComponent(id));
   resetChat();
   // 上次没做完就关掉的步骤，标成没有完成
   for (const m of c.messages) if (m.role === 'tool') for (const r of m.results) if (!['ok', 'bad', 'no'].includes(r.state)) Object.assign(r, { state: 'no', short: '没有完成', content: r.content || STOPPED, error: true });
-  Object.assign(AC, { id: c.id, key: { id: c.id }, title: c.title, msgs: c.messages });
+  Object.assign(AC, { id: c.id, key: { id: c.id, system: c.system || undefined, env: c.env || undefined }, title: c.title, msgs: c.messages });
   rerender('ai');
 });
 on('ac-del', async el => {
   const id = el.dataset.id, h = AC.hist.find(x => x.id === id);
   if (!h || !await ask({ title: '删除这段对话？', text: h.title, ok: '删除', danger: true })) return;
-  try { await post('/api/ai/chat/delete', { id }); if (AC.id === id) { if (AC.key) AC.key.gone = true; resetChat(); } await loadHist(); AC.histOpen = true; rerender('ai'); } catch (e) { log('删除对话失败：' + e.message, 'err'); }
+  GONE.add(id); for (const r of AIR) if (r.key.id === id) stopRun(r);
+  if (AC.id === id) resetChat();
+  try { await saving; await post('/api/ai/chat/delete', { id }); } catch (e) { GONE.delete(id); log('删除对话失败：' + e.message, 'err'); }
+  await loadHist(); AC.histOpen = true; rerender('ai');
 });
 document.addEventListener('pointerdown', e => { if (AC.histOpen && !DLG.length && !e.target.closest('#acHp,#acHist')) { AC.histOpen = false; rerender('ai'); } }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && AC.histOpen && !DLG.length) { AC.histOpen = false; rerender('ai'); $('#acHist')?.focus(); e.preventDefault(); e.stopPropagation(); } }, true);

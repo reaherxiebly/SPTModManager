@@ -19,6 +19,27 @@ fn part(p: &Part) -> Value {
     }
 }
 
+/// 用户消息：只有文字时用字符串，很多兼容接口不认数组。
+/// 连续两条合成一条（出错后没重试、又发了一句），有的聊天模板要求一人一句轮着来。
+fn push_user(messages: &mut Vec<Value>, parts: &[Part]) {
+    let text = |list: &[Value]| -> Option<String> {
+        list.iter().map(|p| p.get("text").and_then(Value::as_str)).collect::<Option<Vec<_>>>().map(|l| l.join("\n"))
+    };
+    let mut content: Vec<Value> = parts.iter().map(part).collect();
+    if messages.last().is_some_and(|m| m["role"] == "user") {
+        let last = messages.pop().map(|m| m["content"].clone()).unwrap_or(Value::Null);
+        let mut before = match last {
+            Value::Array(list) => list,
+            Value::String(text) => vec![json!({ "type": "text", "text": text })],
+            _ => Vec::new(),
+        };
+        before.append(&mut content);
+        content = before;
+    }
+    let content = text(&content).map(Value::String).unwrap_or(Value::Array(content));
+    messages.push(json!({ "role": "user", "content": content }));
+}
+
 pub fn build(req: &Req) -> Value {
     let mut messages = Vec::new();
     if !req.system.is_empty() {
@@ -26,11 +47,7 @@ pub fn build(req: &Req) -> Value {
     }
     for msg in req.messages {
         match msg {
-            Msg::User { parts } => messages.push(match parts.as_slice() {
-                // 只有文字时用字符串，很多兼容接口不认数组
-                [Part::Text { text }] => json!({ "role": "user", "content": text }),
-                parts => json!({ "role": "user", "content": parts.iter().map(part).collect::<Vec<_>>() }),
-            }),
+            Msg::User { parts } => push_user(&mut messages, parts),
             Msg::Assistant { raw: Some(raw), .. } if raw.tag == req.tag => messages.push(raw.items.clone()),
             Msg::Assistant { text, calls, .. } => {
                 let mut m = json!({ "role": "assistant", "content": text });
@@ -167,9 +184,13 @@ impl ChatReader {
 }
 
 impl Reader for ChatReader {
-    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), String> {
-        if let Some(message) = super::http::error_text(data) {
-            return Err(message);
+    fn ended(&self) -> bool {
+        !self.stop.is_empty()
+    }
+
+    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), Refusal> {
+        if let Some(refusal) = super::http::refusal(data) {
+            return Err(refusal);
         }
         if let Some(u) = data.get("usage").filter(|u| u.is_object()) {
             let n = |path: &str| u.pointer(path).and_then(Value::as_u64).unwrap_or(0);
@@ -206,11 +227,9 @@ impl Reader for ChatReader {
             let parts = self.split.feed(&content);
             self.emit(parts, emit);
         }
-        for image in delta.get("images").and_then(Value::as_array).into_iter().flatten() {
-            let url = image.pointer("/image_url/url").and_then(Value::as_str).unwrap_or("");
-            if let Some((mime, data)) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")) {
-                self.images.push(Image { mime: mime.into(), data: data.into() });
-            }
+        for item in delta.get("images").and_then(Value::as_array).into_iter().flatten() {
+            let url = item.pointer("/image_url/url").and_then(Value::as_str).unwrap_or("");
+            self.images.extend(url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")).and_then(|(mime, data)| image(mime, data)));
         }
         for (position, call) in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten().enumerate() {
             self.call(call, position, emit);
@@ -230,8 +249,10 @@ impl Reader for ChatReader {
                 call.insert("id".into(), json!(format!("call_{}", uid())));
             }
             if let Some(function) = call.get_mut("function") {
-                if str_of(function, "arguments").trim().is_empty() {
-                    function["arguments"] = json!("{}");
+                // 写坏的参数换成合法的 JSON 再带回去：有的服务会解析历史里的参数，解析不了就一直拒绝
+                let text = str_of(function, "arguments");
+                if !matches!(serde_json::from_str(text), Ok(Value::Object(_))) {
+                    function["arguments"] = json!(parse_args(text).to_string());
                 }
             }
         }
@@ -272,6 +293,7 @@ impl Reader for ChatReader {
             raw: Some(Raw { tag: tag.into(), items: raw }),
             usage: self.usage,
             stop: stop.into(),
+            cut: false,
         }
     }
 }

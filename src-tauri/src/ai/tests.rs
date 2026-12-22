@@ -346,9 +346,94 @@ async fn chat_needs_to_be_enabled_and_can_be_stopped() {
     .expect("取消后要马上返回")
     .unwrap();
     assert_eq!((turn.stop.as_str(), turn.text.as_str()), ("cancel", "说到一半"));
-    assert!(lock(&RUNS).is_empty());
+    assert!(!lock(&RUNS).contains_key("r1"));
     let sent = lock(&log).last().unwrap().body.to_string();
     assert!(!sent.contains("Someone") && sent.contains("<USER>"), "Windows 用户名不发出去");
     assert!(sent.contains("图.png：当前模型不能接收") && !sent.contains("QUJD"));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn history() -> Vec<Msg> {
+    messages(json!([
+        { "role": "user", "parts": [{ "type": "text", "text": "第一句" }] },
+        { "role": "user", "parts": [{ "type": "text", "text": "第二句" }, { "type": "text", "text": "（附件 a.png：内容没有保留）" }] },
+        { "role": "assistant", "text": "好", "calls": [{ "id": "functions.find:0", "name": "find", "args": { "q": "x" } }], "raw": { "tag": "别家", "items": {} } },
+        { "role": "tool", "results": [{ "id": "functions.find:0", "name": "find", "content": "1 个" }] },
+        { "role": "assistant", "text": "", "calls": [{ "id": "functions.find:0", "name": "find", "args": {} }] },
+        { "role": "tool", "results": [{ "id": "functions.find:0", "name": "find", "content": "2 个" }] },
+    ]))
+}
+
+/// 换了模型以后，别家的调用编号、连着的两条用户消息都要改写成新格式能接受的样子
+#[test]
+fn history_from_another_model_is_rewritten() {
+    let (model, list, tools) = (Model { id: "m".into(), ..Default::default() }, history(), tools());
+    let req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, tag: "t", memo: "t" };
+
+    let claude = build(Format::Claude, &req, &[]);
+    let sent = claude["messages"].as_array().unwrap();
+    let ids: Vec<&str> = [1, 3].iter().map(|i| sent[*i]["content"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap()).collect();
+    assert!(ids.iter().all(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "{ids:?}");
+    assert_ne!(ids[0], ids[1], "别家重复使用的编号要分开");
+    assert_eq!([&sent[2]["content"][0]["tool_use_id"], &sent[4]["content"][0]["tool_use_id"]], [ids[0], ids[1]], "结果要和调用对得上");
+
+    let chat = build(Format::Openai, &req, &[]);
+    assert_eq!(chat["messages"][0], json!({ "role": "user", "content": "第一句\n第二句\n（附件 a.png：内容没有保留）" }), "连着的用户消息合成一条，只有文字时用字符串");
+    assert_eq!(chat["messages"][1]["role"], "assistant");
+
+    let gemini = build(Format::Gemini, &req, &[]);
+    assert!(!gemini.to_string().contains("functions.find:0"), "调用没带编号，结果也不能带");
+}
+
+#[tokio::test]
+async fn broken_arguments_and_dropped_connections_do_not_poison_the_chat() {
+    let (base, log) = serve(|got| {
+        if got.body["messages"].as_array().unwrap().len() > 1 {
+            return (200, sse(&[json!({ "choices": [{ "delta": { "content": "说到一" } }] })])); // 没有结束标记就断开
+        }
+        (200, sse(&[json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "find", "arguments": "{\"q\":" } }] }, "finish_reason": "length" }] })]))
+    });
+    let base = format!("{base}/v1");
+    let endpoint = Endpoint::new(&NetSettings::default(), Format::Openai, &base, String::new()).unwrap();
+    let model = Model { id: "m".into(), ..Default::default() };
+    let tools = tools();
+    let ask = json!({ "role": "user", "parts": [{ "type": "text", "text": "找" }] });
+    let list = messages(json!([ask]));
+    let mut req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, tag: &base, memo: &base };
+    let first = run_turn(&endpoint, &req, &mut |_| {}).await.unwrap();
+    assert_eq!(first.calls[0].args, json!({ "__invalid": "{\"q\":" }));
+    let list = messages(json!([ask, { "role": "assistant", "calls": first.calls, "raw": first.raw }, { "role": "tool", "results": [{ "id": "c1", "name": "find", "content": "参数不对" }] }]));
+    req.messages = &list;
+    let second = run_turn(&endpoint, &req, &mut |_| {}).await.unwrap();
+    assert!(second.cut && second.text == "说到一", "连接提前断开要标出来");
+    let sent = lock(&log).last().unwrap().body["messages"][1]["tool_calls"][0]["function"]["arguments"].as_str().unwrap().to_string();
+    assert!(serde_json::from_str::<Value>(&sent).unwrap().is_object(), "带回去的参数必须是合法的 JSON: {sent}");
+}
+
+#[tokio::test]
+async fn the_first_refusal_is_the_one_shown() {
+    let (base, _) = serve(|got| {
+        if got.headers.contains("Bearer ") {
+            return (401, json!({ "error": { "message": "Expected OAuth 2 access token" } }).to_string());
+        }
+        (403, json!({ "error": { "message": "API has not been used in project" } }).to_string())
+    });
+    let endpoint = Endpoint::new(&NetSettings::default(), Format::Gemini, &base, "key-0123456789".into()).unwrap();
+    let failure = endpoint.json("/models").await.unwrap_err();
+    assert!(failure.status == 403 && failure.shown.contains("has not been used"), "{}", failure.shown);
+}
+
+#[tokio::test]
+async fn a_stop_that_arrives_first_still_counts() {
+    let root = std::env::temp_dir().join(format!("spt-ai-stop-{}", crate::util::uid()));
+    let paths = Paths::new(root.clone(), root.join("data"));
+    let (base, log) = serve(|_| (200, sse(&[json!({ "choices": [{ "delta": { "content": "很长" } }] })]) + "HANG"));
+    let saved = config::save_provider(&paths, &json!({ "name": "本地", "format": "openai", "baseUrl": base, "models": [{ "id": "m" }] })).await.unwrap();
+    config::save(&paths, &json!({ "enabled": true })).await.unwrap();
+    let body = serde_json::from_value(json!({ "runId": "early", "provider": saved["saved"], "model": "m", "messages": [{ "role": "user", "parts": [{ "type": "text", "text": "x" }] }] })).unwrap();
+    cancel("early");
+    let turn = tokio::time::timeout(Duration::from_secs(5), chat(&paths, &NetSettings::default(), body, &mut |_| {})).await.expect("先到的停止不能丢").unwrap();
+    assert_eq!((turn.stop.as_str(), turn.text.as_str()), ("cancel", ""));
+    assert!(!lock(&RUNS).contains_key("early") && lock(&log).len() <= 1);
     std::fs::remove_dir_all(&root).unwrap();
 }

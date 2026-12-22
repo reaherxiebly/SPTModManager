@@ -314,6 +314,8 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
                     "compat": manifest.get("compat").map(|c| compat_label(serde_json::from_value(c.clone()).ok().as_ref())),
                     "forgeId": manifest.get("forgeId").cloned().unwrap_or(Value::Null),
                     "forgeName": manifest.get("forgeName").cloned().unwrap_or(json!("")),
+                    // 非空才说明来源可靠（从 Forge 下载或手动关联），只有编号的可能是按名称猜的
+                    "forgeVersion": manifest.get("forgeVersion").cloned().unwrap_or(json!("")),
                     "depFor": manifest.get("depFor").cloned().unwrap_or(Value::Null),
                     "dependencies": manifest.get("dependencies").cloned().unwrap_or(json!([])),
                 }));
@@ -2819,7 +2821,7 @@ pub async fn translations_save(state: tauri::State<'_, AppState>, body: Value) -
 
 #[tauri::command]
 pub async fn ai_config(state: tauri::State<'_, AppState>) -> AppResult<Value> {
-    Ok(crate::ai::config::load(&state.paths).await.view())
+    Ok(crate::ai::config::load(&state.paths).await?.view())
 }
 
 #[tauri::command]

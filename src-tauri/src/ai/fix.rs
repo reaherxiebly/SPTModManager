@@ -26,10 +26,26 @@ pub enum Fix {
     NoCache,
     /// 不支持系统提示的模型：并进第一条用户消息
     SystemAsUser,
+    /// OpenAI 兼容：默认就会思考的模型，要明确关掉思考才能用工具
+    EffortOff,
+    /// Mistral：工具调用编号必须是 9 位字母或数字
+    ShortIds,
+    /// Claude：思考块和之前的对话绑定，对话被裁剪或改过就作废，全部去掉
+    DropThinking,
+    /// Responses：加密的推理内容换了账户就解不开，全部去掉
+    DropReasoning,
+}
+
+impl Fix {
+    /// 只和这一段对话有关，不能记到模型上，否则以后的对话都会丢掉思考内容。
+    pub fn once(&self) -> bool {
+        matches!(self, Fix::DropThinking | Fix::DropReasoning)
+    }
 }
 
 const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const DUMMY_SIGNATURE: &str = "skip_thought_signature_validator";
+const NO_BOTH: &str = "这个模型在 OpenAI 兼容格式下不能一边思考一边用工具，已关掉思考。想保留思考，请把接口格式改成 OpenAI Responses";
 
 fn effort_path(format: Format) -> (&'static str, &'static str) {
     match format {
@@ -66,10 +82,9 @@ fn smaller_number(message: &str, current: u64) -> Option<u64> {
 pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<String, Value>>) -> Option<(Fix, &'static str)> {
     let text = error.to_lowercase();
     let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    let has = |path: &str| {
-        let top = path.trim_start_matches('/').split('/').next().unwrap_or("");
-        body.pointer(path).is_some() && !extra.is_some_and(|e| e.contains_key(top))
-    };
+    // 用户在这个路径（或它下面）自己写了东西，才算是用户加的
+    let extra = extra.map(|e| Value::Object(e.clone())).unwrap_or(Value::Null);
+    let has = |path: &str| body.pointer(path).is_some() && extra.pointer(path).is_none();
     let assistants_with_calls = || {
         body["messages"].as_array().into_iter().flatten().filter(|m| m.get("tool_calls").is_some())
     };
@@ -90,6 +105,15 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
     }
     if format == Format::Claude && says(&["cache_control"]) {
         return Some((Fix::NoCache, ""));
+    }
+    if format == Format::Claude && (says(&["bound to a different conversation"]) || says(&["signature"]) && says(&["thinking"])) {
+        return Some((Fix::DropThinking, ""));
+    }
+    if format == Format::Responses && (says(&["invalid_encrypted_content"]) || says(&["encrypted"]) && says(&["could not be verified", "could not be decrypted"])) {
+        return Some((Fix::DropReasoning, ""));
+    }
+    if format == Format::Openai && says(&["tool call id"]) && says(&["length of 9"]) {
+        return Some((Fix::ShortIds, ""));
     }
     if has("/include") && says(&["encrypted_content", "encrypted content", "'include'", "\"include\"", "include[", "include."]) {
         return Some((Fix::Remove("/include"), ""));
@@ -140,15 +164,19 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
             if let Some(level_name) = nearest(&text, current) {
                 let with_tools = format == Format::Openai && level_name == "none" && says(&["tool"]);
                 let note = if with_tools {
-                    "这个模型在 OpenAI 兼容格式下不能一边思考一边用工具，已关掉思考。想保留思考，请把接口格式改成 OpenAI Responses"
+                    NO_BOTH
                 } else {
                     "这个模型不支持所选的思考强度，已换成最接近的一档"
                 };
                 return Some((Fix::Effort(level, level_name), note));
             }
         }
-        if has(whole) {
-            return Some((Fix::Remove(whole), "这个模型不接受思考强度设置，已按默认方式回答"));
+        if let Some(path) = [whole, level].into_iter().find(|p| has(p)) {
+            return Some((Fix::Remove(path), "这个模型不接受思考强度设置，已按默认方式回答"));
+        }
+        // 没设强度也被嫌思考和工具不能同时用：这种模型默认就在思考，不是不支持工具
+        if format == Format::Openai && says(&["reasoning_effort"]) && says(&["tool"]) && has("/tools") && body.get("reasoning_effort").is_none() {
+            return Some((Fix::EffortOff, NO_BOTH));
         }
     }
 
@@ -218,6 +246,35 @@ pub fn apply(body: &mut Value, fix: &Fix) {
                 if let Some(part) = first.filter(|p| p.get("thoughtSignature").is_none()) {
                     part["thoughtSignature"] = json!(DUMMY_SIGNATURE);
                 }
+            }
+        }
+        Fix::EffortOff => body["reasoning_effort"] = json!("none"),
+        Fix::ShortIds => {
+            let short = |v: &mut Value| {
+                if let Some(id) = v.as_str().filter(|id| id.len() != 9 || !id.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                    *v = json!(crate::util::sha256_hex(id.as_bytes())[..9]);
+                }
+            };
+            for m in body["messages"].as_array_mut().into_iter().flatten() {
+                if let Some(id) = m.get_mut("tool_call_id") {
+                    short(id);
+                }
+                for call in m.get_mut("tool_calls").and_then(Value::as_array_mut).into_iter().flatten() {
+                    short(&mut call["id"]);
+                }
+            }
+        }
+        Fix::DropThinking => {
+            if let Some(messages) = body["messages"].as_array_mut() {
+                for blocks in messages.iter_mut().filter_map(|m| m["content"].as_array_mut()) {
+                    blocks.retain(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
+                }
+                messages.retain(|m| m["content"].as_array().is_none_or(|b| !b.is_empty()));
+            }
+        }
+        Fix::DropReasoning => {
+            if let Some(input) = body["input"].as_array_mut() {
+                input.retain(|i| i["type"] != "reasoning");
             }
         }
         Fix::NoTools => {
@@ -291,6 +348,47 @@ mod tests {
         // 用户自己加的参数不擅自去掉
         let extra = json!({ "reasoning_effort": "xhigh" });
         assert_eq!(next_fix(Format::Openai, &chat, "Unknown argument: reasoning_effort", extra.as_object()), None);
+        // 只在同一个对象里写了别的参数，不算自己加了思考强度
+        let gemini = json!({ "generationConfig": { "temperature": 0.3, "thinkingConfig": { "thinkingLevel": "max" } } });
+        let extra = json!({ "generationConfig": { "temperature": 0.3 } });
+        let fix = next_fix(Format::Gemini, &gemini, "Thinking level is not supported for this model", extra.as_object());
+        assert_eq!(fix.map(|f| f.0), Some(Fix::Remove("/generationConfig/thinkingConfig")));
+        // 没设强度时，「思考和工具不能同时用」不能误当成不支持工具
+        let both = "Function tools with reasoning_effort are not supported in /v1/chat/completions. Set reasoning_effort to 'none'.";
+        let mut plain = json!({ "tools": [1] });
+        assert_eq!(super::next_fix(Format::Openai, &plain, both, None).map(|f| f.0), Some(Fix::EffortOff));
+        apply(&mut plain, &Fix::EffortOff);
+        assert_eq!(plain, json!({ "tools": [1], "reasoning_effort": "none" }));
+    }
+
+    #[test]
+    fn stale_thinking_is_dropped_only_for_this_conversation() {
+        let mut claude = json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "high" }, "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": "a" }] },
+            { "role": "assistant", "content": [{ "type": "thinking", "signature": "S" }, { "type": "tool_use", "id": "t" }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t" }] },
+            { "role": "assistant", "content": [{ "type": "redacted_thinking", "data": "x" }] },
+        ] });
+        let error = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation";
+        let step = fix(Format::Claude, claude.clone(), error).unwrap();
+        assert!(step == Fix::DropThinking && step.once());
+        apply(&mut claude, &step);
+        assert_eq!(claude["messages"].as_array().unwrap().len(), 3, "只剩思考的消息整条去掉");
+        assert_eq!(claude["messages"][1]["content"], json!([{ "type": "tool_use", "id": "t" }]));
+        assert_eq!(claude["thinking"]["type"], "adaptive", "思考设置本身没有问题，不动");
+
+        let mut responses = json!({ "include": ["reasoning.encrypted_content"], "input": [{ "type": "reasoning" }, { "type": "function_call" }] });
+        let step = fix(Format::Responses, responses.clone(), "The encrypted content gAAA could not be verified. Reason: organization_id did not match").unwrap();
+        assert!(step == Fix::DropReasoning && step.once());
+        apply(&mut responses, &step);
+        assert_eq!(responses["input"], json!([{ "type": "function_call" }]));
+        assert_eq!(fix(Format::Responses, responses, "Encrypted content is not supported with this model."), Some(Fix::Remove("/include")));
+
+        let mut mistral = json!({ "messages": [{ "tool_calls": [{ "id": "call_abc" }] }, { "tool_call_id": "call_abc" }] });
+        assert_eq!(fix(Format::Openai, mistral.clone(), "Tool call id was call_abc but must be a-z, A-Z, 0-9, with a length of 9."), Some(Fix::ShortIds));
+        apply(&mut mistral, &Fix::ShortIds);
+        let id = mistral["messages"][1]["tool_call_id"].as_str().unwrap();
+        assert!(id.len() == 9 && mistral["messages"][0]["tool_calls"][0]["id"] == id);
     }
 
     #[test]
