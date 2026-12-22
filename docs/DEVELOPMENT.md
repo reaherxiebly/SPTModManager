@@ -26,6 +26,8 @@
 | `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
 | `forge.rs` / `forge_ops.rs` | Forge API、缓存、图标代理；依赖解析与下载安装 |
 | `library.rs` | 下载复用与分析缓存 |
+| `mod_meta.rs` | 模组标签与说明译文的存储 |
+| `ai/` | AI 接入：`config.rs` 设置、`secret.rs` Key 加密（DPAPI）、`catalog.rs` 模型列表解析、`chat.rs` / `responses.rs` / `claude.rs` / `gemini.rs` 四种格式的请求与流式解析、`fix.rs` 按报错调整参数、`trim.rs` 上下文裁剪、`http.rs` 发送与 SSE、`chats.rs` 对话记录、`logs.rs` 脱敏日志 |
 | `procs.rs` | 进程识别与停止（Win32 原生） |
 | `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
@@ -48,6 +50,9 @@
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
 - **模组来源**：只有清单里的 `forgeVersion` 非空才算来源可靠，可以据此清理旧文件。它来自 Forge 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
+- **AI 分工**：后端 `ai_chat` 只负责一次请求（过程经 `tauri::ipc::Channel` 逐条发给界面，返回这一步的完整结果），循环在 `public/ai-chat.js`：把模型要的操作交给 `public/ai-tools.js` 执行，再带着结果发下一次。工具执行的都是界面已有的命令，和手动操作排同一个队。新增工具时写明 `level`：`read` 只查看、`mark` 改标签和译文、`change` 改动、`danger` 删除或来源不明；后两类要有 `plan()`，在询问用户之前检查参数并列出要做什么。工具的 `s` 给用户看，`d` 给模型看。
+- **AI 接口兼容**：服务商返回的原始内容（思考签名、加密的推理、不认识的字段）存在消息的 `raw` 里，同一个模型继续对话时原样带回；换了模型就按统一格式重新生成。各家不支持的参数不预先判断，先按标准发，被拒后由 `fix.rs` 看报错决定去掉或替换，用户在「额外参数」里自己加的不动。
+- **译文安全**：说明是 HTML，翻译前去掉全部属性换成编号，代码不发出去；译完按编号还原，原文里没有的标签一律拆掉，显示前仍经过 `sanitizeHtml()`。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -94,6 +99,7 @@ SPTModManager\
 ```powershell
 npm ci                             # 安装 @tauri-apps/cli
 node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会跑
+node scripts\smoke-ai.js           # 在 debug 程序里用本机的假 AI 服务走一遍四种格式，用法见文件开头
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包

@@ -1,5 +1,5 @@
 'use strict';
-/* 模组页：已安装（两端合并、按端开关、详情）、压缩包（链接 / 拖入 / 批量安装）、安装记录；操作队列与卸载、兼容性检查 */
+/* 模组页：已安装（两端合并、按端开关、详情）、分类（见 tags.js）、压缩包（链接 / 拖入 / 批量安装）、安装记录；操作队列与卸载、兼容性检查 */
 const MU = { sub: 'inst', q: '', f: 'all', mc: 'cur', sel: '', ed: null, aq: '', af: 'all', ac: '', asel: new Set(), url: '', urlErr: '', urlBusy: false, rec: '', dropErr: null, hq: '', hf: 'all', fresh: '', gone: '', reloading: false, arcBusy: '', k: 0 };
 const ENDS = () => hasFika() ? ['main', 'headless'] : ['main'];
 bindRoot('MU', MU);
@@ -26,7 +26,7 @@ async function runQueue() {
     }
   } finally { MODQ.running = false; rerender('mods', 'launch'); }
 }
-on('q-cancel', () => { MODQ.ops = MODQ.ops.filter(o => o.started); rerender('mods', 'launch'); log('已取消排队中的模组操作', 'info'); });
+on('q-cancel', () => { const out = MODQ.ops.filter(o => !o.started); MODQ.ops = MODQ.ops.filter(o => o.started); out.forEach(o => o.drop?.()); rerender('mods', 'launch'); log('已取消排队中的模组操作', 'info'); });
 const pendingOf = (itemId, end) => MODQ.ops.filter(o => o.item === itemId && (!end || o.end === end));
 /** 带上排队中的开关目标：界面先显示结果，执行完再以实际文件为准 */
 function partOn(itemId, end, mod) {
@@ -154,7 +154,7 @@ on('mod-rm', el => { const it = D.unified.find(x => x.id === el.dataset.id); if 
 // ---------------- 已安装 ----------------
 function modRows() {
   const q = MU.q.trim().toLowerCase();
-  const hit = it => !q || [it.name, it.author, it.archive?.name, ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.key, m.archive, m.name]))].some(x => x && String(x).toLowerCase().includes(q));
+  const hit = it => !q || [it.name, it.author, it.archive?.name, ...tagsOf(it).map(x => x.name), ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.key, m.archive, m.name]))].some(x => x && String(x).toLowerCase().includes(q));
   const ins = D.unified.filter(it => it.anyInstalled && ENDS().some(e => endParts(it, e).length));
   const dl = D.unified.filter(it => !it.anyInstalled && it.archive && !it.archive.error && ENDS().some(e => ['server', 'client'].some(s => it.slots[`${e}-${s}`].installable)));
   const anyOn = it => ENDS().some(e => { const s = endState(it, e); return s === 'true' || s === 'mixed'; });
@@ -188,12 +188,12 @@ function renderInst() {
   const rows = list.map(it => {
     const lv = itemLevel(it), c = modCompatOf(it);
     const cls = [it.id === MU.sel && 'cur', it.id === MU.gone && 'fx-gone', it.id === MU.fresh && 'fx-new'].filter(Boolean).join(' ');
-    return `<tr class="${cls}" data-key="${esc(it.id)}" data-act="mod-sel" data-id="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" data-act="mod-sel" data-id="${esc(it.id)}">${esc(it.name)}</button><span class="num">${esc(it.version)}</span></span></th><td class="dim w">${esc(it.author || '来源未知')}</td><td>${compText(it)}</td><td>${compatCell(c, lv, it.compatLabel || '未标注')}</td>${ENDS().map(e => `<td class="c${e === 'headless' ? ' fk' : ''}">${endCell(it, e)}</td>`).join('')}</tr>`;
+    return `<tr class="${cls}" data-key="${esc(it.id)}" data-act="mod-sel" data-id="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" data-act="mod-sel" data-id="${esc(it.id)}">${esc(it.name)}</button><span class="num">${esc(it.version)}</span>${tagChips(it)}</span></th><td class="dim w">${esc(it.author || '来源未知')}</td><td>${compText(it)}</td><td>${compatCell(c, lv, it.compatLabel || '未标注')}</td>${ENDS().map(e => `<td class="c${e === 'headless' ? ' fk' : ''}">${endCell(it, e)}</td>`).join('')}</tr>`;
   }).join('');
   const segF = seg([['all', `全部 <span class="num">${n.all}</span>`], ['on', `已启用 <span class="num">${n.on}</span>`], ['off', `已关闭 <span class="num">${n.off}</span>`], ['bad', `<span class="warn" style="display:inline-flex">${ic('warn', 'width:14px;height:14px')}</span>需处理 <span class="num">${n.bad}</span>`], ['no', `未安装 <span class="num">${n.no}</span>`]], MU.f, 'mf');
   return `<div class="split"><div class="view">
   ${running ? `<div class="note" style="margin-bottom:14px">${ic('lock')}<div><b>游戏或服务端正在运行</b><p>改动要重启后才生效，正在使用的文件可能改不了。</p></div><button type="button" class="btn sm" data-act="stop-all">停止全部</button></div>` : ''}
-  <div class="row" style="margin-bottom:14px">${srch('MU.q', '搜索模组、作者或压缩包', '搜索模组', MU.q)}${segF}${sel('MU.mc', [['cur', '适用于当前版本'], ['all', '全部版本'], ['near', '同系列的其它补丁'], ['bad', '跨系列，不适配']], MU.mc, '按适配版本筛选')}</div>
+  <div class="row" style="margin-bottom:14px">${srch('MU.q', '搜索模组、作者或标签', '搜索模组', MU.q)}${segF}${sel('MU.mc', [['cur', '适用于当前版本'], ['all', '全部版本'], ['near', '同系列的其它补丁'], ['bad', '跨系列，不适配']], MU.mc, '按适配版本筛选')}</div>
   ${list.length ? `<div class="pan tw"><table class="t mods pick"><thead><tr><th scope="col" style="width:31%">模组</th><th scope="col" class="w" style="width:15%">作者</th><th scope="col" style="width:18%">组件</th><th scope="col" style="width:16%">适配 SPT</th><th scope="col" class="c" style="width:10%">主端</th>${hasFika() ? '<th scope="col" class="c" style="width:10%">Fika 端</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>`
     : `<div class="pan empty"><b>${esc(noneT)}</b>${canReset ? '<button type="button" class="btn sm" data-act="mod-reset">清除筛选</button>' : MU.f === 'all' && !hasMain() ? '<button type="button" class="btn sm pri" data-act="go" data-go="setup">先安装 SPT</button>' : '<button type="button" class="btn sm" data-act="mods-sub" data-v="arc">添加模组</button>'}</div>`}
   <div class="row" style="margin-top:12px;min-height:28px">${op ? `<span class="spin dim"></span><span>${esc(op.text)}</span>${MODQ.ops.length > 1 ? `<span class="dim">另有 ${MODQ.ops.length - 1} 项在排队</span><button type="button" class="btn gho sm" data-act="q-cancel">取消排队</button>` : ''}` : ''}${!op && MODS_UI.analyzing ? `<span class="spin dim"></span><span class="dim">正在分析 ${esc(MODS_UI.analyzing)}</span>` : ''}${hid ? `<span class="dim">有 <span class="num">${hid}</span> 个模组不适配当前版本，没有列出。</span><button type="button" class="lnk" data-act="mc-all">显示全部版本</button>` : ''}</div>
@@ -231,7 +231,7 @@ function detailPanel(it) {
   const instEnds = canInst.filter(e => !(e === 'headless' && it.risky));
   const k = MU.k ? (MU.k % 2 ? 'fx-a' : 'fx-b') : '';
   return `<div class="side-in ${k}" data-key="${esc(it.id)}">
-  <div><div class="nm"><h2>${esc(it.name)}</h2><span class="num" style="font-size:15px">${esc(it.version)}</span></div><p class="dim">${esc(it.author || '作者未知')}</p></div>
+  <div><div class="nm"><h2>${esc(it.name)}</h2><span class="num" style="font-size:15px">${esc(it.version)}</span></div><p class="dim">${esc(it.author || '作者未知')}</p>${tagLine(it)}</div>${introBlock(it)}
   ${it.risky && F ? `<div class="note">${ic('warn')}<div><p>画质或性能类模组，不建议装到运行 Headless 的 Fika 端。</p></div></div>` : ''}
   ${rows.length ? `<div><p class="dim" style="margin-bottom:8px">按组件开关</p><table class="t mx"><thead><tr><th scope="col" style="width:40%"><br></th><th scope="col" class="c" style="width:30%">主端</th>${F ? '<th scope="col" class="c" style="width:30%">Fika 端</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><th scope="row">${esc(PART[r.comp] || r.comp)}${multi ? `<small class="mono dim" style="display:block;font-weight:400">${esc(r.key)}</small>` : ''}</th><td class="c">${cell(r, 'main')}</td>${F ? `<td class="c">${cell(r, 'headless')}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
   <dl class="dl"><dt>适配</dt><dd>${ed ? editor : compatDd + (managed && !ed ? ` <button type="button" class="lnk" data-act="ed-open" data-id="${esc(it.id)}">修改</button>` : '')}</dd>
@@ -683,7 +683,7 @@ R.mods = function renderMods() {
   const end = MU.sub === 'inst' ? `<div class="end"><button type="button" class="icb bare" data-act="mods-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button><button type="button" class="btn gho" data-act="mods-export">导出清单</button><button type="button" class="btn gho" data-act="mods-check">检查兼容性</button><button type="button" class="btn pri" data-act="mods-sub" data-v="arc" data-focus="1">${ic('plus')}添加模组</button></div>`
     : MU.sub === 'arc' ? '<div class="end"><button type="button" class="btn" data-act="go" data-go="lib">去模组库找</button></div>' : '';
   const body = !hasMain() && MU.sub !== 'arc' ? `<div class="view"><div class="empty" style="padding-top:110px"><b>还没有设置主端</b><p>设置好装有 SPT 的游戏目录后，这里会列出两端的模组。</p><button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button></div></div>`
-    : MU.sub === 'inst' ? renderInst() : MU.sub === 'arc' ? renderArc() : renderHis();
-  morph(el, `<header class="head"><h1>模组</h1><nav class="tabs" data-ind aria-label="模组">${tab('inst', '已安装', nIns)}${tab('arc', '压缩包', D.archives.length)}${tab('his', '安装记录')}</nav>${end}</header><div class="body-${MU.sub}" style="display:contents">${body}</div>`);
+    : MU.sub === 'inst' ? renderInst() : MU.sub === 'tag' ? renderTags() : MU.sub === 'arc' ? renderArc() : renderHis();
+  morph(el, `<header class="head"><h1>模组</h1><nav class="tabs" data-ind aria-label="模组">${tab('inst', '已安装', nIns)}${tab('tag', '分类')}${tab('arc', '压缩包', D.archives.length)}${tab('his', '安装记录')}</nav>${end}</header><div class="body-${MU.sub}" style="display:contents">${body}</div>`);
 };
 ENTER.mods = () => { refreshMods().then(() => autoAnalyzeAll()); };

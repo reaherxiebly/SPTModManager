@@ -4,6 +4,7 @@
 // 迁移自 Node 实现的辅助函数保留完整语义，部分暂未被命令层调用。
 #![allow(dead_code)]
 
+mod ai;
 mod applog;
 mod archive;
 mod commands;
@@ -24,6 +25,7 @@ mod installer;
 mod jobs;
 mod library;
 mod localization;
+mod mod_meta;
 mod modlist;
 mod mods;
 mod monitor;
@@ -173,6 +175,25 @@ pub fn run() {
             commands::diagnostics_pick_files,
             commands::diagnostics_upload,
             commands::diagnostics_export,
+            commands::mod_tags,
+            commands::mod_tags_apply,
+            commands::translations,
+            commands::translation_text,
+            commands::translations_save,
+            commands::ai_config,
+            commands::ai_save,
+            commands::ai_provider_save,
+            commands::ai_provider_delete,
+            commands::ai_models,
+            commands::ai_test,
+            commands::ai_chat,
+            commands::ai_cancel,
+            commands::ai_chats,
+            commands::ai_chat_load,
+            commands::ai_chat_save,
+            commands::ai_chat_delete,
+            commands::ai_logs,
+            commands::ai_log_read,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

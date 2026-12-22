@@ -1,0 +1,400 @@
+//! 模组标签与说明译文：都是用户自己的整理结果，和模组文件无关，卸载或升级模组后仍然保留。
+//!
+//! 标签存在 `<data>/library/mod-meta.json`。每条记录带一组识别键：
+//! `f:<Forge ID>`（来源可靠）和 `k:<归一化后的模组项名>`，任何一个对得上就算同一个模组，
+//! 所以升级、改名或后来才关联到模组库的模组都能认出来。
+//! 译文存在 `<data>/translations/`：索引里是简介和说明的原文指纹，说明正文单独成文件。
+
+use crate::error::{AppError, AppResult};
+use crate::paths::Paths;
+use crate::util::{norm_key, now_iso, read_json_safe, uid, write_json_atomic};
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use tokio::sync::Mutex;
+
+/// 读改写要排队，避免两个操作同时进行时丢掉其中一个。
+static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+/// 与界面的 `tc-*` 样式一一对应
+const COLORS: [&str; 8] = ["g", "b", "v", "r", "o", "y", "t", "s"];
+const MAX_NAME: usize = 24;
+const MAX_KEYS: usize = 60;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub keys: Vec<String>,
+    pub name: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub tags: Vec<Tag>,
+    pub mods: Vec<Entry>,
+}
+
+fn clean_name(name: &str) -> AppResult<String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(AppError::new("标签名不能为空"));
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(AppError::new(format!("标签名最多 {MAX_NAME} 个字")));
+    }
+    Ok(name)
+}
+
+fn clean_keys(keys: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in keys {
+        let key = match key.split_once(':') {
+            Some(("f", id)) if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) => key.clone(),
+            Some(("k", name)) if !norm_key(name).is_empty() => format!("k:{}", norm_key(name)),
+            _ => continue,
+        };
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out.truncate(MAX_KEYS);
+    out
+}
+
+fn forge_key(keys: &[String]) -> Option<&String> {
+    keys.iter().find(|k| k.starts_with("f:"))
+}
+
+/// 是否同一个模组。两边都有 Forge ID 时只认 ID：不同模组可能装出同名文件夹。
+fn same_mod(a: &[String], b: &[String]) -> bool {
+    match (forge_key(a), forge_key(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.iter().any(|k| b.contains(k)),
+    }
+}
+
+impl Meta {
+    fn find_tag(&self, id: &str) -> AppResult<usize> {
+        self.tags.iter().position(|t| t.id == id).ok_or_else(|| AppError::new("这个标签已经不存在"))
+    }
+
+    fn name_taken(&self, name: &str, except: &str) -> Option<&Tag> {
+        self.tags.iter().find(|t| t.id != except && t.name.to_lowercase() == name.to_lowercase())
+    }
+
+    /// 新建标签；已有同名标签时直接返回它。
+    pub fn create(&mut self, name: &str, color: &str) -> AppResult<String> {
+        let name = clean_name(name)?;
+        if let Some(tag) = self.name_taken(&name, "") {
+            return Ok(tag.id.clone());
+        }
+        // 没指定颜色时挑一个用得最少的，新标签之间容易区分
+        let color = if COLORS.contains(&color) {
+            color
+        } else {
+            COLORS.iter().min_by_key(|c| self.tags.iter().filter(|t| t.color == **c).count()).unwrap_or(&"g")
+        };
+        let id = uid();
+        self.tags.push(Tag { id: id.clone(), name, color: color.to_string() });
+        Ok(id)
+    }
+
+    pub fn update(&mut self, id: &str, name: Option<&str>, color: Option<&str>) -> AppResult<()> {
+        let index = self.find_tag(id)?;
+        if let Some(name) = name {
+            let name = clean_name(name)?;
+            if self.name_taken(&name, id).is_some() {
+                return Err(AppError::new(format!("已经有「{name}」这个标签了")));
+            }
+            self.tags[index].name = name;
+        }
+        if let Some(color) = color.filter(|c| COLORS.contains(c)) {
+            self.tags[index].color = color.to_string();
+        }
+        Ok(())
+    }
+
+    pub fn delete(&mut self, id: &str) -> AppResult<()> {
+        let index = self.find_tag(id)?;
+        self.tags.remove(index);
+        for entry in &mut self.mods {
+            entry.tags.retain(|t| t != id);
+        }
+        self.mods.retain(|e| !e.tags.is_empty());
+        Ok(())
+    }
+
+    /// 撤销删除：标签放回原来的位置，再给原来的模组加回去。
+    pub fn restore(&mut self, tag: Tag, index: usize, items: &[Entry]) -> AppResult<()> {
+        if self.tags.iter().any(|t| t.id == tag.id) || self.name_taken(&tag.name, "").is_some() {
+            return Err(AppError::new(format!("已经有「{}」这个标签了", tag.name)));
+        }
+        let name = clean_name(&tag.name)?;
+        let id = tag.id.clone();
+        self.tags.insert(index.min(self.tags.len()), Tag { name, ..tag });
+        self.assign(items, std::slice::from_ref(&id), &[])
+    }
+
+    /// 给一批模组加上 / 去掉标签。
+    pub fn assign(&mut self, items: &[Entry], add: &[String], remove: &[String]) -> AppResult<()> {
+        for id in add {
+            self.find_tag(id)?;
+        }
+        for item in items {
+            let keys = clean_keys(&item.keys);
+            if keys.is_empty() {
+                continue;
+            }
+            // 可能有多条记录都对得上（先按文件名记过，后来又关联到模组库），合并成一条
+            let mut merged = Entry { keys, name: item.name.clone(), tags: Vec::new() };
+            let mut rest = Vec::with_capacity(self.mods.len());
+            for entry in self.mods.drain(..) {
+                if same_mod(&entry.keys, &merged.keys) {
+                    merged.tags.extend(entry.tags);
+                    for key in entry.keys {
+                        if !merged.keys.contains(&key) && merged.keys.len() < MAX_KEYS {
+                            merged.keys.push(key);
+                        }
+                    }
+                } else {
+                    rest.push(entry);
+                }
+            }
+            merged.tags.extend(add.iter().cloned());
+            merged.tags.retain(|t| !remove.contains(t));
+            // 按标签列表的顺序存，界面上每个模组的标签顺序一致
+            merged.tags = self.tags.iter().filter(|t| merged.tags.contains(&t.id)).map(|t| t.id.clone()).collect();
+            if !merged.tags.is_empty() {
+                rest.push(merged);
+            }
+            self.mods = rest;
+        }
+        Ok(())
+    }
+
+    /// 执行一次界面操作，返回新建标签的 ID（没有新建则为空）。
+    pub fn apply(&mut self, body: &Value) -> AppResult<String> {
+        let text = |name: &str| body.get(name).and_then(Value::as_str);
+        let list = |name: &str| -> Vec<String> {
+            body.get(name)
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let items = || -> AppResult<Vec<Entry>> {
+            Ok(serde_json::from_value(body.get("items").cloned().unwrap_or_else(|| json!([])))?)
+        };
+        let id = text("id").unwrap_or("");
+        match text("op").unwrap_or("") {
+            "create" => {
+                let id = self.create(text("name").unwrap_or(""), text("color").unwrap_or(""))?;
+                self.assign(&items()?, std::slice::from_ref(&id), &[])?;
+                return Ok(id);
+            }
+            "update" => self.update(id, text("name"), text("color"))?,
+            "delete" => self.delete(id)?,
+            "restore" => {
+                let tag: Tag = serde_json::from_value(body.get("tag").cloned().unwrap_or(Value::Null))?;
+                let index = body.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+                self.restore(tag, index, &items()?)?;
+            }
+            "assign" => self.assign(&items()?, &list("add"), &list("remove"))?,
+            _ => return Err(AppError::new("未知的标签操作")),
+        }
+        Ok(String::new())
+    }
+}
+
+fn meta_file(paths: &Paths) -> PathBuf {
+    paths.data_dir.join("library").join("mod-meta.json")
+}
+
+/// 读取标签数据。文件损坏时先留一份备份再当作空的，不直接覆盖用户的整理结果。
+async fn load_meta(paths: &Paths) -> Meta {
+    let file = meta_file(paths);
+    let Ok(bytes) = tokio::fs::read(&file).await else { return Meta::default() };
+    match serde_json::from_slice(&bytes) {
+        Ok(meta) => meta,
+        Err(err) => {
+            crate::applog::warn("tags", format!("标签文件读不出来，已另存为 mod-meta.bad.json: {err}"));
+            let _ = tokio::fs::copy(&file, file.with_file_name("mod-meta.bad.json")).await;
+            Meta::default()
+        }
+    }
+}
+
+pub async fn tags(paths: &Paths) -> AppResult<Value> {
+    let _guard = LOCK.lock().await;
+    Ok(serde_json::to_value(load_meta(paths).await)?)
+}
+
+pub async fn tags_apply(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let _guard = LOCK.lock().await;
+    let mut meta = load_meta(paths).await;
+    let created = meta.apply(body)?;
+    let mut value = serde_json::to_value(&meta)?;
+    write_json_atomic(meta_file(paths), &value).await?;
+    if !created.is_empty() {
+        value["created"] = json!(created);
+    }
+    Ok(value)
+}
+
+// ---------------------------------------------------------------- 译文
+
+fn translation_dir(paths: &Paths) -> PathBuf {
+    paths.data_dir.join("translations")
+}
+
+fn valid_id(id: &str) -> AppResult<&str> {
+    if id.is_empty() || id.len() > 12 || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::new("无效的模组 ID"));
+    }
+    Ok(id)
+}
+
+async fn load_index(paths: &Paths) -> Map<String, Value> {
+    match read_json_safe(translation_dir(paths).join("index.json")).await {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
+/// 译文索引：`{ <forgeId>: { teaser: {h, text, model, at}, description: {h, model, at} } }`。
+/// `h` 是界面算出来的原文指纹，原文更新后对不上就提示重新翻译。
+pub async fn translations(paths: &Paths) -> AppResult<Value> {
+    let _guard = LOCK.lock().await;
+    Ok(Value::Object(load_index(paths).await))
+}
+
+/// 某个模组说明的译文正文。
+pub async fn translation_text(paths: &Paths, id: &str) -> AppResult<Value> {
+    let file = translation_dir(paths).join(format!("{}.json", valid_id(id)?));
+    Ok(read_json_safe(file).await.unwrap_or(Value::Null))
+}
+
+/// 保存一批译文：`{ model, items: [{ id, teaser?: {h, text}, description?: {h, text} }] }`。
+pub async fn save_translations(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let _guard = LOCK.lock().await;
+    let mut index = load_index(paths).await;
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+    let at = now_iso();
+    for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
+        let id = valid_id(item.get("id").and_then(Value::as_str).unwrap_or(""))?;
+        let part = |name: &str| {
+            let part = item.get(name)?;
+            let text = part.get("text")?.as_str().filter(|t| !t.trim().is_empty())?;
+            Some((part.get("h").and_then(Value::as_str).unwrap_or("").to_string(), text.to_string()))
+        };
+        let entry = index.entry(id.to_string()).or_insert_with(|| json!({}));
+        if let Some((h, text)) = part("teaser") {
+            entry["teaser"] = json!({ "h": h, "text": text, "model": model, "at": at });
+        }
+        if let Some((h, text)) = part("description") {
+            let file = translation_dir(paths).join(format!("{id}.json"));
+            write_json_atomic(file, &json!({ "h": h, "text": text })).await?;
+            entry["description"] = json!({ "h": h, "model": model, "at": at });
+        }
+    }
+    let value = Value::Object(index);
+    write_json_atomic(translation_dir(paths).join("index.json"), &value).await?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(keys: &[&str]) -> Entry {
+        Entry { keys: keys.iter().map(|k| k.to_string()).collect(), ..Default::default() }
+    }
+
+    fn tags_of(meta: &Meta, keys: &[&str]) -> Vec<String> {
+        let keys = clean_keys(&item(keys).keys);
+        let ids = meta.mods.iter().find(|e| same_mod(&e.keys, &keys)).map(|e| e.tags.clone()).unwrap_or_default();
+        ids.iter().filter_map(|id| meta.tags.iter().find(|t| &t.id == id)).map(|t| t.name.clone()).collect()
+    }
+
+    #[test]
+    fn tags_follow_a_mod_after_it_is_linked_or_renamed() {
+        let mut meta = Meta::default();
+        let combat = meta.create("战斗", "r").unwrap();
+        let ai = meta.create(" AI  行为 ", "").unwrap();
+        assert_eq!(meta.tags[1].name, "AI 行为");
+        assert_ne!(meta.tags[1].color, "r", "没指定颜色时避开已用过的");
+        // 先按文件名打标签，后来关联到模组库（多了 Forge ID），两条合成一条
+        meta.assign(&[item(&["k:SAIN.dll"])], std::slice::from_ref(&ai), &[]).unwrap();
+        meta.assign(&[item(&["f:791", "k:sain"])], std::slice::from_ref(&combat), &[]).unwrap();
+        assert_eq!(meta.mods.len(), 1);
+        assert_eq!(tags_of(&meta, &["f:791"]), ["战斗", "AI 行为"], "按标签列表的顺序");
+        // 升级后文件夹改名，仍能凭 Forge ID 认出来
+        assert_eq!(tags_of(&meta, &["f:791", "k:sain-next"]).len(), 2);
+        // 同名文件夹但来源不同，不是同一个模组
+        assert!(tags_of(&meta, &["f:999", "k:sain"]).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_tag_can_be_undone() {
+        let mut meta = Meta::default();
+        let a = meta.create("画面", "b").unwrap();
+        let b = meta.create("音效", "t").unwrap();
+        meta.assign(&[item(&["k:one"]), item(&["k:two"])], std::slice::from_ref(&a), &[]).unwrap();
+        meta.assign(&[item(&["k:two"])], std::slice::from_ref(&b), &[]).unwrap();
+        let before = meta.clone();
+        meta.delete(&a).unwrap();
+        assert_eq!(meta.mods.len(), 1, "没有标签的模组不留空记录");
+        meta.restore(before.tags[0].clone(), 0, &[item(&["k:one"]), item(&["k:two"])]).unwrap();
+        assert_eq!(meta.tags, before.tags);
+        assert_eq!(tags_of(&meta, &["k:one"]), ["画面"]);
+        assert_eq!(tags_of(&meta, &["k:two"]), ["画面", "音效"]);
+    }
+
+    #[test]
+    fn names_are_unique_and_bad_input_is_refused() {
+        let mut meta = Meta::default();
+        let id = meta.apply(&json!({ "op": "create", "name": "Loot", "items": [{ "keys": ["k:x"] }] })).unwrap();
+        assert_eq!(meta.create("loot", "").unwrap(), id, "同名不重复建");
+        assert_eq!(tags_of(&meta, &["k:x"]), ["Loot"]);
+        let other = meta.create("别的", "").unwrap();
+        assert!(meta.update(&other, Some("LOOT"), None).is_err());
+        assert!(meta.create("  ", "").is_err());
+        assert!(meta.create(&"长".repeat(MAX_NAME + 1), "").is_err());
+        assert!(meta.assign(&[item(&["k:x"])], &["不存在".into()], &[]).is_err());
+        assert!(meta.apply(&json!({ "op": "?" })).is_err());
+        assert!(clean_keys(&item(&["f:12a", "k:--", "x:1", "f:"]).keys).is_empty());
+    }
+
+    #[tokio::test]
+    async fn translations_keep_teaser_and_description_apart() {
+        let root = std::env::temp_dir().join(format!("spt-tr-{}", uid()));
+        let paths = Paths::new(root.clone(), root.join("data"));
+        save_translations(&paths, &json!({ "model": "m1", "items": [
+            { "id": "12", "teaser": { "h": "a", "text": "简介" } },
+            { "id": "12", "description": { "h": "b", "text": "<p>说明</p>" } },
+            { "id": "13", "teaser": { "h": "c", "text": "  " } },
+        ] })).await.unwrap();
+        let index = translations(&paths).await.unwrap();
+        assert_eq!(index["12"]["teaser"]["text"], "简介");
+        assert_eq!(index["12"]["description"]["h"], "b");
+        assert!(index["12"]["description"].get("text").is_none(), "正文不进索引");
+        assert!(index["13"].get("teaser").is_none(), "空译文不保存");
+        assert_eq!(translation_text(&paths, "12").await.unwrap()["text"], "<p>说明</p>");
+        assert!(translation_text(&paths, "..\\x").await.is_err());
+        // 标签写进磁盘再读回来
+        let made = tags_apply(&paths, &json!({ "op": "create", "name": "任务" })).await.unwrap();
+        assert_eq!(made["created"], made["tags"][0]["id"]);
+        assert_eq!(tags(&paths).await.unwrap()["tags"], made["tags"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

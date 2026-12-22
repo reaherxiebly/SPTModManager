@@ -504,7 +504,7 @@ ENTER.setup = opts => { if (opts?.method) SU.way = { existing: 'have', manual: '
 
 // ---------------- 设置 ----------------
 const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc: 'dir' };
-const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['log', '日志与上报'], ['look', '外观']];
+const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['ai', 'AI'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
   const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录', archiveDir: '选择模组压缩包目录' }[k];
@@ -604,6 +604,7 @@ R.set = function renderSet() {
   <div class="opt"><div><b>下载代理</b><small>留空跟随系统；direct 为直连。填加速器的 HTTP 端口，例如 127.0.0.1:7890，不支持 SOCKS</small></div><input type="text" class="fld mono" style="width:320px" placeholder="127.0.0.1:7890" aria-label="下载代理" spellcheck="false" data-bind="SEX.px" data-input="net-in" data-k="px" value="${esc(SE.px ?? s.downloadProxy ?? '')}"></div>
   <div class="opt"><div><b>GitHub 镜像</b><small>第三方提供，只在直连 GitHub 失败后使用。不确定时留空</small></div><input type="text" class="fld mono" style="width:320px" placeholder="https://镜像域名/" aria-label="GitHub 镜像" spellcheck="false" data-bind="SEX.mi" data-input="net-in" data-k="mi" value="${esc(SE.mi ?? s.githubMirror ?? '')}"></div>
   <div class="opt"><div><b>连接测试</b>${netT}</div><button type="button" class="btn sm" data-act="net-test"${attr('disabled', SE.nb)}>${SE.nb ? '<span class="spin"></span>' : ''}${net ? '重新测试' : '测试连接'}</button><button type="button" class="btn sm pri" data-act="net-save">保存</button></div></div></section>
+  ${aiSettings()}
   <section id="set-log" aria-labelledby="h-log"><h2 id="h-log">日志与上报</h2><div class="pan"><div class="opt"><div><b>日志文件</b><small>按天保存在本机，平时不会上传</small></div><button type="button" class="btn sm" data-act="log-dir">打开目录</button></div><div class="opt"><div><b>上报问题</b><small>只有点提交时才会发送，会自动去掉用户名、密码和令牌</small></div><button type="button" class="btn sm" data-act="report">填写…</button></div></div></section>
   <section id="set-look" aria-labelledby="h-look"><h2 id="h-look">外观</h2><div class="pan">
   <div class="opt"><div><b>主题</b><small>跟随系统时随 Windows 的深色 / 浅色设置切换</small></div>${lookSeg('theme', [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])}</div>
