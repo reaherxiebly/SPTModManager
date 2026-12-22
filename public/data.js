@@ -124,13 +124,15 @@ function buildTag(d) {
 
 // ---------------- 状态与配置 ----------------
 async function loadState() {
-  const prevHeadless = D.state?.headlessPath;
+  const prev = D.state;
   D.state = await api('/api/state');
   (D.state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
-  if (prevHeadless !== D.state.headlessPath) HEALTH.reset?.();
+  if (prev?.headlessPath !== D.state.headlessPath) HEALTH.reset?.();
   $('#appVer').textContent = D.state.appVersion ? 'v' + D.state.appVersion : '';
   APP.classList.toggle('no-fika', !hasFika());
   if (D.state.headlessOnGameExit === 'pause') saveConfig({ headlessOnGameExit: 'stop' });
+  // 目录没换时（例如只是保存了设置），读完之前先按原来的显示
+  if (prev && prev.mainPath === D.state.mainPath && prev.headlessPath === D.state.headlessPath) keepMods(); else D.lastMods = null;
   D.mods = { main: null, headless: null };
   await Promise.all([loadArchives(), loadAllMods()]);
   loadSptVersions().catch(() => {});
@@ -166,9 +168,13 @@ async function loadAllMods() {
   rerender();
   modsChanged();
 }
+/** 重新读取之前先留一份：读完之前界面按原来的显示，列表和数量不会闪一下空白 */
+const keepMods = () => { D.lastMods = { main: D.mods.main || D.lastMods?.main, headless: D.mods.headless || D.lastMods?.headless }; };
+/** 某一端现在该显示的模组：正在重新读取时是上一次的结果。只用来显示，判断能不能操作要用 D.mods */
+const modsAt = which => D.mods[which] || ((which === 'main' ? hasMain() : hasFika()) && D.lastMods?.[which]) || null;
 /** 模组有变化：清缓存后重新读取两端模组和压缩包安装状态 */
 async function refreshMods() {
-  D.lastMods = { main: D.mods.main || D.lastMods?.main, headless: D.mods.headless || D.lastMods?.headless }; // 读完之前先按原来的显示，列表不会闪一下空白
+  keepMods();
   D.mods = { main: null, headless: null };
   await Promise.allSettled([loadArchives(), loadAllMods()]);
   D.unified = buildUnifiedMods();
@@ -234,7 +240,6 @@ const SLOTS = ['main-server', 'main-client', 'headless-server', 'headless-client
 const normModKey = s => String(s || '').toLowerCase().replace(/\.(dll|disabled)$/g, '').replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
 function buildUnifiedMods() {
   const pool = [];
-  const modsAt = which => D.mods[which] || ((which === 'main' ? hasMain() : hasFika()) && D.lastMods?.[which]) || null;
   for (const which of ['main', 'headless']) {
     const mc = modsAt(which);
     if (!mc) continue;

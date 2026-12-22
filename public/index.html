@@ -61,14 +61,14 @@
       <button type="button" class="icb bare" id="layoutBtn" aria-label="切换到顶部导航（Ctrl + B）" title="切换到顶部导航（Ctrl + B）"><svg aria-hidden="true"><use href="#i-panel-left"/></svg></button>
     </div>
     <nav class="nav" id="nav" data-ind aria-label="页面导航">
-      <button type="button" class="ni" data-go="launch"><svg aria-hidden="true"><use href="#i-play"/></svg><span>启动</span></button>
-      <button type="button" class="ni" data-go="mods"><svg aria-hidden="true"><use href="#i-layers"/></svg><span>模组</span><span class="num" id="navModsN"></span></button>
-      <button type="button" class="ni" data-go="lib"><svg aria-hidden="true"><use href="#i-globe"/></svg><span>模组库</span></button>
-      <button type="button" class="ni" data-go="lang"><svg aria-hidden="true"><use href="#i-lang"/></svg><span>汉化</span></button>
-      <button type="button" class="ni" data-go="fika"><svg aria-hidden="true"><use href="#i-users"/></svg><span>联机</span></button>
-      <button type="button" class="ni" data-go="ai" id="navAi" hidden><svg aria-hidden="true"><use href="#i-spark"/></svg><span>AI 助手</span></button>
+      <button type="button" class="ni" data-go="launch"><svg aria-hidden="true"><use href="#i-play"/></svg><span class="lb" data-t="启动">启动</span></button>
+      <button type="button" class="ni" data-go="mods"><svg aria-hidden="true"><use href="#i-layers"/></svg><span class="lb" data-t="模组">模组</span><span class="num" id="navModsN"></span></button>
+      <button type="button" class="ni" data-go="lib"><svg aria-hidden="true"><use href="#i-globe"/></svg><span class="lb" data-t="模组库">模组库</span></button>
+      <button type="button" class="ni" data-go="lang"><svg aria-hidden="true"><use href="#i-lang"/></svg><span class="lb" data-t="汉化">汉化</span></button>
+      <button type="button" class="ni" data-go="fika"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="lb" data-t="联机">联机</span></button>
+      <button type="button" class="ni" data-go="ai" id="navAi" hidden><svg aria-hidden="true"><use href="#i-spark"/></svg><span class="lb" data-t="AI 助手">AI 助手</span></button>
       <hr>
-      <button type="button" class="ni" data-go="set"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>设置</span></button>
+      <button type="button" class="ni" data-go="set"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="lb" data-t="设置">设置</span></button>
     </nav>
     <section class="run" id="run" aria-label="运行状态"></section>
   </aside>
@@ -87,14 +87,14 @@
       <div class="grip" id="logGrip" role="separator" aria-orientation="horizontal" aria-label="拖动调整日志高度" tabindex="0"></div>
       <header class="lhd">
         <b>日志</b>
-        <div class="seg sm" id="logFilter" data-ind role="group" aria-label="按级别筛选">
-          <button type="button" data-lf="all" aria-pressed="true">全部 <span class="num" id="logN">0</span></button>
-          <button type="button" data-lf="warn" aria-pressed="false">警告 <span class="num" id="logNW">0</span></button>
-          <button type="button" data-lf="err" aria-pressed="false">错误 <span class="num" id="logNE">0</span></button>
+        <div class="seg sm" id="logFilter" data-ind role="group" style="--nd:2" aria-label="按级别筛选">
+          <button type="button" data-lf="all" aria-pressed="true"><span class="lb" data-t="全部">全部</span> <span class="num" id="logN">0</span></button>
+          <button type="button" data-lf="warn" aria-pressed="false"><span class="lb" data-t="警告">警告</span> <span class="num" id="logNW">0</span></button>
+          <button type="button" data-lf="err" aria-pressed="false"><span class="lb" data-t="错误">错误</span> <span class="num" id="logNE">0</span></button>
         </div>
         <span class="end">
           <button type="button" class="btn gho sm" data-act="report"><svg aria-hidden="true"><use href="#i-flag"/></svg>上报问题</button>
-          <button type="button" class="btn gho sm" id="logCopy">复制</button>
+          <button type="button" class="btn gho sm" id="logCopy"><span class="hold sp" data-w="复制失败"><span>复制</span></span></button>
           <button type="button" class="btn gho sm" id="logClear">清空</button>
           <button type="button" class="icb bare" id="logHide" aria-label="收起日志" title="收起日志（Ctrl + `）"><svg aria-hidden="true"><use href="#i-chev"/></svg></button>
         </span>
