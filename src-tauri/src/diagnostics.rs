@@ -670,7 +670,7 @@ pub fn scan_candidates(paths: &Paths, config: &Config, ui_log_len: usize) -> Vec
     out
 }
 
-fn read_tail_redacted(path: &Path, cap_bytes: u64) -> AppResult<(String, bool)> {
+pub fn read_tail_redacted(path: &Path, cap_bytes: u64) -> AppResult<(String, bool)> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| AppError::new(format!("读取 {} 失败: {e}", path.display())))?;
     let total = file.metadata().map(|m| m.len()).unwrap_or(0);

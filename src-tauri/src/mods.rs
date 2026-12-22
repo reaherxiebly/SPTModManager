@@ -601,7 +601,7 @@ pub async fn copy_mod_between_projects(
         "patcher" => (Vec::new(), Vec::new(), vec![key.to_string()]),
         _ => (Vec::new(), vec![key.to_string()], Vec::new()),
     };
-    let manifest = json!({
+    let mut manifest = json!({
         "id": manifest_id,
         "name": src_manifest.as_ref().and_then(|m| m.get("name")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(key),
         "version": src_manifest.as_ref().and_then(|m| m.get("version")).cloned().unwrap_or(json!("")),
@@ -615,6 +615,11 @@ pub async fn copy_mod_between_projects(
         "files": written,
         "projectPath": crate::util::normalize_path(&to_root).to_string_lossy(),
     });
+    // 文件和来源端一样，关联也一起带过去，两端才能一起检查更新
+    let link = crate::links::read_end(paths, from).await.ok().and_then(|end| end.find(component, key, ""));
+    if let Some(link) = link {
+        link.write(&mut manifest);
+    }
     let manifest_dir = paths.manifest_dir(&to.id);
     tokio::fs::create_dir_all(&manifest_dir).await?;
     write_json(manifest_dir.join(format!("{manifest_id}.json")), &manifest).await?;

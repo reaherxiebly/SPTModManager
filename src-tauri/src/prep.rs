@@ -9,7 +9,7 @@ use crate::community_loc::CommunityLocalization;
 use crate::compat::{compat_level, parse_spt_range, project_family, CompatLevel};
 use crate::config::{Config, Project};
 use crate::detect::{detect_project, scan_client_mods, scan_server_mods, server_base_name};
-use crate::download::{DownloadMode, DownloadRequest, Net};
+use crate::download::{check_sha256, DownloadMode, DownloadRequest, Net};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
 use crate::forge_ops::{download_forge_version, perform_forge_install};
@@ -1158,7 +1158,7 @@ pub async fn download_from_url(
     }
 
     // 2. GitHub 仓库 / Release 页链接解析实际下载 URL
-    let (dl_url, page_url, fallback_name, sha256) = match target {
+    let (dl_url, page_url, fallback_name, source_name, sha256) = match target {
         LinkTarget::GitHubRepo { owner, repo, tag } => {
             let api = match &tag {
                 Some(t) => format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{t}"),
@@ -1169,9 +1169,9 @@ pub async fn download_from_url(
             let asset = pick_github_asset(&rel, mode)
                 .ok_or_else(|| AppError::new(format!("仓库 {owner}/{repo} 的 Release 中未找到可下载的压缩包 / DLL / 汉化文件")))?;
             log(format!("找到发布文件：{}（{}）", asset.name, asset.tag));
-            (asset.url, asset.html_url, format!("{repo}-{}", asset.tag), asset.sha256)
+            (asset.url, asset.html_url, format!("{repo}-{}", asset.tag), asset.name, asset.sha256)
         }
-        LinkTarget::Direct(u) => (u.clone(), u, format!("download-{}", &uid()[..6]), None),
+        LinkTarget::Direct(u) => (u.clone(), u, format!("download-{}", &uid()[..6]), String::new(), None),
         LinkTarget::ForgeMod(_) => unreachable!(),
     };
 
@@ -1201,13 +1201,7 @@ pub async fn download_from_url(
         })
         .await?;
 
-    if let Some(expected) = sha256.as_deref() {
-        let actual = sha256_hex_file(&saved).await.unwrap_or_default();
-        if !actual.eq_ignore_ascii_case(expected) {
-            let _ = tokio::fs::remove_file(&saved).await;
-            return Err(AppError::new("下载文件 SHA-256 校验失败，已删除，请重试"));
-        }
-    }
+    check_sha256(&saved, &source_name, sha256.as_deref().unwrap_or("")).await?;
 
     let file_name = saved
         .file_name()

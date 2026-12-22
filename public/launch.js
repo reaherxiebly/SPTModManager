@@ -11,7 +11,9 @@ const anyRunning = () => !!PS.p && ['server', 'headless', 'launcher', 'game'].so
 const headlessOn = () => hasFika() && !!D.state?.headlessEnabled;
 
 function renderProcs(p) {
+  const was = anyRunning();
   PS.p = p;
+  if (was !== anyRunning()) rerender('mods', 'updates');
   for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); }
   rerender('launch', 'shell');
 }
@@ -50,9 +52,15 @@ async function launchOne(target, label) {
     return true;
   } catch (e) { log(`启动${label}失败：${e.message}`, 'err'); return false; }
 }
+/** 正在更新模组时不启动程序，免得加载到只换了一半的文件 */
+function updatingNow() {
+  if (!UP.run) return false;
+  toast('正在更新模组，更新完再启动', { k: 'warn', act: '查看', run: () => openUpdates('new') });
+  return true;
+}
 /** 一键启动：服务端 → 等待就绪 → Headless（勾选时）→ 启动器。任何一步失败或被中断都会停下 */
 async function launchAll() {
-  if (!hasMain() || LN.running || PS.busy) return;
+  if (!hasMain() || LN.running || PS.busy || updatingNow()) return;
   const seq = ++LN.seq, cancelled = () => seq !== LN.seq;
   LN.running = true; LN.fail = ''; LN.step = 'check'; rerender('launch', 'shell');
   try {
@@ -95,7 +103,7 @@ async function launchAll() {
   }
 }
 async function startOne(k) {
-  if (PS.busy || LN.running) return;
+  if (PS.busy || LN.running || updatingNow()) return;
   PS.busy = true; LN.single = k; rerender('launch', 'shell');
   try { await launchOne(k, stepName(k)); } finally { PS.busy = false; LN.single = ''; await pollProcs(); }
 }
@@ -126,7 +134,8 @@ async function loadReleasesForTip() {
   try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; rerender('launch'); } catch { D.releases = []; }
 }
 function todoItems() {
-  const list = [];
+  const list = [], ups = UP.run ? [] : upView().news;
+  if (ups.length) list.push({ w: false, key: 'upd', n: `${ups.length} 个模组可以更新`, d: ups.slice(0, 3).map(r => `${r.name} ${r.to}`).join('、') + (ups.length > 3 ? ' 等' : ''), a: '查看', act: 'data-act="up-open" data-tab="new"' });
   for (const it of D.unified) {
     if (!it.anyInstalled || it.protected) continue;
     const c = modCompatOf(it);
