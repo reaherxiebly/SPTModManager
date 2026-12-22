@@ -9,8 +9,8 @@ use crate::config::{list_projects, Config, Project};
 use crate::detect::{detect_project, ModRow};
 use crate::error::{AppError, AppResult};
 use crate::forge::{forge_data, sort_forge_versions, urlencode, Forge};
-use crate::conflicts::OnConflict;
-use crate::forge_ops::{conflicts_of, prepare_forge, Package};
+use crate::conflicts::{OnConflict, Scan};
+use crate::forge_ops::{prepare_forge, Package};
 use crate::github::{self, GitHub};
 use crate::library::Library;
 use crate::links::{self, EndLinks, UNKNOWN_VERSION};
@@ -652,40 +652,44 @@ pub async fn update(
     if let Some(link) = link.as_ref().filter(|l| !l.name.is_empty()) {
         extra["forgeName"] = json!(link.name);
     }
-    let mut packages: Vec<Package> = Vec::new();
+    let mut packages: Vec<(Package, github::Sides)> = Vec::new();
     let outcome = async {
         for (version, targets) in by_version {
             if let Some(link) = link.as_ref().filter(|_| id.forge_id().is_none()) {
                 github.prepare_update(paths, config, library, link, version, targets, &mut packages).await?;
                 continue;
             }
-            let targets = targets.into_iter().map(|t| (t.project, t.only)).collect();
+            let targets: github::Sides = targets.into_iter().map(|t| (t.project, t.only)).collect();
             let package =
-                prepare_forge(paths, config, forge, library, &id.to_string(), version, targets, false, &extra).await?;
+                prepare_forge(paths, config, forge, library, &id.to_string(), version, &targets, false, &extra).await?;
             let mismatch = package.mismatch();
-            packages.push(package);
+            packages.push((package, targets));
             if let Some(mismatch) = mismatch {
                 let fits = mismatch["modCompat"].as_str().unwrap_or("未知");
                 return Err(AppError::new(format!("版本不兼容：{version} 适配 SPT {fits}")));
             }
         }
         if on_conflict.is_none() {
-            let groups = conflicts_of(paths, packages.iter()).await;
-            if !groups.is_empty() {
-                return Ok(json!({ "ok": false, "conflicts": groups }));
+            let mut scan = Scan::default();
+            for (package, targets) in &packages {
+                package.scan(&mut scan, paths, targets).await;
+            }
+            if !scan.groups.is_empty() {
+                return Ok(json!({ "ok": false, "conflicts": scan.groups }));
             }
         }
         let mut installed = Vec::new();
         let mut last = json!({});
-        for package in &packages {
-            last = package.install(paths, Some(on_conflict.unwrap_or(OnConflict::Overwrite))).await?;
+        let decided = Some(on_conflict.unwrap_or(OnConflict::Overwrite));
+        for (package, targets) in &packages {
+            last = package.install(paths, targets, &json!({}), decided).await?;
             installed.extend(last["installed"].as_array().cloned().unwrap_or_default());
         }
         last["installed"] = Value::Array(installed);
         Ok(last)
     }
     .await;
-    for package in &packages {
+    for (package, _) in &packages {
         package.cleanup().await;
     }
     outcome

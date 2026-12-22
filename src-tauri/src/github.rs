@@ -12,9 +12,8 @@ use crate::compat::{compat_level, parse_spt_range, CompatLevel, Family};
 use crate::config::{Config, Project};
 use crate::download::{check_sha256, describe_error, DownloadMode, DownloadRequest, Net, APP_UA};
 use crate::error::{AppError, AppResult};
-use crate::archive::each_side;
-use crate::conflicts::OnConflict;
-use crate::forge_ops::{conflicts_of, prepare_fetched, Fetched, Package};
+use crate::conflicts::{OnConflict, Scan};
+use crate::forge_ops::{Fetched, Package};
 use crate::library::Library;
 use crate::links::UNKNOWN_VERSION;
 use crate::paths::Paths;
@@ -945,7 +944,7 @@ impl GitHub {
         Ok((saved, false))
     }
 
-    /// 下载并解压分析好，装的时候会关联到这个项目。不改动游戏目录；`check` 检查包里的内容。
+    /// 下载、解压并分析一个文件，不改动游戏目录；装好后关联到这个项目。`check` 检查包里的内容。
     #[allow(clippy::too_many_arguments)]
     async fn prepare(
         &self,
@@ -956,7 +955,7 @@ impl GitHub {
         release: &Release,
         file: &Asset,
         link: &Link,
-        targets: Vec<(Project, Option<&'static str>)>,
+        targets: &[(Project, Option<&str>)],
         force: bool,
         check: &(dyn Fn(&Analysis) -> AppResult<()> + Send + Sync),
     ) -> AppResult<Package> {
@@ -975,11 +974,11 @@ impl GitHub {
             cache: json!({ "forge": Value::Null, "github": { "id": link.id, "name": link.name, "version": link.version, "file": link.file } }),
             extra: link.fields(),
         };
-        prepare_fetched(paths, config, library, fetched, targets, force, check).await
+        Package::prepare(paths, config, library, fetched, targets, force, check).await
     }
 
     /// 界面里选好了文件：下载，需要时接着安装。每个文件各有结果，一个失败不影响别的。
-    /// 全部准备好、查完冲突才开始写；`on_conflict` 为 `None` 时有冲突就只返回冲突列表。
+    /// `on_conflict` 为 `None` 时先查完全部文件，会覆盖其他模组的文件就返回冲突列表，一个也不装。
     #[allow(clippy::too_many_arguments)]
     pub async fn download_files(
         &self,
@@ -1004,66 +1003,61 @@ impl GitHub {
         }
         // 附加包可能和主包装在同一个文件夹：主包最后装，这个文件夹才算主包的
         files.sort_by_key(|f| !f.extra);
-        let link_of = |file: &Asset| Link {
-            id: Source::github(&repo.name, &file.kind),
-            name: repo.name.clone(),
-            version: file.version.clone(),
-            file: file.pattern.clone(),
-        };
-        let mut results = Vec::new();
-        if targets.is_empty() {
-            for file in files {
-                let outcome = self.fetch(config, library, &repo, release, file, &link_of(file)).await.map(|(saved, reused)| {
+        let targets: Vec<(Project, Option<&str>)> = targets.iter().map(|p| (p.clone(), None)).collect();
+        let mut ready = Vec::new();
+        for file in files {
+            let link = Link {
+                id: Source::github(&repo.name, &file.kind),
+                name: repo.name.clone(),
+                version: file.version.clone(),
+                file: file.pattern.clone(),
+            };
+            let step = if targets.is_empty() {
+                self.fetch(config, library, &repo, release, file, &link).await.map(|(saved, reused)| {
                     let name = saved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    json!({ "ok": true, "file": name, "reused": reused })
-                });
-                results.push((file, outcome));
+                    Step::Done(json!({ "ok": true, "file": name, "reused": reused }))
+                })
+            } else {
+                self.prepare(paths, config, library, &repo, release, file, &link, &targets, force, &|_| Ok(())).await.map(|p| Step::Install(Box::new(p)))
+            };
+            ready.push((file, link, step));
+        }
+        let packages = || ready.iter().filter_map(|(.., step)| if let Ok(Step::Install(package)) = step { Some(package) } else { None });
+        if on_conflict.is_none() {
+            let mut scan = Scan::default();
+            for package in packages().filter(|p| p.mismatch().is_none()) {
+                package.scan(&mut scan, paths, &targets).await;
             }
-        } else {
-            let mut packages = Vec::new();
-            for file in files {
-                let (link, targets) = (link_of(file), each_side(targets, None));
-                let package =
-                    self.prepare(paths, config, library, &repo, release, file, &link, targets, force, &|_| Ok(())).await;
-                packages.push((file, package));
-            }
-            if on_conflict.is_none() {
-                let ready = || packages.iter().filter_map(|(_, p)| p.as_ref().ok());
-                let groups = conflicts_of(paths, ready()).await;
-                if !groups.is_empty() {
-                    for package in ready() {
-                        package.cleanup().await;
-                    }
-                    return Ok(json!({ "results": [], "conflicts": groups }));
+            if !scan.groups.is_empty() {
+                for package in packages() {
+                    package.cleanup().await;
                 }
-            }
-            for (file, package) in packages {
-                let outcome = match package {
-                    Ok(package) => {
-                        let outcome = package.install(paths, Some(on_conflict.unwrap_or(OnConflict::Overwrite))).await;
-                        package.cleanup().await;
-                        outcome
-                    }
-                    Err(err) => Err(err),
-                };
-                results.push((file, outcome));
+                return Ok(json!({ "results": [], "conflicts": scan.groups }));
             }
         }
-        let mut results: Vec<Value> = results
-            .into_iter()
-            .map(|(file, outcome)| {
-                let mut result =
-                    outcome.unwrap_or_else(|err| json!({ "ok": false, "file": file.name, "error": err.error }));
-                result["name"] = json!(file.name);
-                result["id"] = json!(link_of(file).id);
-                result
-            })
-            .collect();
+        let decided = Some(on_conflict.unwrap_or(OnConflict::Overwrite));
+        let mut results = Vec::new();
+        for (file, link, step) in ready {
+            let outcome = match step {
+                Ok(Step::Done(value)) => Ok(value),
+                Ok(Step::Install(package)) => {
+                    let outcome = package.install(paths, &targets, &json!({}), decided).await;
+                    package.cleanup().await;
+                    outcome
+                }
+                Err(err) => Err(err),
+            };
+            let mut result = outcome.unwrap_or_else(|err| json!({ "ok": false, "file": file.name, "error": err.error }));
+            result["name"] = json!(file.name);
+            result["id"] = json!(link.id);
+            results.push(result);
+        }
         results.reverse();
         Ok(json!({ "results": results }))
     }
 
-    /// 准备好更新到指定版本要装的包，加进 `out`；还没有改动游戏目录。出错时已经加进去的由调用方清理。
+    /// 准备好更新到指定版本要装的包，连同（端，只装哪一侧）加进 `out`；还没有改动游戏目录。
+    /// 出错时已经加进去的由调用方清理。
     #[allow(clippy::too_many_arguments)]
     pub async fn prepare_update(
         &self,
@@ -1073,7 +1067,7 @@ impl GitHub {
         link: &Link,
         version: &str,
         targets: Vec<Target>,
-        out: &mut Vec<Package>,
+        out: &mut Vec<(Package, Sides)>,
     ) -> AppResult<()> {
         let (name, kind) = link.id.github_parts().ok_or_else(|| AppError::new("不是 GitHub 来源"))?;
         let (repo, found) = self.repo(name, 3_600_000).await;
@@ -1102,12 +1096,11 @@ impl GitHub {
                 name: repo.name.clone(),
                 id: link.id.clone(),
             };
-            let sides: Vec<(Project, Option<&'static str>)> = targets.iter().map(|t| (t.project.clone(), t.only)).collect();
+            let sides: Sides = targets.iter().map(|t| (t.project.clone(), t.only)).collect();
             let check = |analysis: &Analysis| keeps_both_sides(analysis, &targets);
-            let package =
-                self.prepare(paths, config, library, &repo, pick.release, file, &next, sides, false, &check).await?;
+            let package = self.prepare(paths, config, library, &repo, pick.release, file, &next, &sides, false, &check).await?;
             let mismatch = package.mismatch();
-            out.push(package);
+            out.push((package, sides));
             if let Some(mismatch) = mismatch {
                 let fits = mismatch["modCompat"].as_str().unwrap_or("未知");
                 return Err(AppError::new(format!("没有更新：压缩包里写着 {version} 适配 SPT {fits}")));
@@ -1116,6 +1109,15 @@ impl GitHub {
         Ok(())
     }
 }
+
+/// 选好的一个文件：只下载，或者已经解压好、等着安装。
+enum Step {
+    Done(Value),
+    Install(Box<Package>),
+}
+
+/// 一个包要装到的（端，只装哪一侧）。
+pub type Sides = Vec<(Project, Option<&'static str>)>;
 
 /// 更新时的一端。
 pub struct Target {

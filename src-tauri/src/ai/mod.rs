@@ -117,9 +117,14 @@ async fn run_turn(endpoint: &Endpoint, req: &Req<'_>, emit: Emit<'_>) -> Result<
             Err(failure) => Err(failure),
         };
         let failure = match result {
-            Ok(()) => {
-                lock(&FIXES).insert(req.memo.to_string(), fixes);
-                return Ok(reader.finish(req.tag, emit));
+            Ok(whole) => {
+                // 为这段对话去掉过旧内容时，同一次里的其他调整也可能是它引起的，都不记到模型上
+                if !fixes.iter().any(Fix::once) {
+                    lock(&FIXES).insert(req.memo.to_string(), fixes);
+                }
+                let cut = !whole && !reader.ended();
+                let turn = reader.finish(req.tag, emit);
+                return Ok(Turn { cut: cut && turn.calls.is_empty(), ..turn });
             }
             // 已经输出了一部分，重来会重复，直接报给用户
             Err(failure) if started => return Err(failure),
@@ -155,10 +160,10 @@ fn prepare(messages: &mut [Msg], model: &Model) {
             Msg::User { parts } => {
                 for part in parts.iter_mut() {
                     match part {
-                        Part::Text { text } => *text = redact_sensitive(text),
+                        Part::Text { text, .. } => *text = redact_sensitive(text),
                         Part::Media { kind, name, data, .. } if data.is_empty() || !model.accepts(kind) => {
                             let why = if data.is_empty() { "内容没有保留" } else { "当前模型不能接收" };
-                            *part = Part::Text { text: format!("（附件 {name}：{why}）") };
+                            *part = Part::Text { text: format!("（附件 {name}：{why}）"), hidden: false };
                         }
                         _ => {}
                     }
@@ -186,13 +191,32 @@ pub struct ChatBody {
     effort: Option<String>,
 }
 
+/// 一次请求的停止信号。点「停止」可能比请求登记得早（附件大时解析要一会儿），所以谁先来都行。
+struct Run {
+    id: String,
+    stop: Arc<Notify>,
+}
+
+impl Run {
+    fn new(id: &str) -> Self {
+        Self { id: id.into(), stop: lock(&RUNS).entry(id.to_string()).or_default().clone() }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        lock(&RUNS).remove(&self.id);
+    }
+}
+
 fn endpoint_of(net: &NetSettings, provider: &Provider) -> AppResult<Endpoint> {
     Endpoint::new(net, provider.format, &provider.base_url, secret::open(&provider.key_enc)?)
 }
 
 /// 对话的一步：发出消息，流式返回，直到模型说完或要求调用工具。
 pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'_>) -> AppResult<Turn> {
-    let config = config::load(paths).await;
+    let run = Run::new(&body.run_id);
+    let config = config::load(paths).await?;
     if !config.enabled {
         return Err(AppError::new("AI 功能没有启用，可以在「设置 › AI」里打开"));
     }
@@ -206,7 +230,8 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
     let effort = body.effort.as_deref().unwrap_or(&model.effort);
     let tag = format!("{:?}:{}:{}", provider.format, provider.id, model.id).to_lowercase();
     // 设置变了，之前摸清的参数调整可能不再合适，所以键里带上设置的指纹
-    let memo = format!("{tag}|{effort}|{}", crate::util::sha256_hex(serde_json::to_string(model)?.as_bytes()));
+    let settings = format!("{}|{}", provider.base_url, serde_json::to_string(model)?);
+    let memo = format!("{tag}|{effort}|{}", crate::util::sha256_hex(settings.as_bytes()));
 
     let mut messages = body.messages;
     prepare(&mut messages, model);
@@ -215,14 +240,14 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
     if let Some(context) = model.context {
         let fixed = trim::estimate(&system) + trim::estimate(&serde_json::to_string(tools)?);
         let reserve = model.max_output.unwrap_or(8_000).min(context / 4);
+        let note = trim::last_note(&messages);
         let dropped = trim::fit(&mut messages, context.saturating_sub(fixed + reserve));
+        trim::keep_note(&mut messages, note);
         if dropped > 0 {
             emit(Event::Note { d: "对话太长，较早的内容没有发给模型".into() });
         }
     }
 
-    let stop = Arc::new(Notify::new());
-    lock(&RUNS).insert(body.run_id.clone(), stop.clone());
     let started = Instant::now();
     let mut partial = Turn { stop: "cancel".into(), ..Default::default() };
     let req = Req { model, effort, system: &system, messages: &messages, tools, tag: &tag, memo: &memo };
@@ -237,10 +262,9 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
         };
         tokio::select! {
             result = run_turn(&endpoint, &req, &mut relay) => Some(result),
-            _ = stop.notified() => None,
+            _ = run.stop.notified() => None,
         }
     };
-    lock(&RUNS).remove(&body.run_id);
     let turn = match result {
         None => partial,
         Some(Ok(turn)) => turn,
@@ -261,9 +285,12 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
 }
 
 pub fn cancel(run_id: &str) {
-    if let Some(stop) = lock(&RUNS).get(run_id) {
-        stop.notify_one();
+    let mut runs = lock(&RUNS);
+    // 请求已经结束才到的停止会留下空条目，攒多了清一次
+    if runs.len() > 50 {
+        runs.retain(|_, stop| Arc::strong_count(stop) > 1);
     }
+    runs.entry(run_id.to_string()).or_default().notify_one();
 }
 
 /// 弹窗里还没保存的设置也要能读模型、能测试：Key 没重新填时用已保存的。
@@ -275,7 +302,7 @@ async fn draft_endpoint(paths: &Paths, net: &NetSettings, body: &Value) -> AppRe
         Some(key) => key.trim().to_string(),
         None if text("id").is_empty() => String::new(),
         None => {
-            let config = config::load(paths).await;
+            let config = config::load(paths).await?;
             let saved = config.provider(text("id"))?;
             saved.check_host(&http::clean_base(text("baseUrl"), format)?)?;
             secret::open(&saved.key_enc)?

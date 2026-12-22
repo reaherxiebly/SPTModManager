@@ -113,10 +113,10 @@ impl Scan {
     ) {
         let name = if mod_name.is_empty() { &analysis.name } else { mod_name };
         let label = if name.is_empty() { archive_name } else { name };
-        for (project, side) in targets {
+        for (project, component_filter) in targets {
             // 等正在进行的安装写完，否则看到的是装了一半的状态
             let _guard = crate::install_tx::lock().await;
-            let Ok(staged) = stage(paths, analysis, project, extra, *side).await else { continue };
+            let Ok(staged) = stage(paths, analysis, project, extra, *component_filter).await else { continue };
             let me = staged.mod_id(analysis, name, archive_name);
             let mut found = match find(paths, project, &staged, &me).await {
                 Ok(found) => found,

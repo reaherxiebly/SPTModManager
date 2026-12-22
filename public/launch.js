@@ -30,8 +30,9 @@ async function pollProcs() {
 }
 setInterval(pollProcs, 3000);
 
+/** 停止、暂停或恢复程序。返回空字符串表示成功，否则是原因 */
 async function control(target, action) {
-  if (PS.busy) return;
+  if (PS.busy) return '正在处理另一个启停操作，等它完成再试';
   if (action !== 'resume') { LN.seq++; if (LN.running) LN.step = ''; }
   PS.busy = true; LN.stopping = action === 'stop' && (target === 'all' || target === 'session'); rerender('launch', 'shell');
   const what = { all: '全部程序', session: '游戏和服务组件', server: serverLabel(), inactiveServer: '旧服务端', headless: 'Headless', launcher: '启动器', game: '游戏' }[target] || target;
@@ -40,7 +41,8 @@ async function control(target, action) {
     if (r.state) renderProcs(r.state);
     log(`已${{ pause: '暂停', resume: '恢复', stop: '停止' }[action]}${what}`, 'ok');
     if (target === 'inactiveServer' && action === 'stop') toast('旧服务端已停止，可以启动了');
-  } catch (e) { log(`${{ pause: '暂停', resume: '恢复', stop: '停止' }[action]}${what}失败：${e.message}`, 'err'); }
+    return '';
+  } catch (e) { log(`${{ pause: '暂停', resume: '恢复', stop: '停止' }[action]}${what}失败：${e.message}`, 'err'); return e.message; }
   finally { PS.busy = false; LN.stopping = false; await pollProcs(); }
 }
 async function launchOne(target, label) {
@@ -50,7 +52,7 @@ async function launchOne(target, label) {
     if (r.prefsRestored) log(hasFika() ? '已恢复画面设置快照（撤销 Headless 端对全屏 / 分辨率的修改）' : '已按设置应用主端显示模式', 'ok');
     await pollProcs();
     return true;
-  } catch (e) { log(`启动${label}失败：${e.message}`, 'err'); return false; }
+  } catch (e) { LN.why = e.message; log(`启动${label}失败：${e.message}`, 'err'); return false; }
 }
 /** 正在更新模组时不启动程序，免得加载到只换了一半的文件 */
 function updatingNow() {
@@ -58,7 +60,7 @@ function updatingNow() {
   toast('正在更新模组，更新完再启动', { k: 'warn', act: '查看', run: () => openUpdates('new') });
   return true;
 }
-/** 一键启动：服务端 → 等待就绪 → Headless（勾选时）→ 启动器。任何一步失败或被中断都会停下 */
+/** 一键启动：服务端 → 等待就绪 → Headless（勾选时）→ 启动器。任何一步失败或被中断都会停下；全部完成时返回 true */
 async function launchAll() {
   if (!hasMain() || LN.running || PS.busy || updatingNow()) return;
   const seq = ++LN.seq, cancelled = () => seq !== LN.seq;
@@ -92,7 +94,7 @@ async function launchAll() {
     if (cancelled()) return;
     LN.step = 'launcher'; rerender('launch', 'shell');
     if (!grp('launcher').running && !await launchOne('launcher', '主端启动器')) { LN.fail = '启动器没有打开'; return; }
-    if (!cancelled()) { log('启动完成，请在启动器中进入游戏。', 'ok'); toast('启动完成，在启动器里点「开始」进入游戏'); }
+    if (!cancelled()) { log('启动完成，请在启动器中进入游戏。', 'ok'); toast('启动完成，在启动器里点「开始」进入游戏'); return true; }
   } catch (e) {
     if (!cancelled()) { LN.fail = e.message; log('一键启动失败：' + e.message, 'err'); }
   } finally {

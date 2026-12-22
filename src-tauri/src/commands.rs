@@ -1,8 +1,8 @@
 //! 全部前端命令（对应旧 HTTP /api/* 路由）。
 
 use crate::archive::{
-    analysis_summary, analyze_extract, each_side, extract_and_analyze, installed_status, install_to_sides,
-    is_archive_name, root_parts_of, status_keys_from_value,
+    analysis_summary, analyze_extract, extract_and_analyze, installed_status, install_to_sides,
+    is_archive_name, root_parts_of, same_side, status_keys_from_value,
     strip_archive_ext, tar_extract, Analysis, SidesOutcome, SidesReport,
 };
 use crate::compat::{compat_label, compat_level, norm_ver, project_family, CompatLevel};
@@ -17,7 +17,7 @@ use crate::forge::forge_data;
 use crate::forge_ops::{
     archive_source,
     download_forge_version, forge_compat_check, forge_local_state, perform_forge_install,
-    conflicts_of, prepare_forge,
+    prepare_forge,
 };
 use crate::headless::headless_issues as collect_headless_issues;
 use crate::jobs::job_status;
@@ -325,6 +325,7 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
                     "compat": manifest.get("compat").map(|c| compat_label(serde_json::from_value(c.clone()).ok().as_ref())),
                     "forgeId": manifest.get("forgeId").cloned().unwrap_or(Value::Null),
                     "forgeName": manifest.get("forgeName").cloned().unwrap_or(json!("")),
+                    // 非空才说明来源可靠（从 Forge 下载或手动关联），只有编号的可能是按名称猜的
                     "forgeVersion": manifest.get("forgeVersion").cloned().unwrap_or(json!("")),
                     "github": manifest.get("githubRepo").cloned().unwrap_or(json!("")),
                     "depFor": manifest.get("depFor").cloned().unwrap_or(Value::Null),
@@ -903,11 +904,10 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
 
     if on_conflict.is_none() || check_only {
         let mut scan = Scan::default();
-        let sides = each_side(&targets, component_filter);
         for (name, item) in &items {
             let Ok(item) = item else { continue };
             let label = &item.analysis.name;
-            scan.add(&state.paths, &item.analysis, &sides, label, name, &item.extra).await;
+            scan.add(&state.paths, &item.analysis, &same_side(&targets, component_filter), label, name, &item.extra).await;
         }
         if check_only || !scan.groups.is_empty() {
             for item in items.iter().filter_map(|(_, item)| item.as_ref().ok()) {
@@ -1094,7 +1094,7 @@ pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> A
     let mod_name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
     if body.get("checkOnly").and_then(|v| v.as_bool()).unwrap_or(false) {
         let mut scan = Scan::default();
-        scan.add(&state.paths, &analysis, &each_side(&targets, None), mod_name, &archive, &extra).await;
+        scan.add(&state.paths, &analysis, &same_side(&targets, None), mod_name, &archive, &extra).await;
         return Ok(json!({ "results": [], "conflicts": scan.groups }));
     }
     let on_conflict = OnConflict::from_body(&body);
@@ -1606,8 +1606,9 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                 .ok()
                 .and_then(|v| v.get("data").and_then(|d| d.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string()))
                 .unwrap_or_default();
-            let prepare = |id: String, version: String, extra: Value| {
-                let (state, config, targets) = (&state, &config, &targets);
+            let sides = same_side(&targets, None);
+            let prepare = |id: String, version: String| {
+                let (state, config, targets) = (&state, &config, &sides);
                 async move {
                     prepare_forge(
                         &state.paths,
@@ -1616,15 +1617,15 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                         &state.library,
                         &id,
                         &version,
-                        each_side(targets, None),
+                        targets,
                         force,
-                        &extra,
+                        &json!({}),
                     )
                     .await
                 }
             };
             // 本体和前置都先下载、解压好，查完冲突再开始写：用户取消时，前置也不会已经装进去
-            let mut main_package = prepare(id.clone(), version.clone(), json!({})).await?;
+            let main_package = prepare(id.clone(), version.clone()).await?;
             if let Some(mismatch) = main_package.mismatch() {
                 main_package.cleanup().await;
                 return Ok(mismatch);
@@ -1641,8 +1642,7 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                 } else {
                     let dep_key = format!("{dep_id}:{dep_version}");
                     state.forge.begin_install(&dep_key).await.ok();
-                    let extra = json!({ "depFor": { "id": id, "name": parent_name } });
-                    let package = prepare(dep_id.clone(), dep_version.clone(), extra).await;
+                    let package = prepare(dep_id.clone(), dep_version.clone()).await;
                     state.forge.end_install(&dep_key).await;
                     package.map_err(|err| err.error)
                 };
@@ -1650,13 +1650,17 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
             }
             let packages = || deps.iter().filter_map(|(.., package)| package.as_ref().ok());
             if on_conflict.is_none() {
-                let groups = conflicts_of(&state.paths, packages().chain([&main_package])).await;
-                if !groups.is_empty() {
+                let mut scan = Scan::default();
+                for package in packages().filter(|p| p.mismatch().is_none()) {
+                    package.scan(&mut scan, &state.paths, &sides).await;
+                }
+                main_package.scan(&mut scan, &state.paths, &sides).await;
+                if !scan.groups.is_empty() {
                     for package in packages() {
                         package.cleanup().await;
                     }
                     main_package.cleanup().await;
-                    return Ok(main_package.conflicts(groups));
+                    return Ok(main_package.conflicts(scan.groups));
                 }
             }
             let decided = Some(on_conflict.unwrap_or(OnConflict::Overwrite));
@@ -1664,7 +1668,8 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
             for (dep_id, dep_name, dep_version, package) in &deps {
                 let outcome = match package {
                     Ok(package) => {
-                        let outcome = package.install(&state.paths, decided).await;
+                        let extra = json!({ "depFor": { "id": id, "name": parent_name } });
+                        let outcome = package.install(&state.paths, &sides, &extra, decided).await;
                         package.cleanup().await;
                         outcome.map_err(|err| err.error)
                     }
@@ -1708,8 +1713,8 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                     "version": d.get("version"),
                 }))
                 .collect();
-            main_package.extra["dependencies"] = json!(dependencies);
-            let installed = main_package.install(&state.paths, decided).await;
+            let extra = json!({ "dependencies": dependencies });
+            let installed = main_package.install(&state.paths, &sides, &extra, decided).await;
             main_package.cleanup().await;
             let mut main = installed?;
             main["dependencies"] = json!(dep_results);
@@ -1906,7 +1911,7 @@ pub async fn github_project(state: tauri::State<'_, AppState>, url: String) -> A
     Ok(state.github.project(&url).await)
 }
 
-/// 从 GitHub 下载选好的文件：body 为 { repo, tag, files: [文件名], targets, install, force, onConflict }。
+/// 从 GitHub 下载选好的文件：body 为 { repo, tag, files: [文件名], targets, install, force }。
 #[tauri::command]
 pub async fn github_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
@@ -3158,7 +3163,7 @@ pub async fn translations_save(state: tauri::State<'_, AppState>, body: Value) -
 
 #[tauri::command]
 pub async fn ai_config(state: tauri::State<'_, AppState>) -> AppResult<Value> {
-    Ok(crate::ai::config::load(&state.paths).await.view())
+    Ok(crate::ai::config::load(&state.paths).await?.view())
 }
 
 #[tauri::command]

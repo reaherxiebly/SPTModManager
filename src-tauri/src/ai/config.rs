@@ -3,7 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
-use crate::util::{now_iso, uid, write_json_atomic};
+use crate::util::{load_json, now_iso, uid, write_json_atomic};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -152,22 +152,13 @@ fn file(paths: &Paths) -> PathBuf {
     paths.data_dir.join("ai.json")
 }
 
-pub async fn load(paths: &Paths) -> AiConfig {
-    let file = file(paths);
-    let Ok(bytes) = tokio::fs::read(&file).await else { return AiConfig::default() };
-    match serde_json::from_slice(&bytes) {
-        Ok(config) => config,
-        Err(err) => {
-            crate::applog::warn("ai", format!("AI 设置读不出来，已另存为 ai.bad.json: {err}"));
-            let _ = tokio::fs::copy(&file, file.with_file_name("ai.bad.json")).await;
-            AiConfig::default()
-        }
-    }
+pub async fn load(paths: &Paths) -> AppResult<AiConfig> {
+    load_json(&file(paths), "AI 设置").await
 }
 
 async fn change(paths: &Paths, edit: impl FnOnce(&mut AiConfig) -> AppResult<()>) -> AppResult<Value> {
     let _guard = LOCK.lock().await;
-    let mut config = load(paths).await;
+    let mut config = load(paths).await?;
     edit(&mut config)?;
     config.settle();
     write_json_atomic(file(paths), &serde_json::to_value(&config)?).await?;
@@ -284,7 +275,7 @@ mod tests {
     async fn settings_start_empty_and_never_expose_the_key() {
         let root = std::env::temp_dir().join(format!("spt-ai-{}", uid()));
         let paths = Paths::new(root.clone(), root.join("data"));
-        let fresh = load(&paths).await;
+        let fresh = load(&paths).await.unwrap();
         assert!(!fresh.enabled && fresh.providers.is_empty(), "默认关闭，也不预置任何厂商");
 
         let key = "sk-test-0123456789-WXYZ";
@@ -309,7 +300,7 @@ mod tests {
         })).await.unwrap();
         assert_eq!(again["providers"].as_array().unwrap().len(), 1);
         assert_eq!(again["chat"]["model"], "b");
-        let config = load(&paths).await;
+        let config = load(&paths).await.unwrap();
         assert_eq!(super::super::secret::open(&config.providers[0].key_enc).unwrap(), key);
 
         // 换到别的主机时必须重新填 Key，不能把旧的发过去
@@ -323,6 +314,15 @@ mod tests {
         assert_eq!((&on["enabled"], &on["confirm"]), (&json!(true), &json!("danger")));
         let gone = delete_provider(&paths, id).await.unwrap();
         assert!(gone["chat"].is_null() && gone["providers"].as_array().unwrap().is_empty());
+
+        // 内容损坏时留一份原样的；读不了时不能当成空的，否则下一次保存会清空全部服务
+        std::fs::write(file(&paths), "{坏").unwrap();
+        assert!(load(&paths).await.unwrap().providers.is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("data/ai.bad.json")).unwrap(), "{坏");
+        std::fs::remove_file(file(&paths)).unwrap();
+        std::fs::create_dir(file(&paths)).unwrap();
+        assert!(load(&paths).await.is_err());
+        assert!(save(&paths, &json!({ "enabled": true })).await.is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

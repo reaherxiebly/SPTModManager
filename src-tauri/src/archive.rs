@@ -1249,7 +1249,6 @@ pub struct Staged {
     targets: Vec<PathBuf>,
     pub old: Vec<upgrade::OldVersion>,
     other_half: bool,
-    /// 这次安装的来源；`confirmed` 表示来源可靠，见 [`upgrade::is_confirmed`]
     pub source: Option<Source>,
     confirmed: bool,
 }
@@ -1287,25 +1286,6 @@ impl Staged {
         }
         skipped
     }
-}
-
-/// 安装参数里的来源编号和版本，按写进清单的样子。预览和安装都用它判断是不是同一个模组。
-fn source_fields(extra: &Value) -> Value {
-    let mut out = json!({});
-    if let Some(forge_id) = extra.get("forgeId").and_then(|v| v.as_str()) {
-        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
-            out["forgeId"] = json!(forge_id.parse::<u64>().unwrap_or(0));
-        }
-    }
-    if let Some(forge_version) = extra.get("forgeVersion").and_then(|v| v.as_str()) {
-        out["forgeVersion"] = json!(forge_version);
-    }
-    if extra.get("githubId").is_some() {
-        for field in ["githubId", "githubRepo", "githubFile", "githubVersion"] {
-            out[field] = extra.get(field).cloned().unwrap_or(json!(""));
-        }
-    }
-    out
 }
 
 /// 算出要写哪些文件、写到哪里、取代哪些旧清单。只读取，不改动任何文件。
@@ -1354,9 +1334,9 @@ pub async fn stage(
     }
     let base = server_base_name(&root).await;
     let incoming = collect_incoming(&root, &base, &selected_parts)?;
-    let fields = source_fields(extra);
-    let source = Source::of_manifest(&fields);
-    let confirmed = upgrade::is_confirmed(&fields);
+    // 来源字段与清单里的同名，规则也一样
+    let source = Source::of_manifest(extra);
+    let confirmed = upgrade::is_confirmed(extra);
     let layout = ModLayout::new(&root);
     let sides: HashSet<&'static str> = selected_parts.iter().map(|part| part_side(&part.rel_base)).collect();
     let scope = match (filter, sides.iter().next()) {
@@ -1389,7 +1369,7 @@ pub async fn stage(
 }
 
 /// 安装分析结果到指定端，可按组件（`Some("server")` / `Some("client")` / `None`=全部）筛选写入。
-/// `on_conflict` 决定别的模组也在用的文件是覆盖还是跳过；先问用户由 [`install_to_each`] 负责。
+/// `on_conflict` 决定别的模组也在用的文件是覆盖还是跳过；先问用户由 [`install_to_sides`] 负责。
 #[allow(clippy::too_many_arguments)]
 pub async fn install_to_project_filtered(
     paths: &Paths,
@@ -1504,13 +1484,19 @@ pub async fn install_to_project_filtered(
             Value::String(crate::util::normalize_path(&root).to_string_lossy().to_string()),
         );
     }
-    if let (Some(manifest), Value::Object(fields)) = (manifest.as_object_mut(), source_fields(extra)) {
-        manifest.extend(fields);
+    if let Some(forge_id) = extra.get("forgeId").and_then(|v| v.as_str()) {
+        if !forge_id.is_empty() && forge_id.chars().all(|c| c.is_ascii_digit()) {
+            manifest["forgeId"] = json!(forge_id.parse::<u64>().unwrap_or(0));
+        }
     }
     if let Some(forge_version) = extra.get("forgeVersion").and_then(|v| v.as_str()) {
+        manifest["forgeVersion"] = json!(forge_version);
         manifest["version"] = json!(forge_version);
     }
     if extra.get("githubId").is_some() {
+        for field in ["githubId", "githubRepo", "githubFile", "githubVersion"] {
+            manifest[field] = extra.get(field).cloned().unwrap_or(json!(""));
+        }
         // 用发布日期当版本号的项目，包里认出来的版本更像样
         let version = manifest["githubVersion"].as_str().unwrap_or("").to_string();
         if analysis.version.is_empty() || !crate::github::is_dated(&version) {
@@ -1825,12 +1811,7 @@ pub enum SidesOutcome {
     Done(SidesReport),
 }
 
-/// 各端都装同一侧（`None` 为全部）。
-pub fn each_side<'a>(targets: &[Project], side: Option<&'a str>) -> Vec<(Project, Option<&'a str>)> {
-    targets.iter().map(|p| (p.clone(), side)).collect()
-}
-
-/// 依次安装到各端，每一端装同样的组件。
+/// 每一端都装同样的组件，见 [`install_to_each`]。
 #[allow(clippy::too_many_arguments)]
 pub async fn install_to_sides(
     paths: &Paths,
@@ -1842,11 +1823,17 @@ pub async fn install_to_sides(
     component_filter: Option<&str>,
     on_conflict: Option<OnConflict>,
 ) -> SidesOutcome {
-    install_to_each(paths, analysis, &each_side(targets, component_filter), mod_name, archive_name, extra, on_conflict).await
+    let targets = same_side(targets, component_filter);
+    install_to_each(paths, analysis, &targets, mod_name, archive_name, extra, on_conflict).await
 }
 
-/// 依次安装到各端，`targets` 为（端，只装哪一侧）。`on_conflict` 为 `None` 时先检查全部端，
-/// 发现会覆盖其他模组的文件就原样返回，不写任何文件。
+/// 各端都只装 `component_filter` 这一侧（`None` 为全部）。
+pub fn same_side<'a>(targets: &[Project], component_filter: Option<&'a str>) -> Vec<(Project, Option<&'a str>)> {
+    targets.iter().map(|project| (project.clone(), component_filter)).collect()
+}
+
+/// 依次安装到各端，`targets` 为（端，只装哪一侧）。
+/// `on_conflict` 为 `None` 时先检查全部端，发现会覆盖其他模组的文件就原样返回，不写任何文件。
 ///
 /// 某一端失败时它自己会恢复原样，后面的端不再安装，避免两端版本越差越远；
 /// 每一端装没装上都写进结果。
@@ -3190,10 +3177,10 @@ mod upgrade_tests {
         let differs =
             env.package(&[("BepInEx/plugins/Common/lib.dll", b"MZ..BSJB..BepInEx..other build")]).await;
         let mut scan = Scan::default();
-        scan.add(&env.paths, &first, &each_side(&main, None), "First", "First.zip", &json!({})).await;
-        scan.add(&env.paths, &same, &each_side(&main, None), "Same", "Same.zip", &json!({})).await;
+        scan.add(&env.paths, &first, &same_side(&main, None), "First", "First.zip", &json!({})).await;
+        scan.add(&env.paths, &same, &same_side(&main, None), "Same", "Same.zip", &json!({})).await;
         assert!(scan.groups.is_empty(), "{:?}", scan.groups);
-        scan.add(&env.paths, &differs, &each_side(&main, None), "Third", "Third.zip", &json!({})).await;
+        scan.add(&env.paths, &differs, &same_side(&main, None), "Third", "Third.zip", &json!({})).await;
         assert_eq!(scan.groups.len(), 1);
         assert_eq!((&scan.groups[0]["modName"], &scan.groups[0]["owner"]), (&json!("Third"), &json!("Same")));
     }

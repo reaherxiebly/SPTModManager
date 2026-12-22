@@ -24,7 +24,8 @@ pub enum Msg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Part {
-    Text { text: String },
+    /// `hidden` 是界面自动补充的环境说明，不显示给用户
+    Text { text: String, #[serde(default)] hidden: bool },
     /// `data` 是 base64；没有数据的（从历史里打开的旧附件）只留一句说明
     Media { kind: String, mime: String, #[serde(default)] name: String, #[serde(default)] data: String },
 }
@@ -111,6 +112,22 @@ pub struct Turn {
     pub usage: Option<Usage>,
     /// end / tools / length / refusal / cancel
     pub stop: String,
+    /// 没等到结束标记连接就断了，内容可能不完整
+    pub cut: bool,
+}
+
+/// 服务商返回的图片。内容会直接显示在界面里，不像图片的一律不收。
+pub fn image(mime: &str, data: &str) -> Option<Image> {
+    let kind = mime.strip_prefix("image/")?;
+    let plain = |s: &str, more: &[u8]| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
+    (plain(kind, b"+.-") && plain(data, b"+/=")).then(|| Image { mime: mime.into(), data: data.into() })
+}
+
+/// 服务商在流里返回的错误。
+#[derive(Debug)]
+pub struct Refusal {
+    pub status: u16,
+    pub message: String,
 }
 
 /// 流式过程中发给界面的内容。
@@ -130,7 +147,9 @@ pub type Emit<'a> = &'a mut (dyn FnMut(Event) + Send);
 /// 各格式的流式读取器。
 pub trait Reader: Send {
     /// 处理一条数据；`Err` 是服务商在流里返回的错误。
-    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), String>;
+    fn feed(&mut self, data: &Value, emit: Emit) -> Result<(), Refusal>;
+    /// 见过结束标记没有（finish_reason、message_stop 之类）
+    fn ended(&self) -> bool;
     fn finish(self: Box<Self>, tag: &str, emit: Emit) -> Turn;
 }
 
@@ -139,7 +158,12 @@ pub fn parse_args(text: &str) -> Value {
     if text.trim().is_empty() {
         return json!({});
     }
-    serde_json::from_str(text).unwrap_or_else(|_| json!({ "__invalid": text }))
+    match serde_json::from_str(text) {
+        Ok(Value::Object(map)) => Value::Object(map),
+        // 没有参数的工具，有的模型会写 null
+        Ok(Value::Null) => json!({}),
+        _ => json!({ "__invalid": text }),
+    }
 }
 
 /// 分离正文开头的 `<think>…</think>`：一些本地模型和中转把思考过程混在正文里。
@@ -216,5 +240,15 @@ mod tests {
         assert_eq!(parse_args(" "), json!({}));
         assert_eq!(parse_args("{\"a\":1}"), json!({ "a": 1 }));
         assert_eq!(parse_args("{\"a\":"), json!({ "__invalid": "{\"a\":" }));
+        assert_eq!(parse_args("null"), json!({}));
+        assert_eq!(parse_args("[1]"), json!({ "__invalid": "[1]" }), "不是对象的也不能原样发给别家");
+    }
+
+    #[test]
+    fn only_real_images_are_accepted() {
+        assert!(image("image/png", "iVBORw0KGgo=").is_some());
+        assert!(image("image/png", "\"><img src=x onerror=alert(1)>").is_none());
+        assert!(image("image/png\" onerror=\"x", "AAAA").is_none());
+        assert!(image("text/html", "AAAA").is_none() && image("image/png", "").is_none());
     }
 }

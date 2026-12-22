@@ -4,23 +4,45 @@ const TG = { tags: [], mods: [], idx: new Map(), sel: '', q: '', loaded: false }
 bindRoot('TG', TG);
 const TAG_COLORS = [['g', '绿'], ['b', '蓝'], ['v', '紫'], ['r', '红'], ['o', '橙'], ['y', '黄'], ['t', '青'], ['s', '灰']];
 
-/** 识别一个模组的键：来源可靠的 Forge ID，加上所有组件名。后端按「任何一个对得上」认，升级改名后标签还在 */
+/** 归一化后什么都不剩的名字（只有俄文、假名、韩文）退回用小写原名，和后端一致 */
+const tagKey = s => normModKey(s) || String(s || '').trim().toLowerCase();
+/** 识别一个模组的键：来源可靠的 Forge 编号、组件名、压缩包名（没分析过的压缩包只有它） */
 function modKeys(it) {
-  const an = it.archive?.analysis, names = [...SLOTS.flatMap(s => it.slots[s].installed.map(m => m.key)), ...(an?.serverKeys || []), ...(an?.clientKeys || []), ...(an?.patcherKeys || [])];
-  const keys = new Set(names.map(normModKey).filter(Boolean).map(k => 'k:' + k));
-  if (!keys.size) keys.add('k:' + normModKey(it.name));
-  // 模糊匹配到的来源可能是错的，不拿来认模组
-  return [...(it.forgeId && it.archive?.forge?.confidence !== 'partial' ? ['f:' + it.forgeId] : []), ...keys];
+  const an = it.archive?.analysis, parts = SLOTS.flatMap(s => it.slots[s].installed);
+  const names = [...parts.map(m => m.key), ...(an?.serverKeys || []), ...(an?.clientKeys || []), ...(an?.patcherKeys || [])].map(tagKey).filter(Boolean).map(k => 'k:' + k);
+  // 有自己的压缩包就只认它：公共库常常是别的整合包带进来的，组件上记的是那个整合包的名字。
+  // 从另一端复制过来的，记的是「从主端复制」这类说明，也不算
+  const arcs = (it.archive ? [it.archive.name] : parts.map(m => m.archive)).filter(n => /\.(zip|7z|rar|tar|gz|tgz|dll)$/i.test(n || '')).map(n => 'a:' + n.trim().toLowerCase());
+  if (!names.length && !arcs.length) names.push('k:' + tagKey(it.name));
+  return [...new Set([...(it.forgeSure ? ['f:' + it.forgeSure] : []), ...names, ...arcs])];
 }
 const forgeKey = keys => keys.find(k => k.startsWith('f:'));
-/** 某个模组的标签，按标签列表的顺序 */
-function tagsOf(it) {
-  if (!TG.mods.length) return [];
-  const keys = modKeys(it), f = forgeKey(keys), ids = new Set();
-  for (const k of keys) for (const e of TG.idx.get(k) || []) { const ef = forgeKey(e.keys); if (!f || !ef || f === ef) e.tags.forEach(t => ids.add(t)); }
-  return ids.size ? TG.tags.filter(t => ids.has(t.id)) : [];
+/** 一条标签记录和一个模组有多像：来源编号相同 4，压缩包相同 3，组件完全相同 2，组件一半以上相同 1.5 到 2，否则 0 */
+function tagScore(keys, e) {
+  const f = forgeKey(keys), ef = forgeKey(e.keys);
+  if (f && ef) return f === ef ? 4 : 0; // 来源不同就不是同一个模组，哪怕文件夹同名
+  if (keys.some(k => k[0] === 'a' && e.keys.includes(k))) return 3;
+  const mine = keys.filter(k => k[0] === 'k'), theirs = e.keys.filter(k => k[0] === 'k'), both = mine.filter(k => theirs.includes(k)).length;
+  const same = both / (mine.length + theirs.length - both);
+  return same >= .5 ? 1 + same : 0;
 }
-const tagRef = it => ({ keys: modKeys(it), name: it.name });
+function bestEntry(it) {
+  const keys = modKeys(it); let best = null;
+  for (const e of new Set(keys.flatMap(k => TG.idx.get(k) || []))) { const s = tagScore(keys, e); if (s > (best?.s || 0)) best = { e, s }; }
+  return best;
+}
+/** 模组 → 标签记录，每个模组最多一条。只沾一点边的（例如自带公共库的模组和公共库本身），有更像的模组时不算 */
+function tagEntries() {
+  if (TG.map && TG.mapList === D.unified && TG.mapMods === TG.mods) return TG.map;
+  const got = D.unified.map(it => [it.id, TG.mods.length ? bestEntry(it) : null]), top = new Map();
+  for (const [, b] of got) if (b) top.set(b.e, Math.max(top.get(b.e) || 0, b.s));
+  TG.mapList = D.unified; TG.mapMods = TG.mods;
+  return TG.map = new Map(got.map(([id, b]) => [id, b && (b.s >= 2 || b.s === top.get(b.e)) ? b.e : null]));
+}
+const entryOf = it => { const map = tagEntries(); return map.has(it.id) ? map.get(it.id) : bestEntry(it)?.e || null; };
+/** 某个模组的标签，按标签列表的顺序 */
+function tagsOf(it) { const e = entryOf(it); return e ? TG.tags.filter(t => e.tags.includes(t.id)) : []; }
+const tagRef = it => ({ ref: entryOf(it)?.id || '', keys: modKeys(it), name: it.name });
 function takeTags(r) {
   TG.tags = r.tags || []; TG.mods = r.mods || []; TG.loaded = true;
   TG.idx = new Map();
@@ -29,13 +51,21 @@ function takeTags(r) {
   rerender('mods'); redrawDlgs();
 }
 async function loadTags() { try { takeTags(await api('/api/tags')); } catch (e) { log('读取标签失败：' + e.message, 'err'); } }
-/** 执行一次标签操作，返回后端结果；失败时写日志并抛出 */
+/** 执行一次标签操作，返回后端结果 */
 async function applyTags(body) {
-  try { const r = await post('/api/tags/apply', body); takeTags(r); return r; }
-  catch (e) { log('保存标签失败：' + e.message, 'err'); throw e; }
+  let r; try { r = await post('/api/tags/apply', body); } catch (e) { throw new Error('保存标签失败：' + e.message); }
+  takeTags(r); return r;
 }
-/** 能分类的模组：装着的，以及已经打过标签但暂时没装的 */
-const taggable = () => D.unified.filter(it => it.anyInstalled || tagsOf(it).length);
+/** 能分类的模组：装着的，以及打过标签但暂时没装的。旧版压缩包还在目录里时，同一个模组只算一次 */
+function taggable() {
+  const num = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0), seen = new Set(), keep = new Set();
+  for (const it of [...D.unified].sort((a, b) => b.anyInstalled - a.anyInstalled || cmpVer(num(b.version), num(a.version)))) {
+    const e = entryOf(it);
+    if (it.anyInstalled || (e && !seen.has(e))) keep.add(it);
+    if (e) seen.add(e);
+  }
+  return D.unified.filter(it => keep.has(it));
+}
 const tagChip = t => `<span class="utag tc-${esc(t.color)}">${esc(t.name)}</span>`;
 /** 列表里名称后面的标签：最多两个，其余合成 +N */
 function tagChips(it, max = 2) {
@@ -48,14 +78,18 @@ function tagChips(it, max = 2) {
 const tagLine = it => { const list = tagsOf(it); return `<div class="row" style="gap:5px;margin-top:10px">${list.map(tagChip).join('')}<button type="button" class="btn gho xs" data-act="tag-pick" data-id="${esc(it.id)}">${ic('tag', 'width:13px;height:13px')}${list.length ? '编辑' : '添加标签'}</button></div>`; };
 
 // ---------------- 分类页 ----------------
-function renderTags() {
-  const all = taggable(), count = id => all.filter(it => tagsOf(it).some(t => t.id === id)).length;
-  const none = all.filter(it => !tagsOf(it).length);
+/** 当前分类和列出来的模组（搜索后只剩搜到的），整类开关也只作用于列出来的 */
+function tagView() {
   if (!TG.sel) TG.sel = TG.tags[0]?.id || '-';
-  const cur = TG.tags.find(t => t.id === TG.sel), pool = cur ? all.filter(it => tagsOf(it).some(t => t.id === cur.id)) : none;
-  const q = TG.q.trim().toLowerCase();
-  const list = pool.filter(it => !q || [it.name, it.author, ...tagsOf(it).map(t => t.name)].some(x => String(x || '').toLowerCase().includes(q)));
-  const can = to => list.some(it => ENDS().some(e => { const s = endState(it, e); return s && s !== String(to) && !pendingOf(it.id, e).length && endParts(it, e).some(p => !p.mod.protected); }));
+  const all = taggable(), none = all.filter(it => !tagsOf(it).length), cur = TG.tags.find(t => t.id === TG.sel), q = TG.q.trim().toLowerCase();
+  const pool = cur ? all.filter(it => tagsOf(it).some(t => t.id === cur.id)) : none;
+  return { all, none, cur, q, pool, list: pool.filter(it => !q || [it.name, it.author, ...tagsOf(it).map(t => t.name)].some(x => String(x || '').toLowerCase().includes(q))) };
+}
+function renderTags() {
+  const { all, none, cur, q, pool, list } = tagView(), count = id => all.filter(it => tagsOf(it).some(t => t.id === id)).length;
+  const busy = list.some(it => ENDS().some(e => pendingOf(it.id, e).length));
+  const can = to => !busy && list.some(it => ENDS().some(e => { const s = endState(it, e); return s && s !== String(to) && endParts(it, e).some(p => !p.mod.protected); }));
+  const allBtn = to => `<button type="button" class="btn" data-act="tag-all" data-to="${to ? 1 : ''}"${attr('disabled', !can(to))}${busy ? ' title="正在处理，完成前不能再改"' : ''}>${q ? `${to ? '开启' : '关闭'}这 ${list.length} 个` : to ? '全部开启' : '全部关闭'}</button>`;
   const rows = list.map(it => {
     const others = tagsOf(it).filter(t => t.id !== cur?.id);
     return `<tr data-key="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" data-act="tag-open" data-id="${esc(it.id)}" title="查看详情">${esc(it.name)}</button><span class="num">${esc(it.version)}</span></span></th><td><span class="row" style="gap:4px">${others.map(tagChip).join('')}</span></td><td>${compatCell(modCompatOf(it), itemLevel(it), it.compatLabel || '未标注')}</td>${ENDS().map(e => `<td class="c">${endCell(it, e)}</td>`).join('')}<td class="r"><span class="row" style="gap:2px;justify-content:flex-end;flex-wrap:nowrap"><button type="button" class="icb bare" data-act="tag-pick" data-id="${esc(it.id)}" aria-label="编辑 ${esc(it.name)} 的标签" title="编辑标签">${ic('tag')}</button>${cur ? `<button type="button" class="icb bare" data-act="tag-out" data-id="${esc(it.id)}" aria-label="把 ${esc(it.name)} 移出「${esc(cur.name)}」" title="移出这个分类">${ic('x')}</button>` : ''}</span></td></tr>`;
@@ -65,7 +99,7 @@ function renderTags() {
   return `<div class="split cat"><nav class="cats" aria-label="标签">${TG.tags.map(t => ct(t.id, t.name, count(t.id), 'tc-' + esc(t.color))).join('')}${TG.tags.length ? '<hr>' : ''}${ct('-', '没有标签', none.length, 'tc-s', ' style="background:none;border:1.5px solid var(--line2)"')}<button type="button" class="btn gho sm" style="margin-top:8px;align-self:flex-start" data-act="tag-new">${ic('plus')}新建标签</button></nav>
   <div class="view"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(cur?.name || '没有标签')}</h2><span class="dim"><span class="num">${pool.length}</span> 个模组</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
   ${!TG.tags.length && all.length ? `<div class="note info" style="margin-bottom:14px">${ic('info')}<div><p>给模组打上标签，同一个标签的模组就归到一类，可以一起查看和开关。</p></div><button type="button" class="btn sm" data-act="tag-new">新建标签</button></div>` : ''}
-  ${pool.length ? `<div class="row" style="margin-bottom:14px">${srch('TG.q', '在这个分类里搜索', '搜索这个分类', TG.q)}${cur ? `<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="tag-all" data-to="1"${attr('disabled', !can(true))}>全部开启</button><button type="button" class="btn" data-act="tag-all" data-to=""${attr('disabled', !can(false))}>全部关闭</button><button type="button" class="btn pri" data-act="tag-add">${ic('plus')}添加模组…</button></span>` : ''}</div>` : ''}
+  ${pool.length ? `<div class="row" style="margin-bottom:14px">${srch('TG.q', '在这个分类里搜索', '搜索这个分类', TG.q)}${cur ? `<span class="row push" style="gap:8px">${allBtn(true)}${allBtn(false)}<button type="button" class="btn pri" data-act="tag-add">${ic('plus')}添加模组…</button></span>` : ''}</div>` : ''}
   ${list.length ? `<div class="pan tw"><table class="t mods"><thead><tr><th scope="col" style="width:30%">模组</th><th scope="col" style="width:24%">${cur ? '其他标签' : '标签'}</th><th scope="col" style="width:14%">适配 SPT</th><th scope="col" class="c" style="width:10%">主端</th>${hasFika() ? '<th scope="col" class="c" style="width:10%">Fika 端</th>' : ''}<th scope="col" style="width:12%"><br></th></tr></thead><tbody>${rows}</tbody></table></div>`
     : `<div class="pan empty"><b>${esc(emptyT)}</b>${cur && !q ? '<button type="button" class="btn sm" data-act="tag-add">添加模组…</button>' : ''}</div>`}
   ${MODQ.ops[0] ? `<div class="row" style="margin-top:12px"><span class="spin dim"></span><span>${esc(MODQ.ops[0].text)}</span>${MODQ.ops.length > 1 ? `<span class="dim">另有 ${MODQ.ops.length - 1} 项在排队</span><button type="button" class="btn gho sm" data-act="q-cancel">取消排队</button>` : ''}</div>` : ''}</div></div>`;
@@ -75,15 +109,15 @@ const modOf = id => D.unified.find(x => x.id === id);
 on('tag-sel', el => { TG.sel = el.dataset.v; TG.q = ''; rerender('mods'); });
 ACT['TG.q'] = () => rerender('mods');
 on('tag-open', el => { const it = modOf(el.dataset.id); if (!it) return; Object.assign(MU, { sub: 'inst', q: '', f: it.anyInstalled ? 'all' : 'no', mc: 'all', sel: it.id, ed: null }); MU.k++; rerender('mods'); });
-on('tag-all', el => { const cur = tagCur(), to = !!el.dataset.to; for (const it of taggable()) if (cur && tagsOf(it).some(t => t.id === cur.id)) for (const e of ENDS()) flipEnd(it, e, to); });
+on('tag-all', el => { const { cur, list } = tagView(); if (cur) for (const it of list) for (const e of ENDS()) flipEnd(it, e, !!el.dataset.to); });
 on('tag-out', async el => {
   const it = modOf(el.dataset.id), cur = tagCur(); if (!it || !cur) return;
   await applyTags({ op: 'assign', items: [tagRef(it)], remove: [cur.id] });
   log(`已把 ${it.name} 移出「${cur.name}」`, 'ok');
-  toast(`已把 ${it.name} 移出「${cur.name}」`, { act: '撤销', run: () => applyTags({ op: 'assign', items: [tagRef(it)], add: [cur.id] }) });
+  toast(`已把 ${it.name} 移出「${cur.name}」`, { act: '撤销', run: () => applyTags({ op: 'assign', items: [tagRef(modOf(it.id) || it)], add: [cur.id] }) });
 });
 async function deleteTag(cur) {
-  const index = TG.tags.indexOf(cur), items = TG.mods.filter(e => e.tags.includes(cur.id)).map(e => ({ keys: e.keys, name: e.name }));
+  const index = TG.tags.indexOf(cur), items = TG.mods.filter(e => e.tags.includes(cur.id)).map(e => ({ ref: e.id, keys: e.keys, name: e.name }));
   await applyTags({ op: 'delete', id: cur.id });
   log(`已删除标签「${cur.name}」（${items.length} 个模组用过它）`, 'ok');
   toast(`已删除标签「${cur.name}」`, { act: '撤销', run: () => applyTags({ op: 'restore', tag: cur, index, items }).then(() => { TG.sel = cur.id; rerender('mods'); }) });
