@@ -10,7 +10,9 @@ const tagKey = s => normModKey(s) || String(s || '').trim().toLowerCase();
 function modKeys(it) {
   const an = it.archive?.analysis, parts = SLOTS.flatMap(s => it.slots[s].installed);
   const names = [...parts.map(m => m.key), ...(an?.serverKeys || []), ...(an?.clientKeys || []), ...(an?.patcherKeys || [])].map(tagKey).filter(Boolean).map(k => 'k:' + k);
-  const arcs = [it.archive?.name, ...parts.map(m => m.archive)].filter(Boolean).map(n => 'a:' + tagKey(n));
+  // 有自己的压缩包就只认它：公共库常常是别的整合包带进来的，组件上记的是那个整合包的名字。
+  // 从另一端复制过来的，记的是「从主端复制」这类说明，也不算
+  const arcs = (it.archive ? [it.archive.name] : parts.map(m => m.archive)).filter(n => /\.(zip|7z|rar|tar|gz|tgz|dll)$/i.test(n || '')).map(n => 'a:' + n.trim().toLowerCase());
   if (!names.length && !arcs.length) names.push('k:' + tagKey(it.name));
   return [...new Set([...(it.forgeSure ? ['f:' + it.forgeSure] : []), ...names, ...arcs])];
 }

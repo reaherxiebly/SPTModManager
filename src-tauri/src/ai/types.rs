@@ -24,7 +24,8 @@ pub enum Msg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Part {
-    Text { text: String },
+    /// `hidden` 是界面自动补充的环境说明，不显示给用户
+    Text { text: String, #[serde(default)] hidden: bool },
     /// `data` 是 base64；没有数据的（从历史里打开的旧附件）只留一句说明
     Media { kind: String, mime: String, #[serde(default)] name: String, #[serde(default)] data: String },
 }

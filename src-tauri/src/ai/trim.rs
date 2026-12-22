@@ -18,7 +18,7 @@ fn cost(msg: &Msg) -> u64 {
         Msg::User { parts } => parts
             .iter()
             .map(|p| match p {
-                Part::Text { text } => estimate(text),
+                Part::Text { text, .. } => estimate(text),
                 Part::Media { kind, data, .. } if kind == "image" && !data.is_empty() => 1_600,
                 // PDF、音频、视频按大小估
                 Part::Media { data, .. } => data.len() as u64 / 40,
@@ -60,13 +60,33 @@ pub fn fit(messages: &mut Vec<Msg>, limit: u64) -> usize {
     dropped
 }
 
+/// 最近一条环境说明（SPT 版本、目录有变化时附在用户消息里）。
+pub fn last_note(messages: &[Msg]) -> Option<String> {
+    messages.iter().rev().find_map(|m| match m {
+        Msg::User { parts } => parts.iter().rev().find_map(|p| match p {
+            Part::Text { text, hidden: true } => Some(text.clone()),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// 说明跟着旧的一轮被裁掉时，补到留下来的第一条用户消息里，否则模型又按开头的旧环境回答。
+pub fn keep_note(messages: &mut [Msg], note: Option<String>) {
+    if let Some(text) = note.filter(|_| last_note(messages).is_none()) {
+        if let Some(Msg::User { parts }) = messages.iter_mut().find(|m| matches!(m, Msg::User { .. })) {
+            parts.insert(0, Part::Text { text, hidden: true });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ai::types::ToolResult;
 
     fn user(text: &str) -> Msg {
-        Msg::User { parts: vec![Part::Text { text: text.into() }] }
+        Msg::User { parts: vec![Part::Text { text: text.into(), hidden: false }] }
     }
     fn tool(size: usize) -> Msg {
         Msg::Tool { results: vec![ToolResult { id: "1".into(), name: "x".into(), content: "a".repeat(size), error: false }] }
@@ -93,6 +113,21 @@ mod tests {
         assert!(matches!(&tight[0], Msg::User { .. }));
         fit(&mut tight, 1);
         assert_eq!(tight.len(), 4, "最后一轮再长也不丢");
+    }
+
+    #[test]
+    fn the_latest_environment_note_survives() {
+        let mut list = vec![user(&"长".repeat(500)), reply(), user("二"), reply()];
+        if let Msg::User { parts } = &mut list[0] {
+            parts.push(Part::Text { text: "现在是 4.1.6".into(), hidden: true });
+        }
+        let note = last_note(&list);
+        fit(&mut list, 100);
+        assert_eq!((list.len(), last_note(&list)), (2, None));
+        keep_note(&mut list, note.clone());
+        assert_eq!(last_note(&list).as_deref(), Some("现在是 4.1.6"));
+        keep_note(&mut list, note);
+        assert!(matches!(&list[0], Msg::User { parts } if parts.len() == 2), "已经有了就不重复加");
     }
 
     #[test]

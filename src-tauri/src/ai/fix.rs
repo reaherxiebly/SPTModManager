@@ -30,8 +30,9 @@ pub enum Fix {
     EffortOff,
     /// Mistral：工具调用编号必须是 9 位字母或数字
     ShortIds,
-    /// Claude：思考块和之前的对话绑定，对话被裁剪或改过就作废，全部去掉
-    DropThinking,
+    /// Claude：思考块和之前的对话绑定，对话被裁剪或改过就作废。
+    /// 先只去掉以前各轮的，这一轮刚产生的还有效，去掉反而可能被拒；仍不行再全部去掉（true）
+    DropThinking(bool),
     /// Responses：加密的推理内容换了账户就解不开，全部去掉
     DropReasoning,
 }
@@ -39,7 +40,7 @@ pub enum Fix {
 impl Fix {
     /// 只和这一段对话有关，不能记到模型上，否则以后的对话都会丢掉思考内容。
     pub fn once(&self) -> bool {
-        matches!(self, Fix::DropThinking | Fix::DropReasoning)
+        matches!(self, Fix::DropThinking(_) | Fix::DropReasoning)
     }
 }
 
@@ -66,6 +67,16 @@ fn nearest(message: &str, current: &str) -> Option<String> {
         .filter(|n| *n != want)
         .min_by_key(|n| ((n - want).abs(), *n))
         .map(|n| LEVELS[n as usize].to_string())
+}
+
+fn is_thinking(block: &Value) -> bool {
+    block["type"] == "thinking" || block["type"] == "redacted_thinking"
+}
+
+/// 最近一条用户自己发的消息（不是工具结果）在哪里。
+fn last_turn(messages: &[Value]) -> usize {
+    let said = |m: &Value| m["role"] == "user" && m["content"].as_array().is_some_and(|b| b.iter().any(|b| b["type"] != "tool_result"));
+    messages.iter().rposition(said).unwrap_or(0)
 }
 
 fn smaller_number(message: &str, current: u64) -> Option<u64> {
@@ -107,7 +118,12 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
         return Some((Fix::NoCache, ""));
     }
     if format == Format::Claude && (says(&["bound to a different conversation"]) || says(&["signature"]) && says(&["thinking"])) {
-        return Some((Fix::DropThinking, ""));
+        let blocks = |list: &[Value]| list.iter().filter_map(|m| m["content"].as_array()).flatten().any(is_thinking);
+        let messages = body["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if blocks(&messages[..last_turn(messages)]) {
+            return Some((Fix::DropThinking(false), ""));
+        }
+        return blocks(messages).then_some((Fix::DropThinking(true), ""));
     }
     if format == Format::Responses && (says(&["invalid_encrypted_content"]) || says(&["encrypted"]) && says(&["could not be verified", "could not be decrypted"])) {
         return Some((Fix::DropReasoning, ""));
@@ -264,10 +280,11 @@ pub fn apply(body: &mut Value, fix: &Fix) {
                 }
             }
         }
-        Fix::DropThinking => {
+        Fix::DropThinking(all) => {
             if let Some(messages) = body["messages"].as_array_mut() {
-                for blocks in messages.iter_mut().filter_map(|m| m["content"].as_array_mut()) {
-                    blocks.retain(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
+                let end = if *all { messages.len() } else { last_turn(messages) };
+                for blocks in messages[..end].iter_mut().filter_map(|m| m["content"].as_array_mut()) {
+                    blocks.retain(|b| !is_thinking(b));
                 }
                 messages.retain(|m| m["content"].as_array().is_none_or(|b| !b.is_empty()));
             }
@@ -368,13 +385,22 @@ mod tests {
             { "role": "assistant", "content": [{ "type": "thinking", "signature": "S" }, { "type": "tool_use", "id": "t" }] },
             { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t" }] },
             { "role": "assistant", "content": [{ "type": "redacted_thinking", "data": "x" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "b" }] },
+            { "role": "assistant", "content": [{ "type": "thinking", "signature": "NEW" }, { "type": "tool_use", "id": "u" }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "u" }] },
         ] });
         let error = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation";
         let step = fix(Format::Claude, claude.clone(), error).unwrap();
-        assert!(step == Fix::DropThinking && step.once());
+        assert!(step == Fix::DropThinking(false) && step.once());
         apply(&mut claude, &step);
-        assert_eq!(claude["messages"].as_array().unwrap().len(), 3, "只剩思考的消息整条去掉");
+        assert_eq!(claude["messages"].as_array().unwrap().len(), 6, "只剩思考的消息整条去掉");
         assert_eq!(claude["messages"][1]["content"], json!([{ "type": "tool_use", "id": "t" }]));
+        assert_eq!(claude["messages"][4]["content"][0]["signature"], "NEW", "这一轮刚产生的先留着");
+        let step = fix(Format::Claude, claude.clone(), error).unwrap();
+        assert_eq!(step, Fix::DropThinking(true));
+        apply(&mut claude, &step);
+        assert!(!claude["messages"].to_string().contains("signature"));
+        assert_eq!(fix(Format::Claude, claude.clone(), error), None, "没有可去的就不再试");
         assert_eq!(claude["thinking"]["type"], "adaptive", "思考设置本身没有问题，不动");
 
         let mut responses = json!({ "include": ["reasoning.encrypted_content"], "input": [{ "type": "reasoning" }, { "type": "function_call" }] });

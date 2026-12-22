@@ -97,7 +97,7 @@ function providerHtml(P) {
   <label class="fl"><span>名称</span><input type="text" class="fld" data-af maxlength="40" placeholder="自己认得出来就行" data-bind="AIX.n" data-input="pv-in" data-k="name" value="${esc(P.name)}"></label>
   <div class="fl"><span>接口格式</span><div class="fmts" role="group" aria-label="接口格式">${AI_FMT.map(([v, t]) => `<button type="button" class="chip" data-act="pv-fmt" data-v="${v}" aria-pressed="${P.format === v}">${t}</button>`).join('')}</div></div>
   <label class="fl"><span>接口地址</span><input type="text" class="fld mono" spellcheck="false" placeholder="https://" data-bind="AIX.n" data-input="pv-in" data-k="url" value="${esc(P.url)}"><span class="dim wrap" style="font-size:12px">${real ? `实际请求 <span class="mono">${esc(real)}</span>` : '填到版本号为止，例如 https://…/v1'}</span>${insecure(P.url) ? '<span class="warn" style="font-size:12px">这个地址没有加密，Key 可能被别人看到</span>' : ''}</label>
-  <label class="fl"><span>API Key${P.saved ? '<button type="button" class="lnk end" data-act="pv-nokey" title="不再使用保存的 Key，保存后生效">清除</button>' : ''}</span><input type="password" class="fld mono" autocomplete="off" spellcheck="false" placeholder="${P.saved ? `已保存${P.tail ? '，末尾 ' + esc(P.tail) : ''}。填写新的会替换` : '本地服务可以不填'}" data-bind="AIX.n" data-input="pv-in" data-k="key" value="${esc(P.key)}"><span class="dim" style="font-size:12px">用当前 Windows 账户加密保存，不会写进日志和问题报告。</span></label>
+  <div class="fl"><span><label for="pvKey">API Key</label>${P.saved ? '<button type="button" class="lnk end" data-act="pv-nokey" title="不再使用保存的 Key，保存后生效">清除</button>' : ''}</span><input type="password" id="pvKey" class="fld mono" autocomplete="off" spellcheck="false" placeholder="${P.saved ? `已保存${P.tail ? '，末尾 ' + esc(P.tail) : ''}。填写新的会替换` : '本地服务可以不填'}" data-bind="AIX.n" data-input="pv-in" data-k="key" value="${esc(P.key)}"><span class="dim" style="font-size:12px">用当前 Windows 账户加密保存，不会写进日志和问题报告。</span></div>
   </div><div class="pvr"><div class="row" style="gap:8px"><button type="button" class="btn" data-act="pv-load"${attr('disabled', !P.url.trim() || off)}>${P.busy === 'load' ? '<span class="spin"></span>' : ''}读取模型列表</button>${P.list.length ? `${srch('AIX.q', '搜索模型', '搜索模型', P.q)}<span class="dim">已选 <span class="num">${nOn}</span> / <span class="num">${P.list.length}</span></span>` : ''}</div>
   <div class="pan mlist">${P.list.length ? shown.map(row).join('') + (hits.length > shown.length ? `<p class="dim" style="padding:12px 14px">还有 ${hits.length - shown.length} 个，搜索名称可以找到。</p>` : '') + (!hits.length ? '<div class="empty">没有找到这个模型</div>' : '') : '<div class="empty"><b>还没有模型</b><p>填好地址后读取列表，或者在下面手动添加。</p></div>'}</div>
   <div class="row" style="flex-wrap:nowrap;gap:8px"><input type="text" class="fld mono" spellcheck="false" placeholder="列表里没有？输入模型 ID" aria-label="模型 ID" data-bind="AIX.n" data-input="pv-in" data-k="man" data-enter="pv-man" value="${esc(P.man)}"><button type="button" class="btn" data-act="pv-man"${attr('disabled', !P.man.trim())}>添加</button></div></div></div>
@@ -267,7 +267,9 @@ function unpackHtml(text, { keep, tags }) {
   return t.innerHTML;
 }
 /** 一段 HTML 里有哪些编号，用来核对模型有没有漏掉或改动 */
-const htmlMarks = html => { const t = document.createElement('template'); t.innerHTML = html; return [...t.content.querySelectorAll('[x]')].map(e => e.tagName + e.getAttribute('x')).sort().join(); };
+const htmlMarks = html => { const t = document.createElement('template'); t.innerHTML = html; return [...t.content.querySelectorAll('[x]')].map(e => e.tagName + e.getAttribute('x') + (/^(PRE|CODE|KBD)$/.test(e.tagName) && (e.children.length || e.textContent.trim()) ? '!' : '')).sort().join(); };
+/** 模型的回答：去掉代码块标记；空的代码标签写成 <pre/> 时改成成对的，否则后面的内容会被当成代码 */
+const trHtml = s => unfence(s).replace(/<(pre|code|kbd)\b([^<>]*?)\s*\/>/gi, '<$1$2></$1>');
 /** 返回 { text, model, kept }：kept 是格式对不上、保留原文的段数；没有文字要翻译时 model 为空 */
 async function translateHtml(html, ctl = {}) {
   const pack = packHtml(html), out = [];
@@ -276,13 +278,14 @@ async function translateHtml(html, ctl = {}) {
     const words = p.replace(/<[^>]+>/g, '').trim(), want = htmlMarks(p);
     let text = p;
     if (words && !isZh(words)) {
+      let ok = false;
       // 代码、图片和链接靠编号还原，编号对不上就会丢内容或指错地方：再试一次，还不行就保留原文
-      for (let k = 0; k < 2 && text === p; k++) {
+      for (let k = 0; k < 2 && !ok; k++) {
         const r = await trAsk(TR_RULE + '\n输入是一段 HTML。只输出翻译后的 HTML：标签、x 属性和顺序保持不变，空的标签也要留着，不要增删标签，不要加代码块标记，不要解释。', p, ctl);
         model = r.model;
-        if (htmlMarks(unfence(r.text)) === want) { text = unfence(r.text); did++; break; }
+        if (htmlMarks(trHtml(r.text)) === want) { text = trHtml(r.text); ok = true; }
       }
-      if (text === p) kept++;
+      if (ok) did++; else kept++;
     }
     out.push(unpackHtml(text, pack)); // 分段还原，一段没闭合不影响后面
   }
@@ -296,8 +299,9 @@ async function translateMod(m, ctl = {}) {
   TR.busy.add(id); rerender();
   try {
     await translateTeasers([m], ctl);
+    if (ctl.stop) throw new Error('已停止');
     let kept = 0;
-    if (m.description?.trim() && !trOf(id, 'description', m.description) && !ctl.stop) {
+    if (m.description?.trim() && !trOf(id, 'description', m.description)) {
       const r = await translateHtml(m.description, ctl), h = srcHash(m.description);
       kept = r.kept; TR.html[id] = { h, text: r.text };
       TR.idx = await post('/api/translations/save', { model: r.model, items: [{ id, description: { h, text: r.text } }] });

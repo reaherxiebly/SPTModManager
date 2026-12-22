@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 fn part(p: &Part) -> Value {
     match p {
-        Part::Text { text } => json!({ "text": text }),
+        Part::Text { text, .. } => json!({ "text": text }),
         Part::Media { mime, data, .. } => json!({ "inlineData": { "mimeType": mime, "data": data } }),
     }
 }

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 fn part(p: &Part) -> Value {
     match p {
-        Part::Text { text } => json!({ "type": "text", "text": text }),
+        Part::Text { text, .. } => json!({ "type": "text", "text": text }),
         Part::Media { kind, mime, data, .. } => json!({
             "type": if kind == "image" { "image" } else { "document" },
             "source": { "type": "base64", "media_type": mime, "data": data },
@@ -13,11 +13,11 @@ fn part(p: &Part) -> Value {
     }
 }
 
-/// 换过模型的对话里，工具调用的编号是别家起的，Claude 只认字母、数字、下划线和连字符。
-/// 不合格的换成由原编号算出来的；加上是第几条消息，别家重复使用的编号也能分开。
-fn safe_id(id: &str, place: usize) -> String {
-    let fine = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if fine { id.into() } else { format!("toolu_{}", &crate::util::sha256_hex(format!("{place}:{id}").as_bytes())[..24]) }
+/// 换过模型的对话里，工具调用的编号是别家起的：可能带着 Claude 不认的字符，也可能每次都从 0 开始。
+/// 一律换成按位置算出来的，整段对话里不会重复。返回（原编号，新编号）。
+fn new_ids(calls: &[Call], place: usize) -> Vec<(String, String)> {
+    let id = |k: usize, old: &str| format!("toolu_{}", &crate::util::sha256_hex(format!("{place}:{k}:{old}").as_bytes())[..24]);
+    calls.iter().enumerate().map(|(k, c)| (c.id.clone(), id(k, &c.id))).collect()
 }
 
 /// 按预算思考的旧模型：把思考强度换算成 token。
@@ -43,15 +43,15 @@ pub fn build(req: &Req) -> Value {
             None => messages.push(json!({ "role": role, "content": blocks })),
         }
     };
-    // 最近一条带工具调用的消息的位置；原样回放的编号不能动
-    let mut place = None;
+    // 最近一条重建的消息里改过的编号，后面的结果要跟着改；原样回放的不能动
+    let mut renamed: Vec<(String, String)> = Vec::new();
     for (index, msg) in req.messages.iter().enumerate() {
         match msg {
             Msg::User { parts } => {
-                push("user", parts.iter().filter(|p| !matches!(p, Part::Text { text } if text.trim().is_empty())).map(part).collect())
+                push("user", parts.iter().filter(|p| !matches!(p, Part::Text { text, .. } if text.trim().is_empty())).map(part).collect())
             }
             Msg::Assistant { raw: Some(raw), .. } if raw.tag == req.tag => {
-                place = None;
+                renamed.clear();
                 push("assistant", raw.items.as_array().cloned().unwrap_or_default())
             }
             Msg::Assistant { text, calls, .. } => {
@@ -59,15 +59,15 @@ pub fn build(req: &Req) -> Value {
                 if !text.trim().is_empty() {
                     blocks.push(json!({ "type": "text", "text": text }));
                 }
-                place = Some(index);
-                blocks.extend(calls.iter().map(|c| json!({ "type": "tool_use", "id": safe_id(&c.id, index), "name": c.name, "input": c.args })));
+                renamed = new_ids(calls, index);
+                blocks.extend(calls.iter().zip(&renamed).map(|(c, (_, id))| json!({ "type": "tool_use", "id": id, "name": c.name, "input": c.args })));
                 push("assistant", blocks);
             }
             Msg::Tool { results } => push(
                 "user",
                 results
                     .iter()
-                    .map(|r| json!({ "type": "tool_result", "tool_use_id": place.map_or(r.id.clone(), |p| safe_id(&r.id, p)), "content": r.content, "is_error": r.error }))
+                    .map(|r| json!({ "type": "tool_result", "tool_use_id": renamed.iter().position(|(old, _)| *old == r.id).map_or(r.id.clone(), |i| renamed.remove(i).1), "content": r.content, "is_error": r.error }))
                     .collect(),
             ),
         }

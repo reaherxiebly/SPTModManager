@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 fn part(p: &Part) -> Value {
     match p {
-        Part::Text { text } => json!({ "type": "input_text", "text": text }),
+        Part::Text { text, .. } => json!({ "type": "input_text", "text": text }),
         Part::Media { kind, mime, name, data } => {
             let url = format!("data:{mime};base64,{data}");
             match kind.as_str() {

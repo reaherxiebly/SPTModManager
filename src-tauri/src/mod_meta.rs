@@ -1,7 +1,7 @@
 //! 模组标签与说明译文：都是用户自己的整理结果，和模组文件无关，卸载或升级模组后仍然保留。
 //!
 //! 标签存在 `<data>/library/mod-meta.json`。每条记录对应一个模组，带一组识别键：
-//! `f:<Forge ID>`（来源可靠的才有）、`k:<归一化后的组件名>`、`a:<归一化后的压缩包名>`。
+//! `f:<Forge ID>`（来源可靠的才有）、`k:<归一化后的组件名>`、`a:<小写的压缩包文件名>`。
 //! 哪个模组对应哪条记录由界面判断（public/tags.js 的 `tagEntries`），操作时用记录编号指明，
 //! 这里只在没有编号时按 Forge ID 或完全相同的组件兜底，不会把几个模组的记录混在一起。
 //! 译文存在 `<data>/translations/`：索引里是简介和说明的原文指纹，说明正文单独成文件。
@@ -21,7 +21,7 @@ static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 /// 与界面的 `tc-*` 样式一一对应
 const COLORS: [&str; 8] = ["g", "b", "v", "r", "o", "y", "t", "s"];
 const MAX_NAME: usize = 24;
-const MAX_KEYS: usize = 60;
+const MAX_KEYS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tag {
@@ -84,13 +84,17 @@ fn clean_keys(keys: &[String]) -> Vec<String> {
     for key in keys {
         let key = match key.split_once(':') {
             Some(("f", id)) if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) => Some(key.clone()),
-            Some((kind @ ("k" | "a"), name)) => plain_key(name).map(|name| format!("{kind}:{name}")),
+            Some(("k", name)) => plain_key(name).map(|name| format!("k:{name}")),
+            // 压缩包名不归一化：只有俄文、假名的名字归一化后只剩扩展名，会全部撞在一起
+            Some(("a", name)) => Some(name.trim().to_lowercase()).filter(|n| n.chars().any(char::is_alphanumeric)).map(|n| format!("a:{n}")),
             _ => None,
         };
         if let Some(key) = key.filter(|k| !out.contains(k)) {
             out.push(key);
         }
     }
+    // 组件特别多时先保住来源编号和压缩包名
+    out.sort_by_key(|k| k.starts_with("k:"));
     out.truncate(MAX_KEYS);
     out
 }
@@ -416,6 +420,7 @@ mod tests {
         assert!(meta.apply(&json!({ "op": "?" })).is_err());
         assert!(clean_keys(&item(&["f:12a", "k:--", "x:1", "f:"]).keys).is_empty());
         assert!(meta.assign(&[item(&["k:--"])], std::slice::from_ref(&other), &[]).is_err(), "认不出的要说明，不能假装成功");
+        assert_eq!(clean_keys(&item(&["k:x", "a:Оружие.ZIP", "a:Броня.zip"]).keys), ["a:оружие.zip", "a:броня.zip", "k:x"]);
         meta.assign(&[item(&["k:Русификатор"])], std::slice::from_ref(&other), &[]).unwrap();
         assert_eq!(tags_of(&meta, &["k:русификатор"]), ["别的"]);
     }

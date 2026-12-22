@@ -118,9 +118,10 @@ async fn run_turn(endpoint: &Endpoint, req: &Req<'_>, emit: Emit<'_>) -> Result<
         };
         let failure = match result {
             Ok(whole) => {
-                // 只和这段对话有关的调整不记到模型上
-                fixes.retain(|f| !f.once());
-                lock(&FIXES).insert(req.memo.to_string(), fixes);
+                // 为这段对话去掉过旧内容时，同一次里的其他调整也可能是它引起的，都不记到模型上
+                if !fixes.iter().any(Fix::once) {
+                    lock(&FIXES).insert(req.memo.to_string(), fixes);
+                }
                 let cut = !whole && !reader.ended();
                 let turn = reader.finish(req.tag, emit);
                 return Ok(Turn { cut: cut && turn.calls.is_empty(), ..turn });
@@ -159,10 +160,10 @@ fn prepare(messages: &mut [Msg], model: &Model) {
             Msg::User { parts } => {
                 for part in parts.iter_mut() {
                     match part {
-                        Part::Text { text } => *text = redact_sensitive(text),
+                        Part::Text { text, .. } => *text = redact_sensitive(text),
                         Part::Media { kind, name, data, .. } if data.is_empty() || !model.accepts(kind) => {
                             let why = if data.is_empty() { "内容没有保留" } else { "当前模型不能接收" };
-                            *part = Part::Text { text: format!("（附件 {name}：{why}）") };
+                            *part = Part::Text { text: format!("（附件 {name}：{why}）"), hidden: false };
                         }
                         _ => {}
                     }
@@ -239,7 +240,9 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
     if let Some(context) = model.context {
         let fixed = trim::estimate(&system) + trim::estimate(&serde_json::to_string(tools)?);
         let reserve = model.max_output.unwrap_or(8_000).min(context / 4);
+        let note = trim::last_note(&messages);
         let dropped = trim::fit(&mut messages, context.saturating_sub(fixed + reserve));
+        trim::keep_note(&mut messages, note);
         if dropped > 0 {
             emit(Event::Note { d: "对话太长，较早的内容没有发给模型".into() });
         }

@@ -292,7 +292,7 @@ function buildUnifiedMods() {
     it.forgeName = it.archive?.forge?.name || mf?.forgeName || '';
     // 来源可靠的编号：名称完全一致、手动关联，或从 Forge 下载时记下的；按名称猜的不算，不能拿来认模组
     it.forgeSure = ['exact', 'manual'].includes(it.archive?.forge?.confidence) ? it.archive.forge.id
-      : ['main', 'headless'].flatMap(manifests).find(x => x.forgeId && x.forgeVersion && arcs.has(x.archive))?.forgeId || null;
+      : ['main', 'headless'].flatMap(manifests).find(x => x.forgeId && x.forgeVersion && (it.archive ? x.archive === it.archive.name : arcs.has(x.archive)))?.forgeId || null;
   }
   items.sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   return items;

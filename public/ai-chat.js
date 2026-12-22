@@ -12,12 +12,13 @@ const clip = (s, n) => s.length > n ? s.slice(0, n).replace(/[\uD800-\uDBFF]$/, 
 function mdInline(s) {
   // 代码和链接先换成占位符，加粗、斜体就不会伸进网址里
   const kept = [], keep = html => { kept.push(html); return `\u0001${kept.length - 1}\u0001`; };
+  const mark = t => t.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
   const link = (u, t) => keep(`<a href="${esc(u)}" target="_blank" rel="noopener" title="${esc(u)}">${t}</a>`);
   s = String(s).replace(/\u0001/g, '')
     .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`))
-    .replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => link(u, esc(t)))
+    .replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => link(u, mark(esc(t))))
     .replace(/(^|[\s（(：，。*~])(https?:\/\/[^\s<>"'`，。；、）)\u0001]+)/g, (_, a, u) => { const end = /[*~_.,;:!?]*$/.exec(u)[0]; return a + link(u.slice(0, u.length - end.length), esc(u.slice(0, u.length - end.length))) + end; });
-  s = esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*])\*([^*\s][^*\n]*)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  s = mark(esc(s));
   // 链接文字里可能还有代码，多换几层
   for (let k = 0; k < 3 && s.includes('\u0001'); k++) s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i] ?? '');
   return s;
@@ -294,6 +295,8 @@ async function runAi() {
   rerender('ai');
   await save();
   AIR.delete(run);
+  // 保存的这一会儿用户可能又切了回来
+  if (mine()) { AC.live = AC.run = null; rerender('ai'); }
 }
 on('ac-send', () => sendAi($('#acIn').value));
 on('ac-retry', () => {
@@ -303,7 +306,7 @@ on('ac-retry', () => {
   runAi();
 });
 on('ac-stop', stopAi);
-function stopRun(run) { run.stop = true; if (run.id) post('/api/ai/cancel', { runId: run.id }).catch(() => {}); if (run.tool) { run.tool.stop(); aiDropQueued(); } }
+function stopRun(run) { run.stop = true; if (run.id) post('/api/ai/cancel', { runId: run.id }).catch(() => {}); if (run.tool) run.tool.stop(); aiDropQueued(run); }
 function stopAi() { if (!AC.run) return; stopRun(AC.run); AC.ask?.res(false); rerender('ai'); }
 
 // ---------------- 保存与历史 ----------------

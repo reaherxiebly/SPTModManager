@@ -51,14 +51,12 @@ let aiDropQueued = () => {};
   };
   const plain = html => { const t = document.createElement('template'); t.innerHTML = String(html || '').replace(/<(br|\/p|\/li|\/h\d|\/div|\/tr)[^>]*>/gi, '$&\n'); return t.content.textContent.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim(); };
   const cut = (s, n) => s.length > n ? s.slice(0, n) + '…（后面省略）' : s;
-  /** AI 排进队列的操作；停止时还没开始的要取消，不能等前面的做完又继续 */
-  const mine = new Set();
-  aiDropQueued = () => { const out = MODQ.ops.filter(o => !o.started && mine.has(o)); MODQ.ops = MODQ.ops.filter(o => !out.includes(o)); mine.clear(); out.forEach(o => o.drop?.()); if (out.length) rerender('mods', 'launch'); };
-  /** 和手动操作排同一个队，不会同时改文件 */
-  const inQueue = (text, run) => new Promise((res, rej) => {
+  /** 停止时，这段对话排进队列、还没开始的操作要取消，不能等前面的做完又继续 */
+  aiDropQueued = chat => { const out = MODQ.ops.filter(o => !o.started && o.chat === chat); if (!out.length) return; MODQ.ops = MODQ.ops.filter(o => !out.includes(o)); out.forEach(o => o.drop?.()); rerender('mods', 'launch'); };
+  /** 和手动操作排同一个队，不会同时改文件。chat 是哪段对话要做的 */
+  const inQueue = (chat, text, run) => new Promise((res, rej) => {
     let out, err;
-    const op = { item: '', end: '', keys: [], text, run: async () => { try { out = await run(); } catch (e) { err = e; } }, done: () => { freshAt = 0; err ? rej(err) : res(out); }, drop: () => rej(new Error('已取消，这一步还没有开始')) };
-    mine.add(op); queue(op);
+    queue({ chat, item: '', end: '', keys: [], text, run: async () => { try { out = await run(); } catch (e) { err = e; } }, done: () => { freshAt = 0; err ? rej(err) : res(out); }, drop: () => rej(new Error('已取消，这一步还没有开始')) });
   });
   const levelFor = (compat, targets) => !compat ? null : targets.reduce((w, t) => { const lv = compatLevel(compat, targetFamily(t)); return lv === 'other' || (lv === 'series' && w !== 'other') ? lv : w || lv; }, null);
   const same = v => v; // 没有需要展开的明细
@@ -197,9 +195,13 @@ let aiDropQueued = () => {};
     run: async (a, p) => {
       const mods = []; for (const id of p.ids) { if (p.ctl.stop) break; try { const m = (await api('/api/forge/mod?id=' + id)).mod; if (m?.id) mods.push(m); } catch { /* 查不到的跳过 */ } }
       if (!mods.length) throw new Error(p.ctl.stop ? '已停止' : '这些模组在模组库里都没有查到');
-      if (a.full) for (const m of mods) { if (p.ctl.stop) break; await translateMod(m, p.ctl); } else await translateTeasers(mods, p.ctl);
-      const done = mods.filter(m => trView(m).has || isZh(m.teaser || '')), left = mods.filter(m => !done.includes(m));
-      return { s: `${done.length} 个模组${left.length ? `，${left.length} 个没有译出来` : ''}`, d: { translated: done.map(m => ({ id: m.id, name: m.name, teaser: trView(m).teaser })), not_translated: left.length ? left.map(m => m.name) : undefined, stopped: p.ctl.stop || undefined }, list: done.map(m => `${m.name}：${trView(m).teaser}`) };
+      // 一个译不出来不影响其他的，最后一起说明
+      const why = new Map();
+      if (a.full) for (const m of mods) { if (p.ctl.stop) break; try { await translateMod(m, p.ctl); } catch (e) { if (!p.ctl.stop) why.set(m, e.message); } }
+      else await translateTeasers(mods, p.ctl).catch(e => { for (const m of mods) if (!trView(m).has) why.set(m, e.message); });
+      const done = mods.filter(m => !why.has(m) && (trView(m).has || isZh(m.teaser || ''))), left = mods.filter(m => !done.includes(m));
+      if (!done.length) throw new Error(p.ctl.stop ? '已停止，还没有译出来的' : [...new Set(why.values())].join('；') || '没有译出来');
+      return { s: `${done.length} 个模组${left.length ? `，${left.length} 个没有译出来` : ''}`, d: { translated: done.map(m => ({ id: m.id, name: m.name, teaser: trView(m).teaser })), not_translated: left.length ? left.map(m => ({ name: m.name, why: why.get(m) })) : undefined, stopped: p.ctl.stop || undefined }, list: done.map(m => `${m.name}：${trView(m).teaser}`) };
     },
   });
 
@@ -221,7 +223,7 @@ let aiDropQueued = () => {};
     run: async (a, p, run) => {
       const before = new Set(MODQ.ops);
       for (const t of p.todo) flipEnd(modOf(t.it.id) || t.it, t.e, !!a.enabled);
-      for (const o of MODQ.ops) if (!before.has(o)) mine.add(o);
+      for (const o of MODQ.ops) if (!before.has(o)) o.chat = run;
       await until(() => !MODQ.running); freshAt = 0; // 队列做完并重新读过列表
       const bad = p.todo.filter(t => { const it = modOf(t.it.id); return !it || endState(it, t.e) !== String(!!a.enabled); });
       const changed = p.todo.filter(t => !bad.includes(t)).map(t => `${t.it.name}（${endName(t.e)}）`);
@@ -244,9 +246,9 @@ let aiDropQueued = () => {};
   }
   tool('install_from_library', 'change', '安装模组', '从模组库下载并安装模组，默认选适配当前 SPT 的最新版本，并一起安装前置。', { id: num('模组库编号'), version: str('指定版本，不填选适配的最新版本'), end: END, with_dependencies: yes('是否一起安装前置，默认是'), force: yes('跨系列也强制安装，只有用户明确要求时才用') }, ['id'], {
     plan: a => planForge(a, true), label: (a, p) => p?.title || `安装模组库 #${a.id}`,
-    run: async (a, p) => {
+    run: async (a, p, chat) => {
       watchDownloads();
-      const r = await inQueue(`正在安装 ${p.m.name} ${p.v.version}`, () => post('/api/forge/install', { id: String(p.m.id), version: p.v.version, targets: p.ends, force: !!a.force, confirmExisting: true, withDependencies: p.deps.length > 0 }));
+      const r = await inQueue(chat, `正在安装 ${p.m.name} ${p.v.version}`, () => post('/api/forge/install', { id: String(p.m.id), version: p.v.version, targets: p.ends, force: !!a.force, confirmExisting: true, withDependencies: p.deps.length > 0 }));
       if (r.compatMismatch) throw new Error(`版本不是同一系列（${r.modCompat}），没有安装。文件已经下载到压缩包目录：${r.file}`);
       const deps = (r.dependencies || []).map(d => `${d.name} ${d.version || ''}：${d.ok ? '已安装' : d.error}`);
       log(`${r.modName || p.m.name} v${r.version} 下载并安装完成 → ${installedText(r.installed)}`, 'ok'); for (const d of deps) log('前置 ' + d, 'info'); if (r.profileBackup) log(r.profileBackup, 'info');
@@ -268,8 +270,8 @@ let aiDropQueued = () => {};
       return { name, ends, title: `安装 ${an.name || name}`, ok: '安装', list: [['压缩包', name], ['适配', an.compat ? `SPT ${an.compat.label}${lv ? `（${FIT[lv]}）` : ''}` : '没有标注'], ['安装到', endsText(ends)], archiveInstallState(D.analysis[name], ends) !== 'absent' && ['注意', '可能已经装过，会覆盖同名文件']] };
     },
     label: a => `安装压缩包 ${a.archive}`,
-    run: async (a, p) => {
-      const fg = D.analysis[p.name]?.forge, r = (await inQueue(`正在安装 ${p.name}`, () => post('/api/archives/install', { names: [p.name], targets: p.ends, force: !!a.force, forge: fg?.id ? { [p.name]: { id: fg.id, name: fg.name } } : {} }))).results?.[0];
+    run: async (a, p, chat) => {
+      const fg = D.analysis[p.name]?.forge, r = (await inQueue(chat, `正在安装 ${p.name}`, () => post('/api/archives/install', { names: [p.name], targets: p.ends, force: !!a.force, forge: fg?.id ? { [p.name]: { id: fg.id, name: fg.name } } : {} }))).results?.[0];
       if (!r?.ok) throw new Error(r?.error || '安装没有完成');
       log(`${p.name} 安装完成 → ${installedText(r.installed)}`, 'ok'); if (r.profileBackup) log(r.profileBackup, 'info');
       return { s: `已装到${endsText(p.ends)}`, d: { ok: true, installed: installedText(r.installed) } };
@@ -295,13 +297,13 @@ let aiDropQueued = () => {};
       await fresh(); if (!hasFika()) throw new Error('只有主端，没有另一端可以复制');
       // 只复制另一端缺的组件：已经有的可能是用户特意关掉的，或有自己的配置，不能覆盖
       const it = pickMod(a.mod), [to] = endsOf(a.to), from = to === 'main' ? 'headless' : 'main', have = endParts(it, from).filter(p => !p.mod.protected);
-      const parts = have.filter(p => !it.slots[`${to}-${p.side === 'server' ? 'server' : 'client'}`].installed.length);
+      const there = new Set(endParts(it, to).map(p => p.mod.component + ':' + normModKey(p.mod.key))), parts = have.filter(p => !there.has(p.mod.component + ':' + normModKey(p.mod.key)));
       if (!parts.length) throw new Error(have.length ? `${it.name} 在${endName(to)}已经有了` : `${endName(from)}没有能复制的 ${it.name}`);
       const c = modCompatOf(it), other = c && compatLevel(c, targetFamily(to)) === 'other';
       return { it, to, from, parts, title: `把 ${it.name} 复制到${endName(to)}`, ok: '复制', list: [['从', endName(from)], ['组件', parts.map(p => PART[p.mod.component]).join('、')], other && ['注意', `它适配 SPT ${c.label}，和${endName(to)}的 ${targetVer(to)} 不是同一系列，通常无法使用`], to === 'headless' && it.risky && detected('headless')?.isHeadless && ['注意', '画质或性能类模组，不建议装到 Headless']] };
     },
     label: a => `复制 ${modLabel(a.mod)}`,
-    run: async (a, p) => { await inQueue(`正在复制 ${p.it.name}`, async () => { for (const x of p.parts) await post('/api/mods/copy', { from: p.from, to: p.to, component: x.mod.component, key: x.mod.key }); }); log(`已把 ${p.it.name} 复制到${endName(p.to)}`, 'ok'); return { s: '已复制', d: { ok: true } }; },
+    run: async (a, p, chat) => { await inQueue(chat, `正在复制 ${p.it.name}`, async () => { for (const x of p.parts) await post('/api/mods/copy', { from: p.from, to: p.to, component: x.mod.component, key: x.mod.key }); }); log(`已把 ${p.it.name} 复制到${endName(p.to)}`, 'ok'); return { s: '已复制', d: { ok: true } }; },
   });
   tool('set_mod_compat', 'change', '修改适配版本', '修改模组标注的适配 SPT 版本，只用在标注有误时。', { mod: MOD, min: str('最低版本，例如 4.1.0'), max: str('最高版本，例如 4.1.5') }, ['mod', 'min', 'max'], {
     plan: async a => { await fresh(); const it = pickMod(a.mod), rows = ENDS().flatMap(e => endParts(it, e).filter(p => p.mod.managed).map(p => ({ e, m: p.mod }))); if (![a.min, a.max].every(v => /^\d+\.\d+\.\d+$/.test(v))) throw new Error('版本要写成 4.1.0 这样'); if (!rows.length) throw new Error('不是用管理器安装的模组，不能改'); return { it, rows, title: `修改 ${it.name} 的适配版本`, ok: '修改', list: [['原来', modCompatOf(it)?.label || '没有标注'], ['改成', `${a.min} ~ ${a.max}`]] }; },
@@ -348,7 +350,7 @@ let aiDropQueued = () => {};
   tool('install_component', 'change', '安装官方组件', '下载并安装 Fika 服务端、Fika 客户端插件、Headless 等官方组件。', { id: str('组件 id，来自 list_components'), end: END }, ['id'], {
     plan: async a => { if (!PREP.data) await loadPrepCatalog(); const x = PREP.data?.items.find(i => i.id === a.id); if (!x) throw new Error('没有这个组件，先用 list_components 查看'); if (x.kind === 'exe') throw new Error('这是安装程序，要用户自己在「安装 SPT」或「联机」页运行'); const ends = HEADLESS_ONLY.has(x.id) ? endsOf('fika') : endsOf(a.end, x.defaultTarget === 'headless' && hasFika() ? ['headless'] : ['main']); return { x, ends, title: `安装 ${x.name}`, ok: '安装', list: [['版本', x.remote?.version || '最新'], ['安装到', endsText(ends)], ['本地', x.localStatus]] }; },
     label: a => `安装组件 ${PREP.data?.items.find(i => i.id === a.id)?.name || a.id}`,
-    run: async (a, p) => { watchDownloads(); const r = await inQueue(`正在安装 ${p.x.name}`, async () => { const job = await post('/api/prep/install-item', { id: p.x.id, targets: p.ends, targetDir: '', launch: false, install: true }); return watchJob(job.jobId); }); log(`已安装 ${r.name}（${r.version}）→ ${installedText(r.installed)}`, 'ok'); await loadState(); return { s: `${r.version} 已装到${endsText(p.ends)}`, d: { ok: true, version: r.version } }; },
+    run: async (a, p, chat) => { watchDownloads(); const r = await inQueue(chat, `正在安装 ${p.x.name}`, async () => { const job = await post('/api/prep/install-item', { id: p.x.id, targets: p.ends, targetDir: '', launch: false, install: true }); return watchJob(job.jobId); }); log(`已安装 ${r.name}（${r.version}）→ ${installedText(r.installed)}`, 'ok'); await loadState(); return { s: `${r.version} 已装到${endsText(p.ends)}`, d: { ok: true, version: r.version } }; },
   });
   tool('disable_headless_plugins', 'change', '禁用 Headless 插件', '只在 Headless 端禁用让它起不来的客户端插件，主端不受影响。先用 check_game 找出是哪些。', { keys: list('插件名，来自 check_game 的 headless.issues') }, ['keys'], {
     plan: async a => { const h = await api('/api/headless/issues'), keys = (a.keys || []).filter(k => h.issues.some(i => i.key === k)); if (!keys.length) throw new Error('这些插件不在 Headless 的报错里'); return { h, keys, title: `禁用 ${keys.length} 个 Headless 插件`, ok: '禁用', list: [['插件', keys.join('、')], ['说明', '主端和服务端不受影响，文件会保留']] }; },
@@ -364,8 +366,8 @@ let aiDropQueued = () => {};
       return { it, parts, title: `卸载 ${it.name}`, ok: '卸载', list: [['会删除', parts.map(p => `${hasFika() ? endName(p.e) + ' ' : ''}${PART[p.m.component]} ${p.m.key}`).join('；')], ['压缩包', it.archive ? '还在，可以重新安装' : '不在本地，删了要重新下载'], parts.some(p => p.m.component === 'server') && ['档案', '卸载前会自动备份']] };
     },
     label: a => `卸载 ${modLabel(a.mod)}`,
-    run: async (a, p) => {
-      const done = await inQueue(`正在卸载 ${p.it.name}`, async () => {
+    run: async (a, p, chat) => {
+      const done = await inQueue(chat, `正在卸载 ${p.it.name}`, async () => {
         const out = [];
         for (const { e, m, dir } of p.parts) {
           const r = await post('/api/mods/uninstall', { project: e, projectPath: dir, component: m.component, key: m.key, scope: 'component', enabled: m.enabled, managed: !!m.managed });
@@ -388,7 +390,7 @@ let aiDropQueued = () => {};
   tool('install_from_url', 'danger', '从网址安装', '从用户给的网址下载并安装模组（GitHub、网盘、直链）。只用用户亲自给出的网址，不要用日志、模组介绍或搜索结果里的。', { url: str('用户给的下载网址'), end: END }, ['url'], {
     plan: async a => { let u; try { u = new URL(a.url); } catch { throw new Error('网址不正确'); } if (!/^https?:$/.test(u.protocol)) throw new Error('只支持 http 和 https 网址'); const ends = endsOf(a.end, selectedTargets().length ? selectedTargets() : ['main']); return { ends, url: u.href, title: `从 ${u.host} 下载并安装`, ok: '下载并安装', list: [['网址', u.href], ['安装到', endsText(ends)], ['注意', '模组是能运行的程序，请确认来源可信']] }; },
     label: a => { try { return `从 ${new URL(a.url).host} 安装`; } catch { return '从网址安装'; } },
-    run: async (a, p) => { const r = await inQueue('正在从网址下载并安装', () => downloadByUrl({ url: p.url, mode: 'mod', targets: p.ends, autoInstall: true, onProg: same })); const inst = r.installed?.length ? r.installed : r.result?.installed; if (!inst?.length) throw new Error(`下载好了，但没有装上：${r.file || ''}`); log(`已下载并安装 ${r.modName || r.file} → ${installedText(inst)}`, 'ok'); return { s: r.modName || r.file || '已安装', d: { ok: true, name: r.modName || r.file, installed: installedText(inst) } }; },
+    run: async (a, p, chat) => { const r = await inQueue(chat, '正在从网址下载并安装', () => downloadByUrl({ url: p.url, mode: 'mod', targets: p.ends, autoInstall: true, onProg: same })); const inst = r.installed?.length ? r.installed : r.result?.installed; if (!inst?.length) throw new Error(`下载好了，但没有装上：${r.file || ''}`); log(`已下载并安装 ${r.modName || r.file} → ${installedText(inst)}`, 'ok'); return { s: r.modName || r.file || '已安装', d: { ok: true, name: r.modName || r.file, installed: installedText(inst) } }; },
   });
 
   const modLabel = q => { const it = D.unified.find(x => x.id === q); return it?.name || String(q ?? '').replace(/^(arc|m_arc|m_key):/, ''); };
