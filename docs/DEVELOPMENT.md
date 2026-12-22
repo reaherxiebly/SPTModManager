@@ -50,6 +50,12 @@
 - **事件**：按钮写 `data-act="动作名"`，由 `on('动作名', (el, e) => …)` 注册；输入框写 `data-bind="对象.字段"`（`data-input` 输入时触发，`data-change` 改变时触发，`data-enter` 回车时触发）。没有逐个元素绑定的监听器，重新渲染不会丢事件。
 - **弹窗与提示**：确认用 `ask()`（返回 `true / false`），多选一用 `choose()`，选目录用 `pickFolder()`，都不用系统的 `confirm` / `prompt`。弹窗可以叠加，打开时页面其余部分设为 `inert`，焦点限制在弹窗内，关闭后回到打开它的按钮；操作进行中（`busy()` 为真）时 Esc 和点空白处不会关闭。`log(文字, 级别)` 写日志并按天落盘，`err` 级别同时弹出带「查看日志」的提示。
 - **动效**：过渡时长用 `--t1`（0.12 秒）、`--t2`（0.18 秒）、`--t3`（0.24 秒）三档；首次操作前不播放过渡，避免启动时闪动；系统开启「减少动画」时全部关闭。
+- **尺寸稳定**：切换选项时，没被操作的控件不能移动或变宽。写界面时照这几条做，改完跑 `STEADY()`（见「界面预览」）：
+  - 下拉框用 `sel()`、分段按钮用 `seg()`，会按最长的选项和总数的位数留宽度；联网后才有选项的下拉框给 `sel()` 传固定宽度。选中后加粗的文字用 `lb()`，文字会变的按钮用 `hold(当前内容, [其他可能的文字])`。
+  - 按钮里放 `<span class="spin"></span>` 时，加载圈盖在文字上，按钮不变宽；要和文字一起显示就写 `class="spin on"`。
+  - 列表页的工具栏加 `mf` 类，顺序固定为搜索框、下拉框、分段按钮；表格加 `fx` 类，列宽固定，放不下的名称省略并写 `title`。没有结果时表头留着，提示放在表格下面。
+  - 滚动区的滚动条槽位一直留着，宽度在启动时量好写进 `--sb`，再从右边距里扣掉。能切换内容的弹窗加 `fix` 类，高度固定。
+  - 重新读取两端模组期间，显示用 `modsAt(端)`（会沿用上一次的结果），不要直接读 `D.mods`，否则列表和数量会闪成空的。
 - **界面外壳**：主题可选「跟随系统 / 浅色 / 深色」，原生标题栏同步切换（需要 `capabilities/default.json` 中的 `core:window:allow-set-theme`）。导航有侧边栏和顶部两种布局，点左上角按钮或 `Ctrl+B` 切换；`` Ctrl+` `` 打开底部日志面板，最新一条日志显示在状态栏。主题、主题色、对比度、动画、导航位置、日志面板开关与高度保存在 WebView 的 `localStorage`（键名前缀 `spt-mm.`），不写入 `config.json`；`index.html` 里的内联脚本在首帧前读取这些值，避免主题闪烁。
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
@@ -133,7 +139,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）。`flow.js` 是「模组更新」「关联来源」和 GitHub 下载的流程检查，用法和各流程对应的地址写在文件开头。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）。`flow.js` 是「模组更新」「关联来源」和 GitHub 下载的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 

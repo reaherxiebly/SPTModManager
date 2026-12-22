@@ -16,7 +16,7 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
     return fs.createReadStream(MOCK).pipe(res);
   }
-  if (url === '/__mock-updates.js' || url === '/__mock-github.js' || url === '/__flow.js') {
+  if (url === '/__mock-updates.js' || url === '/__mock-github.js' || url === '/__flow.js' || url === '/__steady.js') {
     res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
     return fs.createReadStream(path.join(__dirname, url.slice(3))).pipe(res);
   }

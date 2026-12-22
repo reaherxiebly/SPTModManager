@@ -51,7 +51,7 @@ function patchChildren(a, b) {
 }
 function patchNode(a, b) {
   if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
-  for (const at of [...a.attributes]) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+  for (const at of [...a.attributes]) if (!b.hasAttribute(at.name) && at.name !== 'data-m') a.removeAttribute(at.name); // data-m 是选中条已经就位的标记，由 syncInd 管
   for (const at of b.attributes) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
   const tag = a.tagName, focused = document.activeElement === a;
   if (tag === 'INPUT') {
@@ -94,10 +94,18 @@ function syncInd() {
     if (!a || !a.offsetWidth) { box.style.setProperty('--o', '0'); continue; }
     box.style.setProperty('--x', a.offsetLeft + 'px'); box.style.setProperty('--y', a.offsetTop + 'px');
     box.style.setProperty('--w', a.offsetWidth + 'px'); box.style.setProperty('--h', a.offsetHeight + 'px');
-    box.style.setProperty('--o', '1'); box.setAttribute('data-m', '');
+    box.style.setProperty('--o', '1');
+    // 第一次出现时直接就位：先让位置生效，再打开过渡，之后换选项才滑动
+    if (!box.hasAttribute('data-m')) { void box.offsetWidth; box.setAttribute('data-m', ''); }
   }
 }
 new ResizeObserver(() => syncInd()).observe(APP);
+/** 滚动条占多宽：槽位一直留着（scrollbar-gutter），再从右边距里扣掉，列表长短变化时内容不会左右挪 */
+(function measureGutter() {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:absolute;visibility:hidden;width:60px;height:60px;overflow:auto;scrollbar-gutter:stable';
+  APP.appendChild(d); APP.style.setProperty('--sb', d.offsetWidth - d.clientWidth + 'px'); d.remove();
+})();
 if (document.fonts?.ready) document.fonts.ready.then(syncInd);
 
 // ---------------- 事件委托：data-act 点击、data-bind 输入、data-change 变化 ----------------
@@ -302,8 +310,9 @@ $('#logClear').addEventListener('click', () => { LOGS.length = 0; redrawLog(); }
 $('#logCopy').addEventListener('click', async e => {
   const b = e.currentTarget, text = LOGS.filter(logPass).map(l => `[${l.t}] ${LV[l.c] ? LV[l.c] + ' ' : ''}${l.m}`).join('\n');
   if (!text) return;
-  try { await navigator.clipboard.writeText(text); b.innerHTML = ic('chk') + '已复制'; } catch { b.textContent = '复制失败'; }
-  setTimeout(() => { b.textContent = '复制'; }, 1400);
+  const say = html => { b.innerHTML = hold(html, ['已复制', '复制失败'], true); };
+  try { await navigator.clipboard.writeText(text); say(ic('chk') + '已复制'); } catch { say('复制失败'); }
+  setTimeout(() => say('复制'), 1400);
 });
 (function grip() {
   const g = $('#logGrip'), el = $('#log');
@@ -521,7 +530,7 @@ function drawDownloads() {
   if (!ts.length && DL.open) DL.open = false;
   const tot = run.reduce((s, t) => s + (t.total || 0), 0), got = run.reduce((s, t) => s + (t.total ? t.received : 0), 0);
   const pct = tot ? Math.floor(got / tot * 100) : 0;
-  morph(btn, (err.length ? `<span class="bad" style="display:grid">${ic('warn')}</span>` : '') + (run.length ? `正在下载 ${run.length} 项` : err.length ? `${err.length} 项下载失败` : '下载任务') + (run.length && tot ? `<span class="bar" style="width:90px"><i style="width:${pct}%"></i></span><span class="num">${pct}%</span>` : ''));
+  morph(btn, (err.length ? `<span class="bad" style="display:grid">${ic('warn')}</span>` : '') + (run.length ? `正在下载 ${run.length} 项` : err.length ? `${err.length} 项下载失败` : '下载任务') + (run.length && tot ? `<span class="bar" style="width:90px"><i style="width:${pct}%"></i></span><span class="num" style="min-width:4ch;text-align:right">${pct}%</span>` : ''));
   btn.setAttribute('aria-expanded', String(DL.open));
   const pop = $('#dlPop');
   const wasOpen = !pop.hidden;
@@ -615,10 +624,22 @@ on('clear', el => { setPath(U, el.dataset.k, ''); ACT[el.dataset.k]?.(); rerende
 APP.addEventListener('keydown', e => {
   if (e.key === 'Escape' && e.target.matches?.('.srch .fld') && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true })); }
 }, true);
-/** 分段按钮组 */
-const seg = (items, cur, act, extra = '') => `<div class="seg${extra}" data-ind role="group">${items.map(([v, t]) => `<button type="button" data-act="${act}" data-v="${esc(v)}" aria-pressed="${String(v) === String(cur)}">${t}</button>`).join('')}</div>`;
-/** 下拉框（选项 [值, 文字]，值相等的会选中） */
-const sel = (bind, opts, cur, label, extra = '') => `<select class="sel${extra}" data-bind="${bind}" data-change="${bind}" aria-label="${esc(label)}">${opts.map(o => Array.isArray(o) ? `<option value="${esc(o[0])}"${attr('selected', String(o[0]) === String(cur))}${o[2] ? ' disabled' : ''}>${esc(o[1])}</option>` : o).join('')}</select>`;
+// 尺寸稳定：下面几个小部件都按「可能出现的最长文字」留好宽度，切换选项时不推动旁边的控件（规则见 docs/DEVELOPMENT.md）
+/** 选中后会加粗的文字：占住加粗后的宽度 */
+const lb = t => `<span class="lb" data-t="${esc(t)}">${esc(t)}</span>`;
+/** 文字会变的按钮内容：alts 是其他可能出现的文字，spin 表示其中有带加载圈的。加载圈要和文字一起显示时写 class="spin on" */
+const hold = (inner, alts, spin) => `<span class="hold${spin ? ' sp' : ''}" data-w="${esc(alts.join('\n'))}"><span>${inner}</span></span>`;
+/** 数量按总数的位数留宽度 */
+const digits = n => `--nd:${String(Math.max(0, n || 0)).length}`;
+/** 分段按钮组：items = [值, 文字, 数量?, 图标 HTML?]，max 是数量可能达到的最大值 */
+const seg = (items, cur, act, extra = '', max = Math.max(0, ...items.map(i => i[2] || 0))) => `<div class="seg${extra}" data-ind role="group" style="${digits(max)}">${items.map(([v, t, n, icon]) => `<button type="button" data-act="${act}" data-v="${esc(v)}" aria-pressed="${String(v) === String(cur)}">${icon || ''}${lb(t)}${n == null ? '' : ` <span class="num">${n}</span>`}</button>`).join('')}</div>`;
+/** 下拉框（选项 [值, 文字]，值相等的会选中）。宽度按最长的选项；选项联网后才有、或者名字可能很长时，用 w 写死宽度 */
+const sel = (bind, opts, cur, label, extra = '', w = 0) => {
+  const box = `<select class="sel${extra}" data-bind="${bind}" data-change="${bind}" aria-label="${esc(label)}">${opts.map(o => Array.isArray(o) ? `<option value="${esc(o[0])}"${attr('selected', String(o[0]) === String(cur))}${o[2] ? ' disabled' : ''}>${esc(o[1])}</option>` : o).join('')}</select>`;
+  if (/full|grow/.test(extra)) return box;
+  const words = w ? '' : opts.flatMap(o => Array.isArray(o) ? [esc(o[1])] : [...o.matchAll(/<option[^>]*>([^<]*)/g)].map(m => m[1])).join('\n');
+  return `<span class="selw"${w ? ` style="width:${w}px"` : ''}>${words ? `<span class="wg" aria-hidden="true">${words}</span>` : ''}${box}</span>`;
+};
 /** 开关 */
 const sw = (on, act, label, data = '', o = {}) => `<button type="button" role="switch" class="sw${o.wait ? ' wait' : ''}" aria-checked="${on}" aria-label="${esc(label)}"${o.title ? ` title="${esc(o.title)}"` : ''} data-act="${act}"${data}${attr('disabled', o.dis)}></button>`;
 const tick = (checked, act, data = '', label = '', o = {}) => `<input type="checkbox" class="ck"${attr('checked', checked)}${o.mixed ? ' data-mixed' : ''} data-change="${act}"${data}${label ? ` aria-label="${esc(label)}"` : ''}${attr('disabled', o.dis)}>`;

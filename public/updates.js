@@ -270,7 +270,7 @@ function openUpdates(tab = 'new') {
   if (UP.dlg) return;
   UP.tab = tab; UP.open.clear();
   if (!UP.run) UP.pick = {};
-  UP.dlg = openDlg({ cls: 'w', render: updatesHtml, onClose: () => { UP.dlg = null; upDraw(); } });
+  UP.dlg = openDlg({ cls: 'w fix', render: updatesHtml, onClose: () => { UP.dlg = null; upDraw(); } });
   if (tab === 'none') loadGuesses(unlinkedItems());
   if (UP.run || UP.busy) return;
   if (tab === 'new' && !upView().rows.some(r => r.kind === 'new' || r.kind === 'ask') && linkedItems().length) checkUpdates();
@@ -310,10 +310,10 @@ function updatesHtml() {
     <div class="us">${g ? `<button type="button" class="btn sm gho" data-act="up-link" data-id="${id}"${attr('disabled', lk)}>选别的…</button><button type="button" class="btn sm" data-act="up-quick" data-id="${id}"${attr('disabled', !!UP.linking)}>${lk ? '<span class="spin"></span>' : ''}关联</button>` : `<button type="button" class="btn sm" data-act="up-link" data-id="${id}">关联…</button>`}</div></li>`;
   }).join('') || '<li class="empty">所有模组都已经关联</li>'}</ul>`;
   const bodyOk = `<ul class="pan ul">${ok.map(r => `<li class="ur two2" data-key="${esc(r.id)}"><div class="ut"><span class="nm"><b>${esc(r.name)}</b><span class="num dim">${esc(r.from)}</span></span><span class="sub">关联到 ${esc(r.src)}${r.missing ? ` · ${srcName(r.id)} 上已经找不到${isGh(r.id) ? '这个项目' : '这个模组'}` : r.unsure ? ' · 还没有查到它的版本' : !r.checked ? ' · 还没有检查过' : ''}</span></div><div class="us"><span class="dim">自动更新</span>${sw(String(r.auto), 'up-auto', r.name + ' 自动更新', ` data-id="${esc(r.id)}"`, { title: '检查到适配的新版本后自动装好' })}</div></li>`).join('') || '<li class="empty">还没有已是最新版的模组</li>'}</ul>`;
-  const tabs = seg([['new', '可更新', shown.length], ...(asks.length ? [['ask', '需要确认', asks.length]] : []), ['far', '新版不适配', far.length], ['none', '没有关联', none.length], ['ok', '已是最新', ok.length]].map(([v, t, n]) => [v, `${t} <span class="num">${n}</span>`]), cur, 'up-tab');
+  const tabs = seg([['new', '可更新', shown.length], ...(asks.length ? [['ask', '需要确认', asks.length]] : []), ['far', '新版不适配', far.length], ['none', '没有关联', none.length], ['ok', '已是最新', ok.length]], cur, 'up-tab', '', rows.length + none.length);
   const at = checkedText(), canGo = !!picked.length && !lock && !UP.busy && !UP.prep;
   const foot = run ? `<span class="end"><span class="lk dim" role="status"><span class="spin"></span><span>${runText(run)}</span></span>${run.ids.some(x => run.s[x].s === 'wait') ? '<button type="button" class="btn" data-act="up-stop">停止剩余的</button>' : ''}<button type="button" class="btn" data-act="dlg-x" title="更新会在后台继续" data-af>收起</button></span>`
-    : `<button type="button" class="btn gho sm" data-act="up-check"${attr('disabled', UP.busy || UP.prep)}>重新检查</button><span class="end"><button type="button" class="btn" data-act="dlg-x"${cur === 'new' && canGo ? '' : ' data-af'}>关闭</button>${cur === 'new' ? `<button type="button" class="btn pri" data-act="up-go"${attr('disabled', !canGo)}${canGo ? ' data-af' : ''}>${UP.prep ? '<span class="spin"></span>正在检查前置' : picked.length ? `更新选中的 ${picked.length} 个` : '更新选中的'}</button>` : ''}</span>`;
+    : `<button type="button" class="btn gho sm" data-act="up-check"${attr('disabled', UP.busy || UP.prep)}>重新检查</button><span class="end"><button type="button" class="btn" data-act="dlg-x"${canGo ? '' : ' data-af'}>关闭</button><button type="button" class="btn pri" data-act="up-go"${attr('disabled', !canGo)}${canGo ? ' data-af' : ''}>${hold(UP.prep ? '<span class="spin"></span>正在检查前置' : picked.length ? `更新选中的 ${picked.length} 个` : '更新选中的', [`更新选中的 ${Math.max(10, news.length)} 个`, '正在检查前置'], true)}</button></span>`;
   return `${dlgHead('模组更新', `和 Forge、GitHub 上的发布对照，只更新到适配 SPT ${vers} 同系列的版本`)}
   ${UP.busy ? '<div class="recing upb" role="status" style="justify-content:center"><span class="spin"></span><span>正在检查已关联的模组</span></div>' : `<div class="db upb" style="gap:12px">
   ${UP.err ? `<div class="note bad" role="alert">${ic('warn')}<div><b>连不上 Forge</b><p>${at ? `下面是 <span class="num">${at}</span> 检查到的结果。` : ''}检查一下网络，或在设置里填写代理后重试。</p></div></div>` : ''}
@@ -440,7 +440,7 @@ function linkDialog(o) {
   if (LK.g) ghStop(LK.g);
   Object.assign(LK, { o, src: gh ? 'gh' : 'forge', q: pick?.name || o.names[0] || '', rows: null, load: false, err: '', pick, vs: null, vErr: '', ver: '', auto: o.auto, busy: false, fail: '', req: 0, vReq: 0 });
   Object.assign(LK, { g: ghState(gh ? o.pick.name : ''), gf: '', gv: '', hint: !!o.pick?.gh, more: false });
-  LK.d = openDlg({ busy: () => LK.busy, render: linkHtml, onClose: () => { LK.req++; LK.vReq++; ghStop(LK.g); LK.d = null; clearTimeout(LK.timer); } });
+  LK.d = openDlg({ cls: 'fix', busy: () => LK.busy, render: linkHtml, onClose: () => { LK.req++; LK.vReq++; ghStop(LK.g); LK.d = null; clearTimeout(LK.timer); } });
   if (gh) { lookLink(0); return; }
   searchForge();
   if (LK.pick) loadLinkVersions(o.ver);
@@ -544,7 +544,7 @@ function linkHtml() {
   ${gh ? linkGhHtml() : forge}
   ${o.canAuto ? `<label class="pan pk">${tick(LK.auto, 'lk-auto', '', '', { dis: LK.busy })}<span><b>有新版本时自动更新</b><small>${gh ? '只装作者写明适配同系列 SPT 的版本，没写明的会先问你。' : '只更新到同系列的版本。'}游戏或服务端正在运行时，等下次检查再更新。</small></span></label>` : ''}
   ${LK.fail ? `<div class="note bad" role="alert">${ic('warn')}<div><b>没有关联成功</b><p>${esc(LK.fail)}</p></div></div>` : ''}
-  </div><footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x"${attr('disabled', LK.busy)}>取消</button><button type="button" class="btn pri" data-act="lk-ok"${attr('disabled', !linkChoice() || LK.busy)}>${LK.busy ? '<span class="spin"></span>正在关联' : '关联'}</button></span></footer>`;
+  </div><footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x"${attr('disabled', LK.busy)}>取消</button><button type="button" class="btn pri" data-act="lk-ok"${attr('disabled', !linkChoice() || LK.busy)}>${hold(LK.busy ? '<span class="spin"></span>正在关联' : '关联', ['正在关联'], true)}</button></span></footer>`;
 }
 on('lk-src', el => {
   if (LK.busy || LK.src === el.dataset.v) return;
@@ -652,5 +652,5 @@ function linkRows(it) {
 /** 模组页右上角的按钮 */
 function updateButton() {
   const n = upView().news.length, run = UP.run;
-  return `<button type="button" class="btn gho" data-act="up-open" data-tab="new">${run ? `<span class="spin"></span><span>${runText(run)}</span>` : UP.busy ? '<span class="spin"></span>检查更新' : n ? `<span class="upd">可更新 <span class="num">${n}</span></span>` : '检查更新'}</button>`;
+  return `<button type="button" class="btn gho" data-act="up-open" data-tab="new">${run ? `<span class="spin on"></span><span>${runText(run)}</span>` : UP.busy ? '<span class="spin"></span>检查更新' : n ? `<span class="upd">可更新 <span class="num">${n}</span></span>` : '检查更新'}</button>`;
 }
