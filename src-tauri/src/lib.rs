@@ -10,6 +10,7 @@ mod commands;
 mod community_loc;
 mod compat;
 mod config;
+mod conflicts;
 mod detect;
 mod diagnostics;
 mod discover;

@@ -21,6 +21,7 @@
 | `archive.rs` | 解压（系统 tar → 内置 ZIP（GBK 文件名）→ 7-Zip）、结构识别（按程序集引用分拣 DLL、包中包、多组件合并）、安装状态、写入 |
 | `download.rs` | 下载器：断点续传、自动重试、并发抢连、代理与 GitHub 镜像、文件头识别、下载任务列表与连接测试 |
 | `install_tx.rs` | 模组安装事务：备份、日志、回滚、中断后的恢复 |
+| `conflicts.rs` | 安装前的跨模组文件冲突预览：扫描、同批互相覆盖、覆盖或跳过的选择 |
 | `upgrade.rs` | 升级时的写入位置（启用 / 停用目录）与旧文件清理判断 |
 | `mods.rs` | 启用、禁用、卸载、安装清单 |
 | `compat.rs` | SPT 版本约束解析与匹配（与 `public/compat.js` 语义一致） |
@@ -47,6 +48,7 @@
 - **远程图片代理**：Forge 图床 `files.sp-mod.com` 有防盗链，只接受 `Referer: https://sp-mod.com/`，WebView 直接写 `<img src>` 会得到 403。所以远程图标统一写成 `data-remote-src`，由后端 `forge_icon` 取回并转成 data URL 后再显示。该命令只允许 https，拒绝内网和本地地址，并限制响应必须是不超过 4 MB 的图片。
 - **两端进程区分**：主端和 Headless 端的进程同名，按完整可执行文件路径区分；操作前核对 PID、路径和创建时间。
 - **模组安装事务**：`install_to_project_filtered` 先算出全部改动，再由 `install_tx.rs` 备份并一次写好日志（`<数据目录>\transactions\<编号>\journal.json`），之后才动游戏目录；日志为 `applying` 时按它还原，为 `committed` 时只清理。备份优先用硬链接，跨磁盘才复制，还原后文件身份和与另一端的硬链接关系不变。写入前总是先移走原文件，不原地覆盖。清单的 `files` 始终记录启用时的路径，实际位置由 `ModLayout::physical` 换算；`retainedFiles` 记录升级时决定保留的旧文件，以后升级不再重新判断。
+- **安装前的冲突预览**：`archive::stage` 只读地算出写入计划，安装和预览共用。`install_to_sides` 的 `on_conflict` 为 `None` 时先检查全部端，有冲突就返回 `SidesOutcome::Conflicts`，不写任何文件；界面用 `installAsking()` 弹窗询问，再带 `onConflict: 'overwrite' | 'skip'` 重新提交。批量安装和「连同前置一起安装」会先解压全部压缩包、查完冲突才开始写。只看安装清单里记着的文件，内容相同的不算冲突。
 - **模组来源**：只有清单里的 `forgeVersion` 非空才算来源可靠，可以据此清理旧文件。它来自 Forge 下载、手动关联，或压缩包列表安装时查到的下载记录（`library::record_of`）；界面按名称匹配到的编号不算可靠来源。没有编号的旧清单由 `upgrade::identify_by_download` 在安装时按下载记录补认，只改内存里的副本。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 

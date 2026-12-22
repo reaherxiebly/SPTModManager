@@ -2,10 +2,11 @@
 
 use crate::archive::{
     analysis_summary, extract_and_analyze, installed_status, install_to_sides, root_parts_of,
-    StatusKeys,
+    Analysis, SidesOutcome, StatusKeys,
 };
 use crate::compat::{compat_fits, compat_label, compat_level, parse_spt_range, project_family, CompatLevel};
 use crate::config::{list_projects, Config, Project};
+use crate::conflicts::{OnConflict, Scan};
 use crate::detect::detect_project;
 use crate::download::{DownloadMode, DownloadRequest};
 use crate::error::{AppError, AppResult};
@@ -76,7 +77,95 @@ pub fn archive_source(downloads: &[Value], archive: &str, hint: Option<&Value>) 
     out
 }
 
+/// 已经下载、解压和分析好，还没有安装的 Forge 版本。用完要调用 [`ForgePackage::cleanup`]。
+pub struct ForgePackage {
+    id: String,
+    version: String,
+    file_name: String,
+    reused: bool,
+    analysis: Analysis,
+    tmp_dir: PathBuf,
+    /// 跨系列、需要用户确认才能装的端
+    mismatches: Vec<String>,
+}
+
+impl ForgePackage {
+    pub async fn cleanup(&self) {
+        rmrf(&self.tmp_dir).await;
+    }
+
+    /// 与目标端不是同一系列时，返回给界面确认用的结果
+    pub fn mismatch(&self) -> Option<Value> {
+        (!self.mismatches.is_empty()).then(|| {
+            json!({
+                "ok": false,
+                "compatMismatch": true,
+                "file": self.file_name,
+                "modCompat": compat_label(self.analysis.compat.as_ref()),
+                "targets": self.mismatches,
+                "version": self.version,
+            })
+        })
+    }
+
+    fn source(&self, extra: &Value) -> Value {
+        let mut out = extra.clone();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("forgeId".to_string(), json!(self.id));
+            obj.insert("forgeVersion".to_string(), json!(self.version));
+        }
+        out
+    }
+
+    /// 检查装到各端会覆盖其他模组的哪些文件
+    pub async fn scan(&self, scan: &mut Scan, paths: &Paths, targets: &[Project]) {
+        let extra = self.source(&json!({}));
+        scan.add(paths, &self.analysis, targets, &self.analysis.name, &self.file_name, &extra, None).await;
+    }
+
+    /// 需要用户决定怎么处理冲突时的结果。还没有写入任何文件
+    pub fn conflicts(&self, groups: Vec<Value>) -> Value {
+        json!({ "ok": false, "conflicts": groups, "file": self.file_name, "version": self.version })
+    }
+
+    pub async fn install(
+        &self,
+        paths: &Paths,
+        targets: &[Project],
+        extra: &Value,
+        on_conflict: Option<OnConflict>,
+    ) -> AppResult<Value> {
+        if let Some(mismatch) = self.mismatch() {
+            return Ok(mismatch);
+        }
+        let analysis = &self.analysis;
+        let extra = self.source(extra);
+        let outcome =
+            install_to_sides(paths, analysis, targets, &analysis.name, &self.file_name, &extra, None, on_conflict)
+                .await;
+        let report = match outcome {
+            SidesOutcome::Conflicts(groups) => return Ok(self.conflicts(groups)),
+            SidesOutcome::Done(report) => report,
+        };
+        if let Some(error) = report.error {
+            return Err(AppError::new(error));
+        }
+        Ok(json!({
+            "ok": true,
+            "reused": self.reused,
+            "file": self.file_name,
+            "version": self.version,
+            "modName": analysis.name,
+            "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
+            "serverKeys": analysis.server_keys,
+            "clientKeys": analysis.client_keys,
+            "installed": report.rows,
+        }))
+    }
+}
+
 /// 下载（或复用本地包）并安装指定 Forge 版本到各目标端。
+/// `on_conflict` 为 `None` 时，会覆盖其他模组的文件就先返回冲突列表，不安装。
 #[allow(clippy::too_many_arguments)]
 pub async fn perform_forge_install(
     paths: &Paths,
@@ -88,7 +177,26 @@ pub async fn perform_forge_install(
     targets: &[Project],
     force: bool,
     extra: &Value,
+    on_conflict: Option<OnConflict>,
 ) -> AppResult<Value> {
+    let package = prepare_forge(paths, config, forge, library, id, version, targets, force).await?;
+    let outcome = package.install(paths, targets, extra, on_conflict).await;
+    package.cleanup().await;
+    outcome
+}
+
+/// 下载（或复用本地包）、解压并分析指定 Forge 版本，不改动游戏目录。
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_forge(
+    paths: &Paths,
+    config: &Config,
+    forge: &Arc<Forge>,
+    library: &Library,
+    id: &str,
+    version: &str,
+    targets: &[Project],
+    force: bool,
+) -> AppResult<ForgePackage> {
     let versions = forge.versions(id).await?;
     let found = versions
         .iter()
@@ -114,8 +222,8 @@ pub async fn perform_forge_install(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    let (tmp_id, _ex_dir, mut analysis) = extract_and_analyze(paths, &dest, &file_name).await?;
-    let outcome = async {
+    let (_tmp_id, tmp_dir, mut analysis) = extract_and_analyze(paths, &dest, &file_name).await?;
+    let mismatches = async {
         if let Some(constraint) = found.get("spt_version_constraint").and_then(|v| v.as_str()) {
             if let Some(mut parsed) = parse_spt_range(constraint) {
                 parsed.source = Some("Forge 官方".to_string());
@@ -157,7 +265,7 @@ pub async fn perform_forge_install(
                     "installed": installed,
                     "forge": {
                         "id": id.parse::<u64>().unwrap_or(0),
-                        "name": extra.get("forgeName").and_then(|v| v.as_str()).unwrap_or(&analysis.name),
+                        "name": analysis.name,
                         "latestVersion": version,
                     },
                 })),
@@ -177,41 +285,18 @@ pub async fn perform_forge_install(
                 }
             }
         }
-        if !mismatches.is_empty() {
-            return Ok(json!({
-                "ok": false,
-                "compatMismatch": true,
-                "file": file_name,
-                "modCompat": compat_label(analysis.compat.as_ref()),
-                "targets": mismatches,
-                "version": version,
-            }));
-        }
-        let mut install_extra = extra.clone();
-        if let Some(obj) = install_extra.as_object_mut() {
-            obj.insert("forgeId".to_string(), json!(id));
-            obj.insert("forgeVersion".to_string(), json!(version));
-        }
-        let report =
-            install_to_sides(paths, &analysis, targets, &analysis.name, &file_name, &install_extra, None).await;
-        if let Some(error) = report.error {
-            return Err(AppError::new(error));
-        }
-        Ok(json!({
-            "ok": true,
-            "reused": reused,
-            "file": file_name,
-            "version": version,
-            "modName": analysis.name,
-            "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
-            "serverKeys": analysis.server_keys,
-            "clientKeys": analysis.client_keys,
-            "installed": report.rows,
-        }))
+        mismatches
     }
     .await;
-    rmrf(paths.temp_root.join(&tmp_id)).await;
-    outcome
+    Ok(ForgePackage {
+        id: id.to_string(),
+        version: version.to_string(),
+        file_name,
+        reused,
+        analysis,
+        tmp_dir,
+        mismatches,
+    })
 }
 
 /// 本地下载/安装状态汇总（对应 forgeLocalState）。

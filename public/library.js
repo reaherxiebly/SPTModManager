@@ -126,8 +126,9 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
   DL.retry.set(dlKeyForForge(id, version), () => forgeInstall(dt, version, force, depsChoice || 'skip', targets));
   watchDownloads();
   try {
-    const r = await post('/api/forge/install', { id, version, targets, force, confirmExisting: true, withDependencies: depsChoice === 'with' });
+    const r = await installAsking('/api/forge/install', { id, version, targets, force, confirmExisting: true, withDependencies: depsChoice === 'with' });
     for (const d of r.dependencies || []) d.ok ? log(`前置 ${d.name} v${d.version} 下载并安装完成 → ${installedText(d.installed)}`, 'ok') : log(`前置 ${d.name}${d.version ? ' v' + d.version : ''}：${d.error}`, 'warn');
+    if (r.cancelled) { log(`已取消安装，没有改动游戏目录，文件保留在压缩包目录：${r.file}`, 'warn'); await loadArchives(); return; }
     if (r.compatMismatch) {
       dt.busy = ''; rerender('lib');
       if (await ask({ title: '版本和目标不是同一系列', text: `这个版本的约束是 ${r.modCompat}，和所选的端不符。文件已经下载到压缩包目录：${r.file}`, ok: '仍要安装' })) return forgeInstall(dt, version, true, depsChoice, targets);
@@ -136,7 +137,8 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
     }
     log(`${r.modName || name} v${r.version} 下载并安装完成${r.compat ? '（约束 ' + r.compat + '）' : ''} → ${installedText(r.installed)}`, 'ok');
     if (r.profileBackup) log(r.profileBackup, 'info');
-    toast(`已安装 ${r.modName || name} v${r.version} 到${targets.map(sideLabel).join('和')}`, { act: '查看', run: () => { MU.sub = 'inst'; MU.q = r.modName || name; go('mods'); } });
+    if (!wroteAny(r.installed)) toast(`${r.modName || name} 没有安装：文件都被跳过`, { k: 'warn' });
+    else toast(`已安装 ${r.modName || name} v${r.version} 到${targets.map(sideLabel).join('和')}`, { act: '查看', run: () => { MU.sub = 'inst'; MU.q = r.modName || name; go('mods'); } });
     dt.busy = ''; rerender('lib');
     refreshMods().then(() => reloadDetail(dt)).then(() => browse(LB.page));
   } catch (e) {

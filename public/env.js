@@ -31,7 +31,9 @@ async function runPrep(card, install) {
       PREP.prog[card] = `正在处理「${item.name}」…（下载进度见底栏）`; rerender('fika', 'setup');
       try {
         const job = await post('/api/prep/install-item', { id: item.id, targets, targetDir: exeDir, launch: isExe && install, install: !isExe && install });
-        const r = await watchJob(job.jobId, t => { PREP.prog[card] = t.split('\n').slice(-3).join('\n'); rerender('fika', 'setup'); });
+        let r = await watchJob(job.jobId, t => { PREP.prog[card] = t.split('\n').slice(-3).join('\n'); rerender('fika', 'setup'); });
+        r = await resumeInstall(r, targets);
+        if (r.cancelled) { summary.push(`– ${item.name}：已取消安装，压缩包已下载：${r.file}`); continue; }
         const msg = isExe ? `${install ? '已下载并启动' : '已下载'} ${r.name}（${r.version}）：${r.path}` : install ? `已安装 ${r.name}（${r.version}）→ ${installedText(r.installed)}` : `已下载 ${r.name}（${r.version}）：${r.path}`;
         summary.push('✔ ' + msg); log(msg, 'ok'); done.push(item.id);
       } catch (e) { summary.push(`✘ ${item.name}：${e.message}`); log(`处理 ${item.name} 失败：${e.message}`, 'err'); }

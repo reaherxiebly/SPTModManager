@@ -3,19 +3,21 @@
 use crate::archive::{
     analysis_summary, analyze_extract, extract_and_analyze, installed_status, install_to_sides,
     is_archive_name, root_parts_of, status_keys_from_value,
-    strip_archive_ext, tar_extract,
+    strip_archive_ext, tar_extract, Analysis, SidesOutcome, SidesReport,
 };
 use crate::compat::{compat_label, compat_level, norm_ver, project_family, CompatLevel};
 use crate::config::{
     list_projects, load_config, other_which, project_from_config, require_project, save_config,
     Config,
 };
+use crate::conflicts::{OnConflict, Scan};
 use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
 use crate::error::{AppError, AppResult};
 use crate::forge::forge_data;
 use crate::forge_ops::{
     archive_source,
     download_forge_version, forge_compat_check, forge_local_state, perform_forge_install,
+    prepare_forge,
 };
 use crate::headless::headless_issues as collect_headless_issues;
 use crate::jobs::job_status;
@@ -815,8 +817,12 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
         let detected = detect_project(&project.path).await;
         fam_cache.insert(project.id.clone(), project_family(&detected.spt_version));
     }
+    let on_conflict = OnConflict::from_body(&body);
+    let check_only = body.get("checkOnly").and_then(|v| v.as_bool()).unwrap_or(false);
     let downloads = state.library.downloads(&config.archive_dir).await;
-    let mut results = Vec::new();
+
+    // 先把整批都解压分析好，查完冲突再开始写：用户取消时，前面的压缩包也不会已经装进去
+    let mut items: Vec<(String, Result<BatchItem, Value>)> = Vec::new();
     for raw in body.get("names").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
         let name = Path::new(raw.as_str().unwrap_or(""))
             .file_name()
@@ -824,72 +830,107 @@ pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) ->
             .unwrap_or_default();
         let file = Path::new(&config.archive_dir).join(&name);
         if !file.exists() {
-            results.push(json!({ "name": name, "ok": false, "error": "文件不存在" }));
+            let failed = json!({ "name": name, "ok": false, "error": "文件不存在" });
+            items.push((name, Err(failed)));
             continue;
         }
-        match extract_and_analyze(&state.paths, &file, &name).await {
-            Ok((tmp_id, _dir, analysis)) => {
-                let outcome = async {
-                    if !force {
-                        if let Some(compat) = analysis.compat.as_ref() {
-                            // 同一 x.y 系列内视为可用，只拦截跨系列（如 4.0 / 5.0 模组装到 4.1）
-                            let mism: Vec<String> = targets
-                                .iter()
-                                .filter(|p| {
-                                    compat_level(Some(compat), fam_cache.get(&p.id).and_then(|f| f.as_ref()))
-                                        == Some(CompatLevel::Other)
-                                })
-                                .map(|p| p.id.clone())
-                                .collect();
-                            if !mism.is_empty() {
-                                return json!({
-                                    "name": name,
-                                    "ok": false,
-                                    "compatMismatch": true,
-                                    "error": format!("版本不兼容: 模组适配 SPT [{}]，与目标端不是同一系列", compat_label(Some(compat))),
-                                    "targets": mism,
-                                });
-                            }
-                        }
-                    }
-                    let hint = body.get("forge").and_then(|v| v.get(&name));
-                    let extra = archive_source(&downloads, &name, hint);
-                    let report = install_to_sides(
-                        &state.paths,
-                        &analysis,
-                        &targets,
-                        &analysis.name,
-                        &name,
-                        &extra,
-                        component_filter,
-                    )
-                    .await;
-                    if let Some(error) = report.error {
-                        return json!({ "name": name, "ok": false, "error": error, "installed": report.rows });
-                    }
-                    json!({
-                        "name": name,
-                        "ok": true,
-                        "modName": analysis.name,
-                        "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
-                        "serverKeys": analysis.server_keys,
-                        "clientKeys": analysis.client_keys,
-                        "installed": report.rows,
-                    })
-                }
-                .await;
-                rmrf(state.paths.temp_root.join(&tmp_id)).await;
-                results.push(outcome);
+        let (tmp_dir, analysis) = match extract_and_analyze(&state.paths, &file, &name).await {
+            Ok((_, tmp_dir, analysis)) => (tmp_dir, analysis),
+            Err(err) => {
+                let failed =
+                    json!({ "name": name, "ok": false, "error": err.error, "topEntries": err.top_entries });
+                items.push((name, Err(failed)));
+                continue;
             }
-            Err(err) => results.push(json!({
+        };
+        // 同一 x.y 系列内视为可用，只拦截跨系列（如 4.0 / 5.0 模组装到 4.1）
+        let mism: Vec<String> = targets
+            .iter()
+            .filter(|p| {
+                !force
+                    && compat_level(analysis.compat.as_ref(), fam_cache.get(&p.id).and_then(|f| f.as_ref()))
+                        == Some(CompatLevel::Other)
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        if !mism.is_empty() {
+            rmrf(&tmp_dir).await;
+            let failed = json!({
                 "name": name,
                 "ok": false,
-                "error": err.error,
-                "topEntries": err.top_entries,
-            })),
+                "compatMismatch": true,
+                "error": format!("版本不兼容: 模组适配 SPT [{}]，与目标端不是同一系列", compat_label(analysis.compat.as_ref())),
+                "targets": mism,
+            });
+            items.push((name, Err(failed)));
+            continue;
+        }
+        let hint = body.get("forge").and_then(|v| v.get(&name));
+        let extra = archive_source(&downloads, &name, hint);
+        items.push((name, Ok(BatchItem { tmp_dir, analysis, extra })));
+    }
+
+    if on_conflict.is_none() || check_only {
+        let mut scan = Scan::default();
+        for (name, item) in &items {
+            let Ok(item) = item else { continue };
+            let label = &item.analysis.name;
+            scan.add(&state.paths, &item.analysis, &targets, label, name, &item.extra, component_filter).await;
+        }
+        if check_only || !scan.groups.is_empty() {
+            for item in items.iter().filter_map(|(_, item)| item.as_ref().ok()) {
+                rmrf(&item.tmp_dir).await;
+            }
+            return Ok(json!({ "results": [], "conflicts": scan.groups }));
         }
     }
+
+    let mut results = Vec::new();
+    for (name, item) in items {
+        let BatchItem { tmp_dir, analysis, extra } = match item {
+            Ok(item) => item,
+            Err(failed) => {
+                results.push(failed);
+                continue;
+            }
+        };
+        let outcome = install_to_sides(
+            &state.paths,
+            &analysis,
+            &targets,
+            &analysis.name,
+            &name,
+            &extra,
+            component_filter,
+            // 上面已经查过整批
+            Some(on_conflict.unwrap_or(OnConflict::Overwrite)),
+        )
+        .await;
+        rmrf(&tmp_dir).await;
+        results.push(match outcome {
+            SidesOutcome::Conflicts(groups) => json!({ "name": name, "ok": false, "conflicts": groups }),
+            SidesOutcome::Done(SidesReport { rows, error: Some(error) }) => {
+                json!({ "name": name, "ok": false, "error": error, "installed": rows })
+            }
+            SidesOutcome::Done(SidesReport { rows, error: None }) => json!({
+                "name": name,
+                "ok": true,
+                "modName": analysis.name,
+                "compat": if analysis.compat.is_some() { compat_label(analysis.compat.as_ref()) } else { String::new() },
+                "serverKeys": analysis.server_keys,
+                "clientKeys": analysis.client_keys,
+                "installed": rows,
+            }),
+        });
+    }
     Ok(json!({ "results": results }))
+}
+
+/// 批量安装里已经解压分析好的一个压缩包
+struct BatchItem {
+    tmp_dir: PathBuf,
+    analysis: Analysis,
+    extra: Value,
 }
 
 /// 拖拽/文件选择后的分析（替代 /api/upload）。
@@ -1024,16 +1065,20 @@ pub async fn install_upload(state: tauri::State<'_, AppState>, body: Value) -> A
             extra["forgeName"] = json!(body.get("forgeName").and_then(|v| v.as_str()).unwrap_or(""));
         }
     }
-    let report = install_to_sides(
-        &state.paths,
-        &analysis,
-        &targets,
-        body.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-        &archive,
-        &extra,
-        None,
-    )
-    .await;
+    let mod_name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    if body.get("checkOnly").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let mut scan = Scan::default();
+        scan.add(&state.paths, &analysis, &targets, mod_name, &archive, &extra, None).await;
+        return Ok(json!({ "results": [], "conflicts": scan.groups }));
+    }
+    let on_conflict = OnConflict::from_body(&body);
+    let outcome =
+        install_to_sides(&state.paths, &analysis, &targets, mod_name, &archive, &extra, None, on_conflict).await;
+    let report = match outcome {
+        // 保留上传的文件，用户选好后接着装
+        SidesOutcome::Conflicts(groups) => return Ok(json!({ "results": [], "conflicts": groups })),
+        SidesOutcome::Done(report) => report,
+    };
     // 失败时保留上传的文件，用户排除问题后可以直接重试
     if let Some(error) = report.error {
         return Err(AppError::new(error));
@@ -1504,6 +1549,7 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
             }));
         }
     }
+    let on_conflict = OnConflict::from_body(&body);
     let mut extra = json!({});
     if let Some(dep_for) = body.get("depFor") {
         if dep_for.get("id").and_then(|v| v.as_str()).map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).unwrap_or(false) {
@@ -1524,50 +1570,83 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                 .ok()
                 .and_then(|v| v.get("data").and_then(|d| d.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string()))
                 .unwrap_or_default();
-            let mut dep_results = Vec::new();
+            let prepare = |id: String, version: String| {
+                let (state, config, targets) = (&state, &config, &targets);
+                async move {
+                    prepare_forge(
+                        &state.paths,
+                        config,
+                        &state.forge,
+                        &state.library,
+                        &id,
+                        &version,
+                        targets,
+                        force,
+                    )
+                    .await
+                }
+            };
+            // 本体和前置都先下载、解压好，查完冲突再开始写：用户取消时，前置也不会已经装进去
+            let main_package = prepare(id.clone(), version.clone()).await?;
+            if let Some(mismatch) = main_package.mismatch() {
+                main_package.cleanup().await;
+                return Ok(mismatch);
+            }
+            let mut deps = Vec::new();
             for dep in resolved.get("deps").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
                 let dep_id = dep.get("id").and_then(|v| v.as_u64()).unwrap_or(0).to_string();
                 let dep_name = dep.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let dep_version = dep.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let downloadable = dep.get("downloadable").and_then(|v| v.as_bool()).unwrap_or(false);
                 let conflict = dep.get("conflict").and_then(|v| v.as_bool()).unwrap_or(false);
-                if !downloadable || conflict {
-                    dep_results.push(json!({
+                let package = if !downloadable || conflict {
+                    Err(if conflict { "版本约束冲突, 请手动处理" } else { "没有适配当前 SPT 版本的发布" }.to_string())
+                } else {
+                    let dep_key = format!("{dep_id}:{dep_version}");
+                    state.forge.begin_install(&dep_key).await.ok();
+                    let package = prepare(dep_id.clone(), dep_version.clone()).await;
+                    state.forge.end_install(&dep_key).await;
+                    package.map_err(|err| err.error)
+                };
+                deps.push((dep_id, dep_name, dep_version, package));
+            }
+            let packages = || deps.iter().filter_map(|(.., package)| package.as_ref().ok());
+            if on_conflict.is_none() {
+                let mut scan = Scan::default();
+                for package in packages().filter(|p| p.mismatch().is_none()) {
+                    package.scan(&mut scan, &state.paths, &targets).await;
+                }
+                main_package.scan(&mut scan, &state.paths, &targets).await;
+                if !scan.groups.is_empty() {
+                    for package in packages() {
+                        package.cleanup().await;
+                    }
+                    main_package.cleanup().await;
+                    return Ok(main_package.conflicts(scan.groups));
+                }
+            }
+            let decided = Some(on_conflict.unwrap_or(OnConflict::Overwrite));
+            let mut dep_results = Vec::new();
+            for (dep_id, dep_name, dep_version, package) in &deps {
+                let outcome = match package {
+                    Ok(package) => {
+                        let extra = json!({ "depFor": { "id": id, "name": parent_name } });
+                        let outcome = package.install(&state.paths, &targets, &extra, decided).await;
+                        package.cleanup().await;
+                        outcome.map_err(|err| err.error)
+                    }
+                    Err(error) => Err(error.clone()),
+                };
+                dep_results.push(match outcome {
+                    Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => json!({
                         "id": dep_id,
                         "name": dep_name,
-                        "version": dep_version,
-                        "ok": false,
-                        "error": if conflict { "版本约束冲突, 请手动处理" } else { "没有适配当前 SPT 版本的发布" },
-                    }));
-                    continue;
-                }
-                let dep_key = format!("{dep_id}:{dep_version}");
-                state.forge.begin_install(&dep_key).await.ok();
-                let outcome = perform_forge_install(
-                    &state.paths,
-                    &config,
-                    &state.forge,
-                    &state.library,
-                    &dep_id,
-                    &dep_version,
-                    &targets,
-                    force,
-                    &json!({ "depFor": { "id": id, "name": parent_name } }),
-                )
-                .await;
-                state.forge.end_install(&dep_key).await;
-                match outcome {
-                    Ok(value) if value.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
-                        dep_results.push(json!({
-                            "id": dep_id,
-                            "name": dep_name,
-                            "version": value.get("version"),
-                            "ok": true,
-                            "file": value.get("file"),
-                            "installed": value.get("installed"),
-                        }));
-                    }
-                    Ok(value) => dep_results.push(json!({
+                        "version": value.get("version"),
+                        "ok": true,
+                        "file": value.get("file"),
+                        "installed": value.get("installed"),
+                    }),
+                    Ok(value) => json!({
                         "id": dep_id,
                         "name": dep_name,
                         "version": dep_version,
@@ -1577,15 +1656,15 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                         } else {
                             "安装失败".to_string()
                         },
-                    })),
-                    Err(err) => dep_results.push(json!({
+                    }),
+                    Err(error) => json!({
                         "id": dep_id,
                         "name": dep_name,
                         "version": dep_version,
                         "ok": false,
-                        "error": err.error,
-                    })),
-                }
+                        "error": error,
+                    }),
+                });
             }
             let dependencies: Vec<Value> = dep_results
                 .iter()
@@ -1596,18 +1675,10 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
                     "version": d.get("version"),
                 }))
                 .collect();
-            let mut main = perform_forge_install(
-                &state.paths,
-                &config,
-                &state.forge,
-                &state.library,
-                &id,
-                &version,
-                &targets,
-                force,
-                &json!({ "dependencies": dependencies }),
-            )
-            .await?;
+            let extra = json!({ "dependencies": dependencies });
+            let installed = main_package.install(&state.paths, &targets, &extra, decided).await;
+            main_package.cleanup().await;
+            let mut main = installed?;
             main["dependencies"] = json!(dep_results);
             Ok(main)
         }
@@ -1626,6 +1697,7 @@ pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> Ap
         &targets,
         force,
         &extra,
+        on_conflict,
     )
     .await;
     state.forge.end_install(&key).await;

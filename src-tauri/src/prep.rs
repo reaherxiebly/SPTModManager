@@ -2,7 +2,7 @@
 //! SPT 官方中文语言库更新、以及通用链接（GitHub / Forge / 网盘 / 直链）下载安装。
 
 use crate::archive::{
-    analysis_summary, extract_and_analyze, install_to_sides, installed_status, root_parts_of,
+    analysis_summary, extract_and_analyze, install_to_sides, installed_status, root_parts_of, SidesOutcome,
     tar_extract,
 };
 use crate::community_loc::CommunityLocalization;
@@ -805,8 +805,23 @@ pub async fn install_catalog_item(
     let (tmp_id, _dir, analysis) = extract_and_analyze(paths, &saved, &file_name).await?;
     let outcome = async {
         let mod_name = if analysis.name.is_empty() { def.name } else { &analysis.name };
-        let report =
-            install_to_sides(paths, &analysis, targets, mod_name, &file_name, &json!({}), None).await;
+        let outcome =
+            install_to_sides(paths, &analysis, targets, mod_name, &file_name, &json!({}), None, None).await;
+        let report = match outcome {
+            SidesOutcome::Conflicts(groups) => {
+                log(format!("{file_name} 会覆盖其他模组的文件，等待确认，还没有安装"));
+                return Ok(json!({
+                    "ok": false,
+                    "conflicts": groups,
+                    "id": def.id,
+                    "name": def.name,
+                    "version": resolved.tag,
+                    "file": file_name,
+                    "path": saved.to_string_lossy(),
+                }));
+            }
+            SidesOutcome::Done(report) => report,
+        };
         if let Some(error) = report.error {
             return Err(AppError::new(error));
         }
@@ -1131,7 +1146,10 @@ pub async fn download_from_url(
         let ver = picked.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if auto_install && !targets.is_empty() {
             log(format!("正在从 Forge 下载并安装 #{mod_id} v{ver}…"));
-            let res = perform_forge_install(paths, config, forge, library, &mod_id, &ver, targets, false, &json!({})).await?;
+            let res = perform_forge_install(paths, config, forge, library, &mod_id, &ver, targets, false, &json!({}), None).await?;
+            if res.get("conflicts").is_some() {
+                log(format!("#{mod_id} v{ver} 会覆盖其他模组的文件，等待确认，还没有安装"));
+            }
             return Ok(json!({
                 "ok": true,
                 "kind": "mod",
@@ -1311,8 +1329,21 @@ async fn finish_mod_archive_install(
     log(format!("正在分析并安装 {file_name}…"));
     let (tmp_id, _dir, analysis) = extract_and_analyze(paths, archive, file_name).await?;
     let outcome = async {
-        let report =
-            install_to_sides(paths, &analysis, targets, &analysis.name, file_name, &json!({}), None).await;
+        let outcome =
+            install_to_sides(paths, &analysis, targets, &analysis.name, file_name, &json!({}), None, None).await;
+        let report = match outcome {
+            SidesOutcome::Conflicts(groups) => {
+                log(format!("{file_name} 会覆盖其他模组的文件，等待确认，还没有安装"));
+                return Ok(json!({
+                    "ok": false,
+                    "kind": "mod",
+                    "conflicts": groups,
+                    "file": file_name,
+                    "path": archive.to_string_lossy(),
+                }));
+            }
+            SidesOutcome::Done(report) => report,
+        };
         if let Some(error) = report.error {
             return Err(AppError::new(error));
         }

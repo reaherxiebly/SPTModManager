@@ -422,9 +422,9 @@ function ask({ title, text = '', list = [], ok = '确定', cancel = '取消', da
   }));
 }
 /** 多选一：buttons = [{ v, t, pri }]，取消返回 null */
-function choose({ title, text = '', html = '', buttons }) {
+function choose({ title, text = '', html = '', buttons, cls = 'n' }) {
   return new Promise(res => openDlg({
-    cls: 'n',
+    cls,
     render: () => `${dlgHead(title)}<div class="db">${text ? `<p style="white-space:pre-line">${esc(text)}</p>` : ''}${html}</div>
       <footer class="df"><button type="button" class="btn gho" data-act="dlg-x">取消</button><span class="end">${buttons.map(b => `<button type="button" class="btn ${b.pri ? 'pri' : ''}" data-act="dlg-ok" data-v="${esc(b.v)}"${b.pri ? ' data-af' : ''}>${esc(b.t)}</button>`).join('')}</span></footer>`,
     onClose: r => res(r === undefined || r === true ? null : r),
