@@ -58,6 +58,9 @@
   - **标出区域**：会换内容的列表外层写 `data-blend="list"`，详情外层写 `data-blend="side"`。这个元素本身要一直在，只换里面的内容；搜索框、筛选按钮放在它外面，选中条才能照常滑动。
   - **先给反馈**：点下去选中条和按下效果马上出现，内容随后跟上。打字搜索不加过渡，结果立刻出来。
   - **不挡操作**：过渡没放完就点，会立刻放完，再把这一下交给指针下面的按钮（`core.js` 的「切换过渡」一节）。调了 `soft()` 以后，新内容要晚一两帧才出现，要马上找新元素时用 `setTimeout(…, 80)`，不要用 `requestAnimationFrame`。
+  - **收尾不闪回**：淡化的动画要一直停在最后的样子（`app.css` 里 `::view-transition-old/new` 的 `animation-fill-mode:both`）。少了它，旧画面会在最后一帧整个闪回来。v2.24.0 就漏了这个。
+  - **文字前后一致**：开着 ClearType 时，浏览器在动画期间会把相关文字换成灰度平滑，放完再换回来，看着就是文字闪一下。所以 `.app` 写了 `will-change:transform`，文字始终用灰度平滑，不要去掉。
+  - **选中条**：换选项时滑过去，进入页面时直接就位。位置由 `syncInd()` 写在 `[data-ind]` 的 `style` 里，`morph()` 会替它留着。
   - 底层是浏览器的 `Element.startViewTransition`。WebView2 太旧、不支持时直接换，功能不受影响。
 - **尺寸稳定**：切换选项时，没被操作的控件不能移动或变宽。写界面时照这几条做，改完跑 `STEADY()`（见「界面预览」）：
   - 下拉框用 `sel()`、分段按钮用 `seg()`，会按最长的选项和总数的位数留宽度；联网后才有选项的下拉框给 `sel()` 传固定宽度。选中后加粗的文字用 `lb()`，文字会变的按钮用 `hold(当前内容, [其他可能的文字])`。
@@ -149,7 +152,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载和「升级 SPT」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，列出中途变空的、跟着闪的和硬切的切换，约半分钟；新加切换时在文件开头的 `CASES` 里补一行。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载和「升级 SPT」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；新加切换时在文件开头的 `CASES` 里补一行。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -245,6 +248,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.24.1](changelog/v2.24.1.md) | 2026-12-23 | 修复切换界面时旧画面闪回一帧、文字粗细跳变；进入页面时选中条直接就位 |
 | [v2.24.0](changelog/v2.24.0.md) | 2026-12-23 | 升级 SPT 前检查模组和存档；新增「存档」页，可以检查、修复存档并从旧版带过来；切换改为交叉淡化；压缩包目录在「模组 → 压缩包」里更改 |
 | [v2.23.0](changelog/v2.23.0.md) | 2026-12-22 | 关联来源的搜索结果可以在浏览器打开 Forge 页面；更新模组前先检查会覆盖的其他模组文件，自动更新遇到冲突不安装；界面尺寸稳定，切换时不移位、不闪空 |
 | [v2.22.0](changelog/v2.22.0.md) | 2026-12-22 | 模组更新检查与自动更新（Forge 或 GitHub 来源）；安装前列出会覆盖的其他模组文件；设置页恢复档案备份；标签与分类、模组说明翻译、AI 助手（默认关闭） |
