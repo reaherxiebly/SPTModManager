@@ -81,6 +81,12 @@ function rerender(...names) {
   if (!frame) frame = requestAnimationFrame(flush);
 }
 function flush() {
+  // 数据读好时页面还在切换：等切换放完再换上，不把它打断
+  if (SOFT.next?.wait && SOFT.on.size) {
+    const go = () => { frame = requestAnimationFrame(flush); };
+    frame = -1; Promise.all([...SOFT.on].map(t => t.finished.catch(() => {}))).then(go);
+    return;
+  }
   const s = SOFT.next, els = s ? softScopes(s.kind) : [];
   SOFT.next = null;
   if (!els.length) { paint(); return; }
@@ -100,18 +106,21 @@ function paint() {
   }
   if (all) for (const n of Object.keys(R)) if (!PAGES[n] || U.page === n) stale.delete(n);
   stale.delete('*');
+  if (SOFT.top) { for (const el of $$(`.screen[data-page="${U.page}"] [data-blend=${SOFT.top}]`, APP)) el.closest('.view,.side')?.scrollTo(0, 0); SOFT.top = ''; }
   syncInd();
 }
 // ---------------- 切换过渡：旧内容淡出的同时新内容淡入，前后都有的内容全程不变 ----------------
 // 用法：改完状态，在 rerender 之前调 soft('list')。规则见 docs/DEVELOPMENT.md「动效」
 const SOFT = {
-  next: null, on: new Set(), late: false,
+  next: null, on: new Set(), late: false, top: '',
   rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6, fly: 7 },
   look: { load: 'list' }, // 种类 → 样式里的 data-vt，没写的就是自己
 };
 const canBlend = () => APP.classList.contains('live') && !document.hidden && !reduceMotion() && !!APP.startViewTransition;
-/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面，fly 进出启动页；dir 大于 0 往后，小于 0 往前 */
-function soft(kind, dir = 0) { if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面，fly 进出启动页；dir 大于 0 往后，小于 0 往前；top 写 'side' 或 'list'，换完从顶部看起 */
+function soft(kind, dir = 0, top = '') { if (top) SOFT.top = top; if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+/** 数据读好了，在 page 页淡入。和 soft 的区别：已经离开那一页就不做，页面还在切换就等它放完，不抢用户的操作 */
+function arrive(page, kind = 'load', top = '') { if (U.page !== page) return; if (top) SOFT.top = top; if (!SOFT.next) SOFT.next = { kind, dir: 0, wait: true }; }
 /** 进出启动页时，启动步骤和启动按钮缩到导航栏的运行状态，或者从那里放大回来。名字在 app.css 里配对，移动和缩放由浏览器算 */
 const flown = () => { // 步骤和按钮要完整露在外面：滚到上面去、或者被日志面板挡住时，拎出来会盖住别的内容
   const v = $('#scr-launch>.view'), a = v && $('.go', v), b = v && $('.seq', v);
@@ -542,18 +551,18 @@ function pickFolder({ title = '选择文件夹', start = '', hint = '' } = {}) {
   return new Promise(res => {
     const F = { cur: '', pick: '', list: null, err: '', parent: '', req: 0 };
     const load = async p => {
-      const req = ++F.req;
-      F.list = null; F.err = ''; F.pick = ''; drawDlg(d);
+      // 读得快就直接换上新目录；超过 0.2 秒才换成加载提示，列表不会每进一层都空一下
+      const req = ++F.req, slow = setTimeout(() => { if (req === F.req) { F.list = null; F.err = ''; F.pick = ''; drawDlg(d); } }, 200);
       try {
         const r = await api('/api/browse?path=' + encodeURIComponent(p || ''));
         if (req !== F.req) return;
-        F.cur = r.current || ''; F.parent = r.parent || ''; F.list = r.entries || [];
+        F.err = ''; F.cur = r.current || ''; F.parent = r.parent || ''; F.list = r.entries || [];
       } catch (e) {
         if (req !== F.req) return;
         F.err = e.message; F.list = []; F.parent = '';
         log('读取目录失败：' + e.message, 'err', { quiet: true });
-      }
-      drawDlg(d);
+      } finally { clearTimeout(slow); }
+      F.pick = ''; drawDlg(d);
       d.box.querySelector('.fdl')?.scrollTo(0, 0);
     };
     const chosen = () => F.pick || F.cur;
