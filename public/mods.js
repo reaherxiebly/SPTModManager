@@ -421,7 +421,7 @@ function renderArc() {
   <section class="drop" aria-label="添加模组">${MU.rec ? `<div class="recing" role="status"><span class="spin"></span><div><b>正在识别 ${esc(MU.rec)}</b><p class="dim">识别完成后会请你确认安装位置。</p></div></div>`
     : `<input type="text" class="fld big${MU.urlErr ? ' no' : ''}" id="arcUrl" placeholder="粘贴链接，或把压缩包、DLL、模组文件夹拖进窗口任意位置" aria-label="模组链接" data-bind="MU.url" value="${esc(MU.url)}" data-enter="url-install"${attr('disabled', MU.urlBusy)}><button type="button" class="btn" data-act="url-install"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'install' ? '<span class="spin"></span>' : ''}下载并安装</button><button type="button" class="btn" data-act="url-dl"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'dl' ? '<span class="spin"></span>' : ''}仅下载</button><button type="button" class="btn" data-act="arc-pick-file"${attr('disabled', MU.urlBusy)}>选择文件…</button>${MU.urlErr ? `<p class="bad" role="alert">${esc(MU.urlErr)}</p>` : ''}${MU.urlProg ? `<pre class="prog">${esc(MU.urlProg)}</pre>` : ''}<p class="tip">支持 GitHub 项目、Forge、Google Drive、Dropbox、Pixeldrain、MediaFire，以及 zip / 7z / rar / dll 直链。下载并安装会装到下方勾选的端。</p>`}</section>
   <div class="row mf" style="margin-bottom:14px">${srch('MU.aq', '搜索压缩包', '搜索压缩包', MU.aq)}${sel('MU.ac', [['', '全部分类'], ...cats.map(c => [c, c])], MU.ac, '按分类筛选', '', 160)}${seg([['all', '全部', n.all], ['in', '已装', n.in], ['no', '未装', n.no], ['wait', '待分析', n.wait]], MU.af, 'af', '', D.archives.length)}
-  <span class="mono dim pth" title="压缩包目录：${esc(D.state?.archiveDir || '')}">${esc(D.state?.archiveDir || '')}</span><button type="button" class="icb bare" data-act="arc-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button></div>
+  <span class="mono dim pth" title="压缩包目录：${esc(D.state?.archiveDir || '')}">${esc(D.state?.archiveDir || '')}</span><button type="button" class="btn" data-act="arc-dir" title="更改压缩包目录"${attr('disabled', busyInstall || !!MU.urlBusy)}>更改…</button><button type="button" class="icb bare" data-act="arc-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button></div>
   ${D.archErr ? `<div class="note bad" style="margin-bottom:14px">${ic('warn')}<div><b>读取压缩包目录失败</b><p>${esc(D.archErr)}</p></div><button type="button" class="btn sm" data-act="arc-refresh">重试</button></div>` : ''}
   ${D.archives.length ? `<div class="pan tw"><table class="t fx pick arcs"><thead><tr><th scope="col" class="w-ck">${tick(allOn, 'arc-all', '', '全选当前列表', { mixed: mix })}</th><th scope="col" style="width:34%">压缩包</th><th scope="col" style="width:16%">包含</th><th scope="col" style="width:15%">适配 SPT</th><th scope="col" style="width:11%">主端</th>${hasFika() ? '<th scope="col" style="width:11%">Fika 端</th>' : ''}<th scope="col" class="r" style="width:9%">大小</th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : '<div class="empty"><b>没有符合条件的压缩包</b><button type="button" class="btn sm" data-act="arc-reset">清除筛选</button></div>'}</div>`
     : '<div class="pan empty"><b>压缩包目录是空的</b><p>把模组压缩包拖进窗口，或者到模组库下载。</p><button type="button" class="btn sm" data-act="go" data-go="lib">去模组库找</button></div>'}
@@ -437,6 +437,12 @@ on('af', el => { MU.af = el.dataset.v; rerender('mods'); });
 ACT['MU.aq'] = () => rerender('mods');
 ACT['MU.ac'] = () => rerender('mods');
 on('arc-reset', () => { MU.aq = ''; MU.af = 'all'; MU.ac = ''; rerender('mods'); });
+on('arc-dir', async () => {
+  const p = await pickFolder({ title: '选择模组压缩包目录', start: D.state?.archiveDir || '', hint: '下载的模组保存在这里，不会移动原目录里的文件' });
+  if (!p || p === D.state?.archiveDir) return;
+  // 换了目录，之前勾选的压缩包就不算数了；选文件夹期间开始的安装仍按原目录进行
+  if (await saveConfig({ archiveDir: p }, '压缩包目录已改为 ' + p)) { MU.asel.clear(); rerender('mods'); autoAnalyzeAll(); }
+});
 on('arc-refresh', async () => { MU.reloading = true; rerender('mods'); await loadArchives(); MU.reloading = false; rerender('mods'); autoAnalyzeAll(); });
 on('drop-err-x', () => { MU.dropErr = null; rerender('mods'); });
 async function analyzeSelected(enrich) {

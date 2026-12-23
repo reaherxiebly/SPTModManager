@@ -134,7 +134,13 @@
     archive: suite(async ok => {
       await ready(); await w(() => !UP.run && !UP.busy && UP.res);
       $('[data-act=mods-sub][data-v=arc]').click(); await w(() => $$('.arcs tbody tr').length === 3 && !autoAnalyzing);
-      const box = n => $$('.arcs tbody tr').find(r => r.dataset.n.startsWith(n)).querySelector('input');
+      const dir = txt('.pth'), box = n => $$('.arcs tbody tr').find(r => r.dataset.n.startsWith(n)).querySelector('input');
+      box('Looting').click(); await sleep(80); box('SAIN').click(); await w(() => /已选 2/.test(txt('.act')));
+      $('[data-act=arc-dir]').click(); await w(() => DLG.length && $('.fdl [data-act=fd-pick]'));
+      ok('更改目录弹窗', txt('.dlg h2') === '选择模组压缩包目录'); inTop('[data-act=dlg-x]').click(); await w(() => !DLG.length);
+      ok('取消后目录和选择不变', txt('.pth') === dir && /已选 2/.test(txt('.act')));
+      $('[data-act=arc-dir]').click(); await w(() => $$('.fdl [data-act=fd-pick]').length === 2); $$('.fdl [data-act=fd-pick]')[1].click(); await sleep(60); inTop('[data-act=fd-ok]').click();
+      ok('目录已改，选择清空', await w(() => txt('.pth') === 'E:\\' && !$('.act')));
       box('Looting').click(); await sleep(80); box('SAIN').click(); await w(() => /已选 2/.test(txt('.act')));
       ok('多选时不可用', $('[data-act=arc-link]').disabled && $('[data-act=arc-link]').title);
       box('SAIN').click(); ok('单选可用', await w(() => !$('[data-act=arc-link]').disabled));
@@ -162,7 +168,7 @@
     }),
     settings: suite(async ok => {
       await ready(); await w(() => !UP.run && !UP.busy); go('set'); await sleep(300);
-      ok('分区', txt('#set-upd')); ok('目录', txt('.toc'));
+      ok('分区', txt('#set-upd')); ok('目录', txt('.toc')); ok('压缩包目录不在设置里', $$('#set-dir .opt').length > 0 && !$('[data-k=archiveDir]'));
       $('[data-act=upd-start]').click(); ok('关掉启动检查', await w(() => D.state.checkModUpdates === false && $('[data-act=upd-start]').getAttribute('aria-checked') === 'false'));
       $('#set-upd [data-act=up-open]').click(); await sleep(200); ok('管理打开已是最新', UP.tab === 'ok' && txt('.dlg .ul'));
       ok('没有错误', !LOGS.some(l => l.c === 'err'));
