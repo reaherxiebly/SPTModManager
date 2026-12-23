@@ -56,7 +56,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
 再用界面预览（`scripts/ui-preview/`，端口 5178，用法见 `docs/DEVELOPMENT.md`「界面预览」）在浏览器里把流程走一遍：浅色、深色、1120×720、没有 Fika 端，控制台没有报错，并和画板对照。
 
 - 加了筛选、下拉框、页签或会变字的按钮时，跑一遍 `scripts/ui-preview/steady.js`，不能有「!!」。规则见 `docs/DEVELOPMENT.md`「尺寸稳定」。
-- 加了或改了任何会换内容的操作时，在 `scripts/ui-preview/smooth.js` 的 `CASES` 里补一行，再跑 `node scripts/ui-preview/smooth.js`，不能有「!!」。它和 `steady.js` 一起跑：一个保证不生硬，一个保证不跳位。
+- 加了或改了任何会换内容的操作时，在 `scripts/ui-preview/smooth.js` 的 `CASES` 里补一行，再跑 `node scripts/ui-preview/smooth.js`，不能有「!!」。它和 `steady.js` 一起跑：一个保证不生硬，一个保证不跳位。只看途中的截图会漏掉一闪而过的问题，要看它报的「首帧」「末帧」；报出差异时先查原因，不要放宽标准。
 - 新功能的演示数据加到 `scripts/ui-preview/`，流程检查加到 `flow.js`，以后改到同一块时可以直接重跑。
 - 流程检查里要等状态出现（`w(() => …)`），不要用固定的短延时；一闪而过的状态，把演示数据里的耗时调长再检查。
 - 预览的后端是模拟的，不检查参数类型和真实返回值，**预览通过不等于功能可用**。改了前后端之间的接口，必须再在真实程序里跑一遍：`npm run build:debug -- --no-bundle`，然后 `node scripts/smoke-updates.js`（关联与更新）。新功能照着它补一段，用临时目录和本机假接口，不碰用户的游戏目录。管理器同时只能开一个，运行前先确认用户没有开着它。

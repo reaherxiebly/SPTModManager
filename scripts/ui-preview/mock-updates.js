@@ -43,7 +43,7 @@
   // clash=1：安装会覆盖其他模组的文件
   window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
-    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.24.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
+    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.24.1'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
     procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; return p; },
     procs_control: async () => { running = false; return { state: await H.procs() }; },

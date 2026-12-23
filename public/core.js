@@ -51,10 +51,14 @@ function patchChildren(a, b) {
 }
 /** 不归模板管的标记：data-m 是选中条已经就位（syncInd），data-vt、data-dir 是正在过渡（blend） */
 const OWN = new Set(['data-m', 'data-vt', 'data-dir']);
+/** 选中条的位置（syncInd 写的）。模板里没有，更新 style 时要留着，不然每次重画都从 0 长出来 */
+const IND = ['--x', '--y', '--w', '--h', '--o'];
 function patchNode(a, b) {
   if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  const ind = a.hasAttribute('data-ind') && IND.map(k => [k, a.style.getPropertyValue(k)]);
   for (const at of [...a.attributes]) if (!b.hasAttribute(at.name) && !OWN.has(at.name)) a.removeAttribute(at.name);
   for (const at of b.attributes) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+  if (ind) for (const [k, v] of ind) if (v) a.style.setProperty(k, v);
   const tag = a.tagName, focused = document.activeElement === a;
   if (tag === 'INPUT') {
     if (a.type === 'checkbox' || a.type === 'radio') { a.checked = b.hasAttribute('checked'); a.indeterminate = b.hasAttribute('data-mixed'); }
@@ -146,7 +150,7 @@ document.addEventListener('click', e => {
 function syncInd() {
   for (const box of $$('[data-ind]', APP)) {
     const a = box.querySelector(':scope > [aria-current="page"], :scope > [aria-pressed="true"], :scope > [aria-selected="true"]');
-    if (!a || !a.offsetWidth) { box.style.setProperty('--o', '0'); continue; }
+    if (!a || !a.offsetWidth) { box.style.setProperty('--o', '0'); box.removeAttribute('data-m'); continue; } // 看不见时撤掉标记，再出现时直接就位
     box.style.setProperty('--x', a.offsetLeft + 'px'); box.style.setProperty('--y', a.offsetTop + 'px');
     box.style.setProperty('--w', a.offsetWidth + 'px'); box.style.setProperty('--h', a.offsetHeight + 'px');
     box.style.setProperty('--o', '1');
