@@ -3,13 +3,20 @@
  * 存档：读取两端的存档，对照现在的或新版的 SPT 检查，修复，从旧目录带过来，换算以后核对。
  * 判断和修改都在后端（saves.rs）。改动前自动备份，服务端运行时不能改。
  */
-const SV = { st: '', err: '', list: [], cur: '', to: 'cur', chk: {}, run: '', baks: {}, bakAll: false, more: false, req: 0, act: '' };
+const SV = { st: '', err: '', list: [], cur: '', to: 'cur', chk: {}, run: '', baks: {}, bakAll: false, more: false, req: 0, act: '', active: '', remote: '', show: Object.fromEntries(store.get('spt-mm.savesShown', '').split(',').filter(Boolean).map(k => [k, true])) };
 bindRoot('SV', SV);
 const saves = (action, body) => post('/api/saves/' + action, body);
 const svKey = s => `${s.end}|${s.id}`;
-const svCur = () => SV.list.find(s => svKey(s) === SV.cur) || SV.list[0] || null;
-/** Headless 客户端自己用的存档，不是玩家的 */
-const svBot = s => /^headless_[0-9a-f]{24}$/i.test(s.summary?.nickname || '');
+/** 存档归谁由后端判断（save_owner.rs）：user 玩家正在用的，idle 现在的服务端不会读的，bot 是 Headless 客户端的 */
+const svOf = role => SV.list.filter(s => s.role === role);
+const svUser = s => s.role === 'user', svBot = s => s.role === 'bot';
+/** 列出来的存档：默认只有玩家正在用的，另外两组展开了才算 */
+const svShown = () => [...svOf('user'), ...(SV.show.idle ? svOf('idle') : []), ...(SV.show.bot ? svOf('bot') : [])];
+const svCur = () => { const l = svShown(); return l.find(s => svKey(s) === SV.cur) || l[0] || null; };
+/** 端的名字放进中文句子里：「Fika 端」前面空一格 */
+const sp = w => /^[A-Za-z]/.test(w) ? ' ' + w : w;
+/** 现在用的服务端在哪一端 */
+const svHome = () => hasFika() ? sideLabel(SV.active || 'main') : '';
 const svName = s => svBot(s) ? 'Headless' : s.summary?.nickname || (s.error ? s.file : '还没有角色');
 const svInitial = s => s.error || !s.summary?.nickname ? '?' : [...svName(s)][0].toUpperCase();
 const svSide = s => String(s.summary?.side || '').toUpperCase();
@@ -35,9 +42,9 @@ async function loadSaves(quiet) {
   try {
     const r = await saves('list', {});
     if (req !== SV.req) return;
-    SV.list = r.saves.sort((a, b) => svBot(a) - svBot(b));
+    SV.list = r.saves.sort((a, b) => !!b.last - !!a.last); SV.active = r.active || ''; SV.remote = r.remote || '';
     SV.st = 'ok'; SV.err = '';
-    if (!SV.list.some(s => svKey(s) === SV.cur)) SV.cur = SV.list[0] ? svKey(SV.list[0]) : '';
+    if (!svShown().some(s => svKey(s) === SV.cur)) SV.cur = svCur() ? svKey(svCur()) : '';
   } catch (e) {
     if (req !== SV.req) return;
     SV.st = 'err'; SV.err = e.message; log('读取存档失败：' + e.message, 'err', { quiet: true });
@@ -56,7 +63,7 @@ async function svCheck(s, to = 'cur') {
 }
 /** 一个一个来：每次要把模组文件翻一遍，不和别的抢磁盘 */
 async function svCheckAll(req = SV.req) {
-  const first = svCur(), order = [...SV.list].sort((a, b) => (b === first) - (a === first));
+  const first = svCur(), order = svShown().sort((a, b) => (b === first) - (a === first));
   // 新版的也先查好，切换时马上有结果，下面的内容不会先收起来再展开
   for (const to of !newSpt() ? ['cur'] : SV.to === 'new' ? ['new', 'cur'] : ['cur', 'new']) for (const s of order) {
     await svCheck(s, to);
@@ -67,6 +74,12 @@ async function svCheckAll(req = SV.req) {
 ENTER.save = () => loadSaves(true);
 on('sv-again', async () => { SV.act = 'load'; await loadSaves(); SV.act = ''; if (SV.st === 'ok') toast('存档列表已刷新'); soft('load'); rerender('save'); });
 on('sv-pick', el => { if (el.dataset.k === SV.cur) return; SV.cur = el.dataset.k; SV.bakAll = false; soft('side'); rerender('save'); svRecheck(true); });
+/** 展开或收起一组；启动页的战绩也按这个决定列不列没在用的 */
+on('sv-show', el => {
+  const k = el.dataset.k; SV.show = { ...SV.show, [k]: !SV.show[k] }; store.set('spt-mm.savesShown', Object.keys(SV.show).filter(x => SV.show[x]).join());
+  soft('list'); rerender('save');
+  if (SV.show[k]) (async () => { for (const s of svOf(k)) if (!svChk(s)) { await svCheck(s); svDraw(); } })();
+});
 ACT['SV.to'] = () => { soft('side'); rerender('save'); svRecheck(true); };
 /** quiet：已经有结果就不再查 */
 async function svRecheck(quiet) {
@@ -124,12 +137,25 @@ R.save = function renderSave() {
   const head = `<header class="head"><h1>存档</h1><span class="dim">角色、物品、任务和藏身处的进度</span><div class="end"><button type="button" class="btn gho" data-act="sv-again"${attr('disabled', SV.act === 'load')}>${ic('refresh')}刷新</button></div></header>`;
   if (SV.st === '' || (SV.st === 'load' && !SV.list.length) || SV.act === 'load') { morph(el, `${head}<div class="view"><div class="pan empty" role="status" style="padding:90px 20px"><span class="spin"></span><p>正在读取存档…</p></div></div>`); return; }
   if (SV.st === 'err') { morph(el, `${head}<div class="view"><div class="pan empty" role="alert" style="padding:80px 20px"><b>没有读到存档</b><p>${esc(SV.err)}</p><button type="button" class="btn" data-act="sv-again">重试</button></div></div>`); return; }
-  if (!s) { morph(el, `${head}<div class="view"><div class="pan empty" style="padding:80px 20px"><b>还没有存档</b><p style="max-width:46ch">启动游戏并创建角色后，存档会显示在这里。以前在别的 SPT 目录里玩过的话，可以把存档带过来继续玩。</p>${hasMain() ? '<button type="button" class="btn pri" data-act="sv-bring">从旧版带过来…</button>' : '<button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button>'}</div></div>`); return; }
-  const two = new Set(SV.list.map(x => x.end)).size > 1;
+  if (!SV.list.length) { morph(el, `${head}<div class="view"><div class="pan empty" style="padding:80px 20px"><b>还没有存档</b><p style="max-width:46ch">启动游戏并创建角色后，存档会显示在这里。以前在别的 SPT 目录里玩过的话，可以把存档带过来继续玩。</p>${hasMain() ? '<button type="button" class="btn pri" data-act="sv-bring">从旧版带过来…</button>' : '<button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button>'}</div></div>`); return; }
+  const F = hasFika(), users = svOf('user'), more = users.length > 1;
   const row = x => {
     const c = svChk(x)?.r, bad = x.error || c?.need || c?.stop, t = x.error ? '文件损坏' : !x.ready ? '' : c ? c.stop ? '用不了' : c.need ? `${c.need} 处要处理` : '正常' : svChk(x)?.err ? '没查成' : '检查中';
-    return `<button type="button" class="sva" data-key="${esc(svKey(x))}" data-act="sv-pick" data-k="${esc(svKey(x))}" aria-current="${x === s ? 'page' : 'false'}"><span class="av2" aria-hidden="true">${esc(svInitial(x))}</span><b>${esc(svName(x))}</b><small>${two ? sideLabel(x.end) : ''}</small><small class="r2 row" style="gap:8px;justify-content:space-between"><span>${svBot(x) ? '专用客户端' : esc(svSub(x))}</span><span class="${bad ? 'flag' : c ? 'good' : ''}">${t}</span></small></button>`;
+    return `<button type="button" class="sva" data-key="${esc(svKey(x))}" data-act="sv-pick" data-k="${esc(svKey(x))}" aria-current="${x === s ? 'page' : 'false'}"><span class="av2" aria-hidden="true">${esc(svInitial(x))}</span><b>${esc(svName(x))}</b><small>${F ? sideLabel(x.end) : ''}</small><small class="r2 row" style="gap:8px;justify-content:space-between"><span>${svBot(x) ? '专用客户端' : esc(svSub(x))}</span><span class="${bad ? 'flag' : c ? 'good' : ''}">${t}</span></small></button>`;
   };
+  // 没在用的和 Headless 的默认收起来，只写有几个
+  const group = (k, t) => { const l = svOf(k); return l.length ? `<button type="button" class="more svm" data-key="g-${k}" data-act="sv-show" data-k="${k}" aria-expanded="${!!SV.show[k]}">${t}<span class="num">${l.length}</span>${k === 'idle' && l.some(x => x.ahead) ? '<span class="flag">进度更多</span>' : ''}${ic('chev')}</button>${SV.show[k] ? l.map(row).join('') : ''}` : ''; };
+  const home = svHome(), bring = svOf('idle').filter(x => canMove(x) && x.end !== SV.active)[0];
+  const none = SV.remote && !bring ? '本机没有正在用的存档' : `${home}${home ? '' : '这里'}还没有存档`;
+  const side = `<div class="svl"><div class="nav" data-ind data-blend="list" role="group" aria-label="选择存档">${users.map(row).join('') || `<p class="dim svz">${esc(none)}</p>`}${group('idle', '没在用的存档')}${group('bot', 'Headless 存档')}</div><button type="button" class="btn" data-act="sv-bring">${ic('download')}从旧版带过来…</button></div>`;
+  const far = SV.remote ? `<section class="note info" data-key="far">${ic('info')}<div><b>上次进游戏连的是 <span class="num">${esc(SV.remote)}</span></b><p>在那台服务端上玩的进度存在那边，这里只能看到本机的存档。</p></div></section>` : '';
+  if (!s) {
+    morph(el, `${head}<div class="split svp">${side}<div class="view"><div data-blend="side"><div class="svg2">${far}<div class="pan empty" style="padding:80px 20px"><b>${esc(none)}</b><p style="max-width:46ch">${bring ? `启动游戏并创建角色后会显示在这里。${sideLabel(bring.end)}里有没在用的存档，可以带到${sp(home)}继续玩。` : '启动游戏并创建角色后，存档会显示在这里。'}</p>${bring ? `<button type="button" class="btn pri" data-act="sv-in" data-end="${bring.end}">从${sideLabel(bring.end)}带过来…</button>` : ''}</div></div></div></div></div>`);
+    return;
+  }
+  const idle = s.role === 'idle', own = idle && s.end === SV.active;
+  const about = idle ? `<section class="note info" data-key="about">${ic('info')}<div><b>游戏现在不用这个存档</b><p>${own ? '上次玩的是别的电脑上的服务端，这个存档还没有打过一局。' : s.ahead ? `启动的是${sp(home)}的服务端，但这个${sp(sideLabel(s.end))}存档的进度比那边多。想接着玩，可以带到${sp(home)}。` : `启动的是${sp(home)}的服务端，进度都存在${sp(home)}。这个存档在${sp(sideLabel(s.end))}，改了也不会影响游戏。`}</p></div>${!own && canMove(s) ? `<button type="button" class="btn" data-act="sv-in" data-end="${s.end}">带到${sp(home)}…</button>` : ''}</section>`
+    : svBot(s) ? `<section class="note info" data-key="about">${ic('info')}<div><b>这是 Headless 客户端的存档</b><p>Fika 为无头服务器自动创建，不是玩家的角色。删掉以后 Headless 会连不上服务端。</p></div></section>` : far;
   const say = s.error ? null : svSay(s, SV.to), r = s.error ? null : svChk(s, SV.to)?.r, n = newSpt();
   if (!n && SV.to === 'new') SV.to = 'cur';
   const checking = say?.k === 'busy' || SV.run === svKey(s);
@@ -149,15 +175,16 @@ R.save = function renderSave() {
   const move = !mv ? '' : mv.state === 'wait'
     ? `<section class="pan" data-key="move"><div class="svv"><span class="ic">${ic('info')}</span><div><b>还差一步：启动一次服务端</b><p>服务端会把存档换算成新格式。换算完，这里会核对等级、物品和任务有没有少。</p></div><button type="button" class="btn" data-act="sv-start"${attr('disabled', PS.busy || LN.running || grp('server').running)}>${grp('server').running || LN.single === 'server' ? '<span class="spin on"></span>' : ''}启动服务端</button></div></section>`
     : `<section class="pan" data-key="move"><div class="svv${mv.fine ? '' : ' wn'}"><span class="ic">${ic(mv.fine ? 'chk' : 'warn')}</span><div><b>${mv.fine ? '已经带过来，进度没有变少' : '带过来以后有内容变少了'}</b><p>${mv.fine ? '已核对等级、任务、藏身处和成就。' : '先看看差在哪里。旧目录里的存档没有改动，可以重新带一次。'}</p></div><span class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="btn" data-act="sv-cmp">前后对比</button><button type="button" class="icb bare" data-act="sv-moved" aria-label="不再显示" title="不再显示">${ic('x')}</button></span></div></section>`;
-  morph(el, `${head}<div class="split svp"><div class="svl"><div class="nav" data-ind role="group" aria-label="选择存档">${SV.list.map(row).join('')}</div><button type="button" class="btn" data-act="sv-bring">${ic('download')}从旧版带过来…</button></div>
+  morph(el, `${head}<div class="split svp">${side}
   <div class="view"><div data-blend="side"><div class="svh"><span class="av2" aria-hidden="true">${esc(svInitial(s))}</span><div><h2>${esc(svName(s))}</h2>${s.ready && !s.error ? `<p class="dim">${esc([svSide(s), svEdition(m.edition), m.level + ' 级'].filter(Boolean).join(' · '))}</p>` : ''}<p class="dim">${sideLabel(s.end)}${s.version ? ` · SPT <span class="num">${esc(s.version)}</span>` : ''} · <span class="num">${fmtSize(s.size)}</span> · ${svWhen(s.mtime)}保存</p></div><button type="button" class="btn gho" data-act="sv-dir">${ic('folder')}打开位置</button><button type="button" class="btn" data-act="sv-bak"${attr('disabled', SV.act === 'bak')}>立即备份</button></div>
-  <div class="svg2">${s.error ? `<section data-key="broken"><div class="pan"><div class="svv wn"><span class="ic">${ic('warn')}</span><div><b>这个存档读不出来</b><p>${esc(s.error)}。通常是保存时断电或程序被强行结束，用下面的备份恢复最稳妥。</p></div></div></div></section>` : check}${s.error ? '' : move}
+  <div class="svg2">${about}${s.error ? `<section data-key="broken"><div class="pan"><div class="svv wn"><span class="ic">${ic('warn')}</span><div><b>这个存档读不出来</b><p>${esc(s.error)}。通常是保存时断电或程序被强行结束，用下面的备份恢复最稳妥。</p></div></div></div></section>` : check}${s.error ? '' : move}
   <section class="svs" data-key="ai">${svAiHtml()}</section>
   ${cells && s.ready ? `<section aria-labelledby="h-sv2" data-key="cells"><div class="sec"><h2 id="h-sv2">存档里有什么</h2></div><div class="pan svc">${cells.map(([a, b]) => `<div><small>${a}</small><b>${b}</b></div>`).join('')}</div></section>` : ''}
   <div class="two" data-key="two">${s.error || !s.ready ? '' : `<section aria-labelledby="h-sv3" data-key="mods"><div class="sec"><h2 id="h-sv3">模组带来的内容</h2></div><ul class="pan svr">${!r ? '<li><span class="dim">正在检查…</span></li>' : r.mods.map(x => li([svMod(x.key), svParts(x), SVMOD[x.state]], x.stuck ? 'flag' : x.state === 'maybe' ? 'dim' : 'good')).join('') || '<li><span class="dim">没有模组添加的物品、任务或商人</span></li>'}</ul></section>`}
   <section aria-labelledby="h-sv4" data-key="baks"><div class="sec"><h2 id="h-sv4">备份</h2><span class="dim">改动存档前会自动备份</span></div><ul class="pan svr">${shown.map(b => `<li data-key="${esc(b.id)}"><div><b class="num">${esc(svWhen(new Date(b.createdAt)))}</b><small>${esc(b.reason)}</small></div><button type="button" class="btn sm gho" data-act="sv-restore" data-id="${esc(b.id)}">恢复…</button></li>`).join('') || '<li><span class="dim">还没有备份</span></li>'}${baks.length > 3 ? `<li><button type="button" class="more" data-act="sv-baks" aria-expanded="${SV.bakAll}">${SV.bakAll ? '收起' : `全部 ${baks.length} 份`}${ic('chev')}</button></li>` : ''}</ul></section></div>
   </div></div></div></div>`);
 };
+on('sv-in', el => openBring(el.dataset.end));
 on('sv-more', () => { SV.more = !SV.more; rerender('save'); });
 on('sv-baks', () => { SV.bakAll = !SV.bakAll; rerender('save'); });
 on('sv-dir', async () => { try { await post('/api/saves-dir', { end: svCur().end }); } catch (e) { log('打开存档文件夹失败：' + e.message, 'err'); } });
@@ -191,7 +218,7 @@ function svAsk(text) {
   resetChat(); sendAi(text);
 }
 const svAskText = s => s ? `看看${hasFika() ? sideLabel(s.end) + '的' : ''}存档「${svName(s)}」有没有问题，能修的帮我修好` : '看看我的存档有没有问题，能修的帮我修好';
-on('sv-ai', () => svAsk(svAskText(U.page === 'save' || FX.d ? FX.s || svCur() : SV.list.find(s => !svBot(s)))));
+on('sv-ai', () => svAsk(svAskText(U.page === 'save' || FX.d ? FX.s || svCur() : SV.list.find(svUser))));
 
 // ---------------- 弹窗：修复、前后对比 ----------------
 const FX = { d: null, s: null, st: '', how: {}, res: null, err: '', cmp: false };
@@ -365,10 +392,10 @@ on('br-start', () => { closeDlg(BR.d); go('save'); startOne('server'); });
 async function svUpNeed() {
   if (!SV.st) await loadSaves(true);
   const n = newSpt();
-  for (const s of SV.list) if (canMove(s) && svChk(s, 'new')?.v !== n?.v) { await svCheck(s, 'new'); rerender('upgrade'); }
+  for (const s of svOf('user')) if (canMove(s) && svChk(s, 'new')?.v !== n?.v) { await svCheck(s, 'new'); rerender('upgrade'); }
 }
 function svUpHtml(n) {
-  const list = SV.list.filter(s => !svBot(s)), two = new Set(list.map(s => s.end)).size > 1, first = list.map(s => svChk(s, 'new')?.r).find(r => r?.auto.length);
+  const list = svOf('user'), two = false, first = list.map(s => svChk(s, 'new')?.r).find(r => r?.auto.length);
   const row = s => {
     const c = svChk(s, 'new'), r = c?.r, wait = canMove(s) && !c, bad = s.error || c?.err || r?.need || r?.stop, t = s.error ? '读不出来' : !s.ready ? '没有角色' : wait ? '正在检查' : c.err ? '没查成' : r.stop ? '带不过去' : r.need ? `${r.need} 处要处理` : '可以继续用';
     return `<li class="svf" data-key="${esc(svKey(s))}"><div><b>${esc(svName(s))}</b><small>${s.error ? '文件损坏，先在「存档」页处理' : esc(svSub(s) + (two ? ' · ' + sideLabel(s.end) : '') + (r?.mods.length ? ` · 有 ${r.mods.length} 个模组的内容` : ''))}</small></div><span class="row" style="gap:14px"><span class="${wait || !s.ready ? 'dim' : bad ? 'flag' : 'good'}">${wait || !s.ready ? '' : ic(bad ? 'warn' : 'chk')}${t}</span><button type="button" class="btn sm" data-act="sv-up" data-k="${esc(svKey(s))}">查看</button></span></li>`;

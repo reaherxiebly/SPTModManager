@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::detect::Detected;
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
+use crate::save_owner::{self, is_headless};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -793,11 +794,6 @@ fn profile_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Fika 给 Headless 客户端建的存档，不是玩家
-fn is_headless(profile: &Value) -> bool {
-    text(profile.pointer("/info/username")).to_lowercase().starts_with("headless_")
-}
-
 impl Inner {
     /// 数据库按目录和修改时间缓存：装模组不会改它，升级 SPT 会
     fn refs(&mut self, base: &Path) -> Arc<Refs> {
@@ -933,7 +929,7 @@ fn summary(profile: &Value, id: &str, end: &str, refs: &Refs) -> Value {
     let scav = profile.pointer("/characters/scav").unwrap_or(&null);
     let info = pmc.get("Info").filter(|v| v.is_object());
     let mut out = json!({
-        "id": id, "end": end, "headless": is_headless(profile),
+        "id": id, "end": end, "headless": is_headless(profile), "played": save_owner::played(profile),
         "name": text(profile.pointer("/info/username")),
         "created": info.is_some_and(|i| !text(i.get("Nickname")).is_empty()),
         "version": text(profile.pointer("/spt/version")),
@@ -1013,6 +1009,8 @@ impl Records {
             crate::applog::info("records", note);
         }
         let list = sides(config, detected, active);
+        let game = PathBuf::from(&config.main_path);
+        let session = tokio::task::spawn_blocking(move || save_owner::last_session(&game)).await.unwrap_or_default();
         let legacy = detected.values().any(|d| d.legacy_spt) && list.is_empty();
         let mut inner = self.inner.lock().await;
         let mut profiles = Vec::new();
@@ -1025,13 +1023,16 @@ impl Records {
                 }
                 let mut view = seen.view.clone();
                 view["key"] = json!(format!("{}/{}", side.end, path.file_stem().unwrap_or_default().to_string_lossy()));
-                view["active"] = json!(side.end == active);
+                // 和「存档」页同一套规则
+                let used = side.end == active && (session.remote.is_empty() || view["played"] == json!(true));
+                view["role"] = json!(if used { save_owner::USER } else { save_owner::IDLE });
+                view["last"] = json!(view["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&session.profile)));
                 view["raids"] = seen.store.raids.iter().rev().take(SHOW).map(|r| raid_view(r, &refs)).collect();
                 profiles.push(view);
             }
         }
-        // 当前服务端的在前，再按最近玩过的排
-        profiles.sort_by_key(|p| (p["active"] != json!(true), -int(p.get("lastPlayed")), text(p.get("key"))));
+        // 正在用的在前，本机上次登录的在前，再按最近玩过的排
+        profiles.sort_by_key(|p| (p["role"] != json!(save_owner::USER), p["last"] != json!(true), -int(p.get("lastPlayed")), text(p.get("key"))));
         let old = legacy || (!profiles.is_empty() && profiles.iter().all(|p| p["old"] == json!(true)));
         profiles.retain(|p| p["old"] != json!(true));
         let state = if old {
@@ -1043,7 +1044,7 @@ impl Records {
         } else {
             "none"
         };
-        Ok(json!({ "state": state, "error": inner.error, "profiles": profiles, "rev": revision() }))
+        Ok(json!({ "state": state, "error": inner.error, "profiles": profiles, "remote": session.remote, "rev": revision() }))
     }
 }
 
@@ -1307,7 +1308,7 @@ mod tests {
         put(profiles.join("backups/2026-01-01_01-00-00/p1.json"), &profile(3, 9_000, 0, kit()), 10_200);
         put(profiles.join("p1.json"), &profile(3, 9_000, 0, kit()), 10_300);
         let mut headless = profile(0, 0, 0, vec![]);
-        headless["info"]["username"] = json!("headless_1");
+        headless["info"]["username"] = json!("headless_6a0000000000000000000b02");
         put(profiles.join("h1.json"), &headless, 10_300);
 
         let root = dir.join("records");

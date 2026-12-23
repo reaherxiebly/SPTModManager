@@ -20,6 +20,8 @@
 //   T.svmove   /?nofika=1&spt5=1   升级后把旧存档带过来、换算后核对（先清掉 localStorage 里 spt-mm. 开头的）
 //   T.svedge   /?svbroken=1&svfail=1&svbad=1  文件损坏、修复时核对不上
 //   T.svnone   /?svnone=1          没有存档
+//   T.svowner  /?svleft=1          分清谁的存档：Fika 端还没有存档，主端有没在用的
+//   T.svremote /?remote=1          上次连的是别的电脑上的服务端
 //   T.record   /                   战绩：切换存档、对局详情、打完一局后自动出现
 //   T.recordless /?rec=err         没读到存档时重试（rec=none / old / new 看其他状态）
 (() => {
@@ -345,11 +347,15 @@
     /* ?svbad&spt5 */
     saves: suite(async ok => {
       await w(() => D.state && D.unified.length); go('save');
-      ok('列出两端的存档', await w(() => $$('.svl .sva').length === 4) && $$('.svl .sva').map(txt).join('｜'));
-      ok('专用客户端排在最后', /Headless.*专用客户端/.test(txt($$('.svl .sva').at(-1))));
+      store.set('spt-mm.savesShown', ''); SV.show = {}; rerender('save');
+      ok('默认只列正在用的', await w(() => $$('.svl .sva').length === 2) && $$('.svl .sva').map(txt).join('｜')); ok('另外两组写着个数', /没在用的存档 ?1.*Headless 存档 ?1/.test(txt('.svl')) && txt('.svl'));
+      const grp = k => $(`[data-act=sv-show][data-k=${k}]`); grp('idle').click(); ok('展开没在用的', await w(() => $$('.svl .sva').length === 3) && /Tern/.test(txt($$('.svl .sva').at(-1)))); $$('.svl .sva').at(-1).click(); ok('说明没在用', await w(() => /游戏现在不用这个存档/.test(txt('[data-key=about]'))) && txt('[data-key=about]'));
+      $('[data-act=sv-in]').click(); ok('从主端带', await w(() => BR.from === 'main' && $$('.pk', top()).length === 1)); closeDlg(); await sleep(250);
+      grp('bot').click(); ok('专用客户端排在最后', await w(() => /Headless.*专用客户端/.test(txt($$('.svl .sva').at(-1))))); $$('.svl .sva').at(-1).click(); ok('说明是 Headless 的', await w(() => /这是 Headless 客户端的存档/.test(txt('[data-key=about]')))); ok('记住选择', store.get('spt-mm.savesShown') === 'idle,bot');
+      grp('idle').click(); await sleep(80); grp('bot').click(); ok('收起后回到玩家的存档', await w(() => $$('.svl .sva').length === 2 && !$('[data-key=about]')));
       const pick = n => $$('.svl .sva').find(b => txt($('b', b)) === n).click(); pick('Kestrel');
       ok('查出问题', await w(() => /3 处需要处理/.test(txt('.svv'))) && $$('[data-key=check] .svr li').filter(l => l.offsetHeight).map(txt).join('｜'));
-      ok('列表里也有', await w(() => /3 处要处理/.test(txt('.svl')) && $$('.svl .good').length === 3));
+      ok('列表里也有', await w(() => /3 处要处理/.test(txt('.svl')) && $$('.svl .good').length === 1));
       ok('内容', txt('.svc')); ok('模组内容', txt('[data-key=mods] ul'));
       set($('[data-bind="SV.to"]'), 'new'); ok('对照新版', await w(() => /SPT 5\.0\.0 可能/.test(txt('.svv'))) && txt('.svv'));
       ok('换算说明', /自动换算 4 项，另外收好 2 个模组/.test(txt('.svt'))); $('[data-act=sv-more]').click(); ok('展开换算', await w(() => $('[data-key=check] .fold.open') && /经验换算到新版的等级表/.test(txt('[data-key=check] .fold'))));
@@ -366,7 +372,7 @@
       $('[data-act=sv-baks]').click(); ok('全部备份', await w(() => $$('[data-act=sv-restore]').length > 3));
       $('[data-act=sv-restore]').click(); ok('恢复前先问', await w(() => /覆盖现在的存档/.test(txt(top()))) && txt(top())); inTop('[data-act=dlg-ok]').click(); ok('只恢复这一个', await w(() => !DLG.length) && await w(() => calls('restore_profile_backup').at(-1).file === '6a0000000000000000000a01.json'));
       ok('提示接入 AI', /接上 AI/.test(txt('.svs'))); $('.svs [data-act=sv-ai]').click(); ok('没接入时去设置', await w(() => U.page === 'set' && SE.toc === 'ai'));
-      go('launch'); await sleep(100); openSpt('saves'); ok('升级窗口里的存档', await w(() => $$('.dlg .svf .good').length === 2 && /2 处要处理/.test(txt(top()))) && $$('.dlg .svf').map(txt).join('｜')); ok('不列专用客户端', !/Headless/.test(txt('.dlg ul')));
+      go('launch'); await sleep(100); openSpt('saves'); ok('升级窗口里的存档', await w(() => $$('.dlg .svf .good').length === 1 && /2 处要处理/.test(txt(top()))) && $$('.dlg .svf').map(txt).join('｜')); ok('不列专用客户端', !/Headless/.test(txt('.dlg ul')));
       ok('说明换算', /自动换算.*经验换算/.test(txt(top()))); $('.dlg [data-act=sv-up]').click(); ok('查看', await w(() => U.page === 'save' && !DLG.length && SV.to === 'new'));
       const it = n => AIT.get(n); ok('AI 列出', JSON.stringify((await it('list_saves').run({})).d[1]).slice(0, 160)); const c = await it('check_save').run({ save: 'kestrel' }); ok('AI 检查', c.s + '：' + c.list.join('｜'));
       let e = ''; try { await it('check_save').run({}); } catch (x) { e = x.message; } ok('有几个存档时要说明', /有 \d 个存档/.test(e) && e);
@@ -396,18 +402,28 @@
     }),
     /* ?svbroken&svfail&svbad */
     svedge: suite(async ok => {
-      await w(() => D.state && D.unified.length); go('save'); await w(() => $$('.svl .sva').length === 4); $$('.svl .sva').find(b => /文件损坏/.test(txt(b))).click();
+      await w(() => D.state && D.unified.length); go('save'); await w(() => $$('.svl .sva').length === 2); $$('.svl .sva').find(b => /文件损坏/.test(txt(b))).click();
       ok('损坏的说明', await w(() => /这个存档读不出来/.test(txt('.svv'))) && txt('.svg2')); ok('还能恢复备份', !!$('[data-act=sv-restore]'));
       $$('.svl .sva').find(b => /Kestrel/.test(txt(b))).click(); await w(() => $('[data-act=sv-fix]')); $('[data-act=sv-fix]').click(); await w(() => inTop('[data-act=fx-go]')); inTop('[data-act=fx-go]').click();
       ok('核对不上时说清楚', await w(() => /没有改动存档/.test(txt(top()))) && txt($('.note.bad', top()))); ok('可以再试', !inTop('[data-act=fx-go]').disabled); closeDlg();
     }),
+    /* ?svleft */
+    svowner: suite(async ok => {
+      await w(() => D.state && D.unified.length); store.set('spt-mm.savesShown', ''); SV.show = {}; go('launch'); ok('启动页也说清楚', await w(() => /Fika 端还没有存档/.test(txt('.rke'))) && txt('.rke')); $('.rke [data-go=save]').click();
+      ok('说清楚哪一端没有', await w(() => /Fika 端还没有存档/.test(txt('#scr-save .view'))) && txt('#scr-save .view')); ok('提醒进度更多', /没在用的存档 ?1 ?进度更多/.test(txt('.svl')) && txt('.svl'));
+      $('.view [data-act=sv-in]').click(); ok('从主端带', await w(() => /Tern/.test(txt(top())) && !inTop('[data-act=br-go]').disabled)); inTop('[data-act=br-go]').click(); ok('带到 Fika 端', await w(() => /已经带过来/.test(txt(top()))) && JSON.stringify(calls('saves:bring').at(-1))); inTop('[data-act=dlg-x]').click();
+      ok('成了正在用的', await w(() => $$('.svl .sva').length === 1 && !$('[data-key=about]') && /Tern/.test(txt('.svh h2'))));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?remote */
+    svremote: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('存档页说明', await w(() => /上次进游戏连的是 ?192\.168\.1\.20:6969/.test(txt('[data-key=far]'))) && txt('[data-key=far]')); go('launch'); ok('启动页说明', await w(() => /不含 192\.168\.1\.20:6969 上的进度/.test(txt('#scr-launch')))); }),
     /* ?svnone */
     svnone: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('空状态', await w(() => /还没有存档/.test(txt('#scr-save'))) && txt('#scr-save')); $('[data-act=sv-bring]').click(); ok('从 Fika 端或主端带', await w(() => BR.d && !BR.load) && txt(top())); closeDlg(); openSpt('saves'); ok('升级窗口', await w(() => /还没有存档/.test(txt(top())))); closeDlg(); }),
     /* 不带参数 */
     record: suite(async ok => {
       await ready(); go('launch'); await w(() => $('.rkc'));
       const id = () => $('.dlg .rdn select')?.value, sum = () => txt('.dlg .eq .sum dd');
-      ok('三个存档', $$('.who .wh').length === 3 && txt('.who [aria-current=page] b') === 'Kestrel');
+      store.set('spt-mm.savesShown', ''); SV.show = {}; rerender('launch'); ok('只列正在用的', await w(() => $$('.who .wh').length === 2) && txt('.who [aria-current=page] b') === 'Kestrel');
       ok('右边三块都在', $$('.stk3 h2').map(x => x.textContent).join() === '游戏目录,建议处理,最近安装');
       ok('八项成绩', $$('.rkc>div').length === 8 && txt('.rkc'));
       ok('十根柱子，默认看最近一局', $$('.bars button').length === 10 && /海关/.test(txt('.rkl')) && /\+₽ 552,318/.test(txt('.rkl')));
@@ -427,7 +443,7 @@
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); ok('Esc 关闭', await w(() => !DLG.length && !$('.scrim')));
       ok('最近一局换成新的', /塔科夫街区/.test(txt('.rkl')) && /144/.test(txt('.rkc')));
       const height = $('.rk').offsetHeight; $$('.who .wh')[1].click(); ok('切换存档', await w(() => txt('.rkn b') === 'Marlow' && $$('.bars button').length === 3) && $('.rk').offsetHeight === height && store.get('spt-mm.profile') === 'headless/p2');
-      $$('.who .wh')[2].click(); ok('没打过的存档', await w(() => /还没有打过一局/.test(txt('.rke'))) && $('.sec [data-act=rec-open]').disabled);
+      SV.show = { idle: true }; rerender('launch'); await w(() => $$('.who .wh').length === 3); ok('没在用的标出来', /没在用/.test(txt($$('.who .wh')[2]))); $$('.who .wh')[2].click(); ok('没打过的存档', await w(() => /还没有打过一局/.test(txt('.rke'))) && $('.sec [data-act=rec-open]').disabled);
       store.set('spt-mm.profile', ''); ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
     /* ?rec=err */

@@ -9,6 +9,22 @@
 - 服务端自己的备份在 `user\profiles\backups\`，管理器的备份在 `<数据目录>\profile-backups\<端>\`。
 - 服务端启动时把全部存档读进内存，运行中定期写回。**服务端开着的时候改文件没有用**，会被旧内容覆盖。
 
+## 哪个存档是真的
+
+存档只由服务端读写，游戏客户端不碰。所以**游戏连哪个服务端，进度就在哪个服务端的 `user\profiles` 里**，和游戏装在哪个目录无关。判断写在 `save_owner.rs`，依据是 Fika 服务端、Fika 客户端和 SPT 启动器的公开源码（2026-12-23 核对）。
+
+| 情况 | 真正的存档在哪 |
+|---|---|
+| 不用 Fika | 主端 |
+| 有 Fika 端，服务端从 Fika 端启动 | Fika 端。主端里的是以前留下的，编号相同也不会同步 |
+| 用主端的服务端开 Fika | 主端。Headless 的存档也在主端 |
+| 服务端在别的电脑上 | 那台电脑的 `user\profiles`，本机没有 |
+
+- **多个玩家**：一个服务端上每个账号一个文件，都是有效存档，用角色名和编号区分。
+- **Headless 的存档**：`characters.pmc.Info.MemberCategory` 等于 128（UnitTest）。现在的 Fika 服务端就是这样认的（`IsHeadlessProfile`）。旧版看密码 `fika-headless` / `fika-dedicated`；还没有角色时看账号名 `headless_<24 位编号>`。玩家自己起名 headless_xxx 不算。
+- **上次连的是哪台服务端**：看客户端 `Logs\log_*` 里最近一次有回应的 backend 日志，用的哪个存档看 application 日志的 `SelectProfile`。地址不是本机时只作提示；本机的存档打过对局就照常列出，不会因此藏起来。
+- **Fika 的「下载档案」**：游戏里点了以后，会在客户端的 `user\fika\<编号>\` 存一份副本。它不参与游戏，管理器不列出。
+
 ## 主要字段
 
 | 路径 | 含义 |

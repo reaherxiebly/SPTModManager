@@ -261,6 +261,7 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .svs{display:flex;align-items:center;gap:14px;padding:13px 14px 13px 16px;border:1px solid color-mix(in srgb,var(--ac) 34%,var(--line));border-radius:6px;background:color-mix(in srgb,var(--ac) 7%,var(--sur))}.svs>svg{color:var(--ac);width:20px;height:20px}.svs>div{flex:1;min-width:0}.svs small{display:block;font-size:12.5px;color:var(--ink2)}
 .svf{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:center;padding:11px 14px}.svf small{display:block;font-size:12.5px;color:var(--ink3)}
 .cmp{width:100%}.app .cmp td,.app .cmp th{height:38px}.svp .toasts{left:50%}.svw{display:grid;gap:14px;padding:8px 0 4px;min-height:150px;align-content:center}
+.svm{width:100%;height:32px;margin-top:6px;padding:0 10px;font-size:12.5px}.svm svg{margin-left:auto}.svm .flag{font-size:12px}.svm .num{color:var(--ink3)}.app .svz{padding:10px;font-size:13px}
 @media (max-width:1300px){.split.svp{grid-template-columns:226px minmax(0,1fr)}.svc b{font-size:15px}.svc>div{padding-left:12px}}
 /* 战绩 */
 .who{position:relative;display:flex;gap:2px;padding:6px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;background:color-mix(in srgb,var(--sunk) 55%,var(--sur))}.who::before{content:"";position:absolute;left:0;top:0;width:var(--w,0);height:var(--h,0);transform:translate(var(--x,0),var(--y,0));border-radius:5px;background:var(--sur);box-shadow:0 0 0 1px var(--line),0 1px 3px rgba(20,26,22,.08);opacity:var(--o,0)}

@@ -173,16 +173,16 @@ let aiDropQueued = () => {};
   const SAVE_END = { ...END, enum: ['main', 'fika'] };
   async function pickSave(a) {
     const want = a.end ? endsOf(a.end) : ENDS(), all = (await saves('list', {})).saves.filter(s => want.includes(s.end)), q = String(a.save || '').trim().toLowerCase();
-    const hits = q ? all.filter(s => s.id === q || svName(s).toLowerCase() === q) : all.filter(s => !svBot(s));
+    const hits = q ? all.filter(s => s.id === q || svName(s).toLowerCase() === q) : all.some(svUser) ? all.filter(svUser) : all.filter(s => !svBot(s));
     if (!hits.length) throw new Error(q ? `没有找到存档「${a.save}」` : '还没有存档');
     if (hits.length > 1) throw new Error(`有 ${hits.length} 个存档，请说明是哪一个：${hits.map(s => `${svName(s)}（id: ${s.id}，${endName(s.end)}）`).join('；')}`);
     return hits[0];
   }
-  const saveInfo = s => ({ id: s.id, name: svName(s), end: s.end === 'main' ? 'main' : 'fika', spt: s.version, saved: svWhen(s.mtime), error: s.error, headless_client: svBot(s) || undefined, ...(s.summary && s.ready ? { side: s.summary.side, level: s.summary.level, items: s.summary.items, roubles: s.summary.rub, quests_done: s.summary.questsDone, quests_active: s.summary.questsActive, traders: s.summary.traders } : {}) });
+  const saveInfo = s => ({ id: s.id, name: svName(s), end: s.end === 'main' ? 'main' : 'fika', spt: s.version, saved: svWhen(s.mtime), error: s.error, headless_client: svBot(s) || undefined, not_in_use: s.role === 'idle' || undefined, ...(s.summary && s.ready ? { side: s.summary.side, level: s.summary.level, items: s.summary.items, roubles: s.summary.rub, quests_done: s.summary.questsDone, quests_active: s.summary.questsActive, traders: s.summary.traders } : {}) });
   const saveTitle = s => `${svName(s)}${hasFika() ? `（${endName(s.end)}）` : ''}`;
   const stopServer = () => { if (svBusy()) throw new Error('服务端正在运行，改了也会被它写回去。请先停止服务端'); };
   const afterSave = () => { freshAt = 0; loadSaves(true); };
-  tool('list_saves', 'read', '查看存档', '列出两端的存档：角色名、等级、由哪个 SPT 版本保存、物品和任务数量。', {}, [], { run: async () => { const l = (await saves('list', {})).saves; return { s: `${l.length} 个存档`, d: l.map(saveInfo), list: l.map(s => `${saveTitle(s)}，${svSub(s)}`) }; } });
+  tool('list_saves', 'read', '查看存档', '列出两端的存档：角色名、等级、由哪个 SPT 版本保存、物品和任务数量。not_in_use 为 true 的，现在启动的服务端不会读，改了也不影响游戏；headless_client 是 Fika 给无头客户端建的，不是玩家。', {}, [], { run: async () => { const l = (await saves('list', {})).saves; return { s: `${l.length} 个存档`, d: l.map(saveInfo), list: l.map(s => `${saveTitle(s)}，${svSub(s)}`) }; } });
   tool('check_save', 'read', '检查存档', '对照 SPT 检查存档有没有问题：物品找不到箱子、编号错误、没安装的模组留下的内容。new_version 为 true 时对照还没安装的新版，看能不能带过去。', { save: SAVE, end: SAVE_END, new_version: yes('对照新版 SPT') }, [], {
     run: async a => {
       const s = await pickSave(a), n = newSpt();

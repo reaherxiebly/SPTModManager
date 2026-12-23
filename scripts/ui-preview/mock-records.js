@@ -1,5 +1,5 @@
 // 战绩与对局的演示数据，结构和后端 raid_records 的返回值一致。地址参数：
-//   ?rec=none 没有存档；?rec=old 存档太旧；?rec=err 读取失败；?rec=new 只有没打过的存档；?rec=one 只有一个存档
+//   ?rec=none 没有存档；?rec=old 存档太旧；?rec=err 读取失败；?rec=new 只有没打过的存档；?rec=one 只有一个存档；?remote=1 上次连的是别的服务端
 // 控制台里 REC.play() 模拟打完一局，REC.fix() 让读取失败的恢复。
 (() => {
   'use strict';
@@ -19,7 +19,7 @@
   const killer = (name, kind, weapon, part) => ({ killer: { name, kind, weapon, part, distance: 0, level: 0, time: 0 } });
   const best = raid(sec(12, 20, 21, 8), 'Shoreline', 33, 'ok', 5, 3, [288100, 505300, 301200, 9300, 21800, 7, 1]); best.money.est = sec(12, 20, 20, 57); best.money.unpriced = 2;
   const lost = raid(sec(12, 22, 20, 52), 'RezervBase', 18, 'dead', 3, 4, [14948, 583900, 14948, 268860, 0, 1, 6], killer('Жека Гром', 'snip', 'SV-98', 'Head')); lost.money.items = [LOOT[5]];
-  const prof = (o, raids) => Object.assign({ key: `${o.end}/${o.id}`, active: o.end === (F ? 'headless' : 'main'), headless: false, created: true, version: '4.1.5', achievementsAll: 53, raids }, o);
+  const prof = (o, raids) => Object.assign({ key: `${o.end}/${o.id}`, role: o.end === (F ? 'headless' : 'main') ? 'user' : 'idle', headless: false, created: true, version: '4.1.5', achievementsAll: 53, raids }, o);
   const ends = F ? 'headless' : 'main';
   const list = [
     prof({ id: 'p1', end: ends, name: 'Kestrel', side: 'Usec', edition: 'unheard_edition', level: 27, exp: 517400, levelAt: 485000, nextAt: 535640, since: sec(9, 5, 20, 0), seconds: 310320, sessions: 143, survived: 97, deaths: 46, kills: 812, killsPmc: 214, killsScav: 598, heads: 276, streak: 14, far: 312.4, quests: 86, achievements: 19 }, [
@@ -37,7 +37,7 @@
   ];
   const view = () => {
     if (mode === 'none' || mode === 'old' || mode === 'err') return { state: mode, error: mode === 'err' ? '存档内容读不出来，可能正在写入' : '', profiles: [], rev };
-    return { state: 'ok', error: '', rev, profiles: JSON.parse(JSON.stringify(mode === 'new' ? list.slice(2) : mode === 'one' ? list.slice(0, 1) : list)) };
+    return { state: 'ok', error: '', rev, remote: Q.has('remote') ? '192.168.1.20:6969' : '', profiles: JSON.parse(JSON.stringify(mode === 'new' || Q.has('svleft') ? list.slice(2) : mode === 'one' ? list.slice(0, 1) : list)) };
   };
   core.invoke = async (cmd, args) => {
     if (cmd === 'raid_records') { await new Promise(r => setTimeout(r, 250)); return view(); }
