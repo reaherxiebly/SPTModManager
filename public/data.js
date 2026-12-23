@@ -126,6 +126,7 @@ function buildTag(d) {
 async function loadState() {
   const prev = D.state;
   D.state = await api('/api/state');
+  noteMainPath();
   (D.state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
   if (prev?.headlessPath !== D.state.headlessPath) HEALTH.reset?.();
   $('#appVer').textContent = D.state.appVersion ? 'v' + D.state.appVersion : '';
@@ -218,9 +219,12 @@ async function autoAnalyzeAll() {
   if (autoAnalyzing) return;
   autoAnalyzing = true;
   try {
-    for (const f of [...D.archives]) {
-      if (U.page !== 'mods') break;
-      if (!D.archives.some(x => x.name === f.name) || D.analysis[f.name] || f.size > 300 * 1048576) continue;
+    // 每次从当前列表里取下一个：分析期间换了压缩包目录，就接着分析新目录里的
+    const tried = new Set();
+    while (U.page === 'mods') {
+      const f = D.archives.find(x => !tried.has(x.name) && !D.analysis[x.name] && x.size <= 300 * 1048576);
+      if (!f) break;
+      tried.add(f.name);
       MODS_UI.analyzing = f.name; rerender('mods');
       await analyzeOne(f.name);
       D.unified = buildUnifiedMods(); rerender('mods');

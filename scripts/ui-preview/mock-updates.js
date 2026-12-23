@@ -43,7 +43,7 @@
   // clash=1：安装会覆盖其他模组的文件
   window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
-    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.23.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
+    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.24.1'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
     procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; return p; },
     procs_control: async () => { running = false; return { state: await H.procs() }; },
@@ -88,11 +88,47 @@
     install_upload: ({ body }) => { for (const t of body.targets) { const k = 'SAIN'; const old = MODS[t].find(m => m.key === k); if (old) { old.version = '4.2.0'; old.link = body.forgeVersion ? { id: body.forgeId, name: body.forgeName, version: body.forgeVersion, auto: false } : null; } } return { ok: true, results: body.targets.map(project => ({ project, filesWritten: 5 })) }; },
     cancel_upload: () => ({ ok: true }), append_client_log: () => ({ ok: true }), profile_backups: () => ({ backups: [] }), forge_icon: () => { throw { error: 'x' }; },
   };
+  // 升级 SPT：spt5=1 时最新正式版是 5.0.0（跨系列），否则是 4.1.6（同系列）；upslow=毫秒 是检查的耗时
+  if (has('spt5')) {
+    H.spt_releases = async () => {
+      const r = await base('spt_releases');
+      r.releases.unshift({ version: '5.0.0', gameVersion: '1.0.1.0.42817', bytes: 168000000, checkedAt: '2026-12-20', origins: ['github'], channel: 'stable', series: '5.0', runtimeChannel: '10.0', runtimeMin: '10.0.9', source: 'https://github.com/SP-Tushonka/build/releases/tag/5.0.0', url: 'https://example.invalid/spt-5.0.0.7z', runtimes: [],
+        notes: '## Changes\n- 适配 EFT 1.0，新增剧情任务和结局流程\n- 客户端改用 **BepInEx 6**，旧的客户端插件需要作者重新编译\n- 服务端模组接口有变动，4.1 的服务端模组不能直接使用\n- 旧存档第一次启动服务端时会换算成新格式' });
+      return r;
+    };
+    const alts = [[31, 'Quest Roamers', 'Community', 1, 14000, '1.0.2', '让 AI 在任务点之间走动'], [32, 'Black Division', 'WTT', 1, 150000, '2.1.0', '新增一支敌对的 AI 小队'], [33, 'Raid Clock', 'Community', 2, 9000, '1.3.0', '在屏幕上方显示战局倒计时'], [34, 'Mini Map Plus', 'Community', 2, 26000, '1.1.0', '右下角的小地图，显示撤离点']];
+    H.forge_browse = async a => {
+      const q = a.query || {}; if (!/^5\.0/.test(q.sptVersion || '')) return base('forge_browse', a);
+      await wait(300); if (has('offline')) throw { error: '连接超时' };
+      const rows = alts.filter(x => (!q.category || String(x[3]) === String(q.category)) && (!q.q || (x[1] + x[6]).toLowerCase().includes(q.q.toLowerCase())));
+      return { page: 1, lastPage: 1, total: rows.length, sptVersion: q.sptVersion, results: rows.sort((x, y) => y[4] - x[4]).map(([id, name, author, , downloads, version, teaser]) => ({ id, name, author, teaser, category: '', downloads, detailUrl: 'https://forge.sp-tarkov.com/mod/' + id, latest: { version }, matchingVersion: { version } })) };
+    };
+  }
+  H.spt_upgrade_check = async ({ body }) => {
+    await wait(Number(Q.get('upslow') || 900));
+    const same = SptCompat.seriesOf(body.version) === SptCompat.seriesOf(body.from), off = has('offline');
+    // 名称 → [结果, 原因, 目标版本, 目标约束, 最新版本, 最新约束]
+    const plan = { MoreBots: ['up', 'written', '2.0.0', '~5.0.0', '2.0.0', '~5.0.0'], SAIN: ['no', 'other', '', '', '4.2.0', '4.1.3'], 'Server Value Modifier': ['up', 'written', '2.0.0', '~5.0.0', '2.0.0', '~5.0.0'], 'UI Fixes': ['ok', 'written', '', '', '5.1.0', '>=4.1.0 <6.0.0'], Waypoints: ['ask', 'open', '', '', '1.8.0', '>=4.1.0'] };
+    const mods = body.items.map(i => {
+      if (same) return { tag: i.tag, id: i.id, guess: false, fate: 'ok', why: 'series', target: null, newest: null, constraint: i.compat ? i.compat.label : '' };
+      const p = off ? null : plan[i.name], v = (version, constraint) => version ? { version, constraint, published: '2026-12-21T08:00:00Z', fika: 'compatible' } : null;
+      if (!p) return { tag: i.tag, id: i.id, guess: false, fate: 'ask', why: i.id == null ? 'unlinked' : 'unread', target: null, newest: null, constraint: '' };
+      return { tag: i.tag, id: i.id ?? (i.name === 'Waypoints' ? 8 : null), guess: i.id == null, name: i.name === 'Waypoints' ? FORGE[8].name : i.name, category: i.name === 'SAIN' ? 1 : 2, fate: p[0], why: p[1], target: v(p[2], p[3]), newest: v(p[4], p[5]), constraint: p[1] === 'open' ? '>=4.1.0' : '~4.1.0' };
+    });
+    return { version: body.version, from: body.from, same, mods, fika: body.fika ? { ok: same, version: same ? '2.4.1' : null } : null, warning: off ? '连接 forge.sp-tushonka.com 超时' : '', githubLimited: false, checkedAt: Date.now() };
+  };
   if (has('tags')) H.mod_tags = () => ({ tags: [{ id: 't1', name: '画面', color: 'b' }, { id: 't2', name: '联机必备', color: 'g' }, { id: 't3', name: 'AI 与刷怪', color: 'r' }], mods: [{ id: 'e1', name: 'SAIN', keys: ['k:sain'], tags: ['t3', 't2'] }, { id: 'e2', name: 'MoreBots', keys: ['k:morebots'], tags: ['t3'] }, { id: 'e3', name: 'UI Fixes', keys: ['k:tyfonuifixes'], tags: ['t1'] }] });
   window.__TAURI__.core.invoke = async (cmd, args) => {
     LOG.push([cmd, args && args.body ? clone(args.body) : args]);
     if (H[cmd]) { await new Promise(r => setTimeout(r, 25)); return H[cmd](args || {}); }
     return base(cmd, args);
   };
-  window.__mock = { MODS, FORGE, setRunning: v => { running = v; } };
+  window.__mock = { MODS, FORGE, setRunning: v => { running = v; },
+    // 假装已经把 SPT 装到新文件夹：主端换成新版本，只剩 SPT 自带的组件
+    async upgraded(version, mainPath, keep = []) {
+      const s = await H.app_state(); s.mainPath = mainPath; s.main.detected.sptVersion = version;
+      H.app_state = () => clone(s);
+      MODS.main.splice(0, MODS.main.length, ...MODS.main.filter(m => m.protected || keep.includes(m.name)));
+      await loadState();
+    } };
 })();

@@ -38,8 +38,11 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod records;
+mod savefile;
+mod saves;
 mod server_probe;
 mod source;
+mod spt_upgrade;
 mod state;
 mod updates;
 mod upgrade;
@@ -110,6 +113,8 @@ pub fn run() {
             commands::profile_backups,
             commands::restore_profile_backup,
             commands::open_profile_backup_dir,
+            commands::saves,
+            commands::open_saves_dir,
             commands::set_manifest_compat,
             commands::toggle_mod,
             commands::uninstall_mod,
@@ -140,6 +145,7 @@ pub fn run() {
             commands::github_project,
             commands::github_download,
             commands::mod_updates,
+            commands::spt_upgrade_check,
             commands::mod_update_needs,
             commands::mod_update,
             commands::link_mod,

@@ -133,8 +133,8 @@ on('launch-help', () => openDlg({
 
 // ---------------- 建议处理：跨系列还在启用的模组、SPT 新版本 ----------------
 async function loadReleasesForTip() {
-  if (D.releases || !hasMain()) return;
-  try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; rerender('launch'); } catch { D.releases = []; }
+  if (D.releases?.length || !hasMain()) return;
+  try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; rerender('launch', 'set', 'setup'); } catch { /* 下次打开页面再读 */ }
 }
 function todoItems() {
   const list = [], ups = UP.run ? [] : upView().news;
@@ -152,25 +152,16 @@ function todoItems() {
       list.push({ w: true, key: 'x:' + it.id + end, n: `${it.name} 只适配 SPT ${compatShort(c).t}`, d: `${hasFika() ? sideLabel(end) + '，' : ''}和当前的 ${targetVer(end)} 不是同一系列，进游戏后可能报错。`, a: '关闭它', act: `data-act="todo-off" data-id="${esc(it.id)}" data-end="${end}"`, busy });
     }
   }
-  const cur = detected('main')?.sptVersion;
-  const newest = (D.releases || []).find(r => r.channel !== 'test');
-  if (cur && newest && cmpVer(newest.version.split('.').map(Number), cur.split('.').map(Number)) > 0 && store.get('spt-mm.relSeen', '') !== newest.version) {
-    const same = seriesOf(newest.version) === seriesOf(cur);
-    list.push({ w: false, key: 'rel', n: `SPT ${newest.version} 已发布`, d: `当前是 ${cur}。${same ? '同一系列内升级，已装模组一般可以继续使用。' : '跨系列升级需要全新安装，已装模组要换成新版本。'}`, a: '查看说明', act: `data-act="todo-rel" data-v="${esc(newest.version)}"`, x: true });
-  }
+  const n = newSpt();
+  if (n && !sptMuted(n.v)) list.push({ w: false, key: 'rel', n: `SPT ${n.v} 已发布`, d: `当前是 ${n.cur}。${n.same ? '同一系列内升级，已装模组一般可以继续使用。' : '跨系列升级需要全新安装，先看看哪些模组还能用。'}`, a: '查看并检查模组', act: 'data-act="sg-open"', x: `data-act="todo-x" data-v="${esc(n.v)}"` });
+  const old = saveTodo();
+  if (old) list.unshift(old);
+  const plan = planTodo();
+  if (plan) list.unshift(plan);
   return list;
 }
 on('todo-off', el => { const it = D.unified.find(x => x.id === el.dataset.id); if (it) flipEnd(it, el.dataset.end, false); });
-on('todo-x', el => { store.set('spt-mm.relSeen', el.dataset.v); rerender('launch'); });
-on('todo-rel', el => {
-  const r = (D.releases || []).find(x => x.version === el.dataset.v);
-  openDlg({
-    render: () => `${dlgHead(`SPT ${el.dataset.v}`, r?.gameVersion ? `需要 EFT ${r.gameVersion}` : '')}<div class="db">${r?.notes ? `<div class="desc" style="white-space:pre-wrap;max-height:360px">${esc(r.notes)}</div>` : '<p class="dim">这个版本没有附带说明。</p>'}<p class="dim" style="font-size:12.5px">升级会全新安装到另一个空文件夹，原来的目录和存档不受影响。</p></div>
-      <footer class="df"><button type="button" class="btn gho" data-act="todo-x2" data-v="${esc(el.dataset.v)}">不再提示</button><span class="end"><button type="button" class="btn" data-act="dlg-x">关闭</button><button type="button" class="btn pri" data-act="todo-setup" data-af>去安装 SPT</button></span></footer>`,
-  });
-});
-on('todo-x2', el => { store.set('spt-mm.relSeen', el.dataset.v); closeDlg(); rerender('launch'); });
-on('todo-setup', () => { closeDlg(); go('setup', { method: 'manual' }); });
+on('todo-x', el => muteSpt(el.dataset.v));
 
 // ---------------- 启动页 ----------------
 R.launch = function renderLaunch() {
@@ -255,7 +246,7 @@ R.launch = function renderLaunch() {
   <tr><th scope="row">客户端模组</th><td>${cnt('main', 'client')}</td>${F ? `<td>${cnt('headless', 'client')}</td>` : ''}</tr>
   </tbody></table></div></section>
   <section aria-labelledby="h-todo"><div class="sec"><h2 id="h-todo">建议处理</h2><span class="dim">不影响启动</span></div>
-  <ul class="pan todo">${td.length ? td.map(x => `<li data-key="${esc(x.key)}"><span class="${x.w ? 'warn' : 'dim'}" style="display:grid">${ic(x.w ? 'warn' : 'download')}</span><div><b>${esc(x.n)}</b><small>${esc(x.d)}</small></div><span class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn sm" ${x.act}${attr('disabled', x.busy)}>${x.busy ? '<span class="spin"></span>' : ''}${esc(x.a)}</button>${x.x ? `<button type="button" class="icb bare" data-act="todo-x" data-v="${esc(x.key === 'rel' ? (D.releases || []).find(r => r.channel !== 'test')?.version : '')}" aria-label="不再提示" title="不再提示">${ic('x')}</button>` : ''}</span></li>`).join('') : `<li><span class="ok" style="display:grid">${ic('chk')}</span><span class="dim">没有需要处理的事项</span></li>`}</ul></section>
+  <ul class="pan todo">${td.length ? td.map(x => `<li data-key="${esc(x.key)}"><span class="${x.w ? 'warn' : 'dim'}" style="display:grid">${ic(x.w ? 'warn' : 'download')}</span><div><b>${esc(x.n)}</b><small>${esc(x.d)}</small></div><span class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn sm" ${x.act}${attr('disabled', x.busy)}>${x.busy ? '<span class="spin"></span>' : ''}${esc(x.a)}</button>${x.x ? `<button type="button" class="icb bare" ${x.x} aria-label="${x.xt || '不再提示'}" title="${x.xt || '不再提示'}">${ic('x')}</button>` : ''}</span></li>`).join('') : `<li><span class="ok" style="display:grid">${ic('chk')}</span><span class="dim">没有需要处理的事项</span></li>`}</ul></section>
   <section aria-labelledby="h-rec"><div class="sec"><h2 id="h-rec">最近安装</h2><button type="button" class="lnk end" data-act="go-his">全部记录</button></div>
   ${recents.length ? `<div class="pan tw"><table class="t rec"><tbody>${recents.map(h => `<tr data-key="${esc(h.key)}"><th scope="row" style="width:46%"><span class="nm"><b>${esc(h.n)}</b><span class="num">${esc(h.v)}</span></span></th><td style="width:32%" class="dim">${esc(h.e)}</td><td class="r num dim" style="width:22%">${esc(h.t)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="pan"><p class="dim" style="padding:14px 16px">还没有通过管理器安装的模组。</p></div>'}</section></div></div></div>`);
 };

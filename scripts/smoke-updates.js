@@ -1,6 +1,6 @@
 'use strict';
-// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 安装时关联 → 自动更新」，以及
-// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」，再核对磁盘上的结果。
+// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 升级 SPT 前的检查 → 安装时关联 → 自动更新」，以及
+// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来」，再核对磁盘上的结果。
 // 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
 //   npm run build:debug -- --no-bundle
@@ -38,6 +38,8 @@ function zip(file, entries) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(offset, 16);
   put(file, Buffer.concat([...parts, ...dir, end]));
 }
+const SAVE = '6a0000000000000000000a01', SAVE2 = '6b02d3f18a4e7c9912ab30de', PISTOL = '5448bd6b4bdc2dfc2f8b4569', MOD_ITEM = 'aaaaaaaaaaaaaaaaaaaaaaa1';
+const saveFile = (dir, id) => text(at(dir, 'SPT_Runtime', 'user', 'profiles', id + '.json'));
 function prepare() {
   put(at('game', 'SPT_Runtime', 'SPT.Server.exe'), '');
   put(at('game', 'SPT_Runtime', 'SPT_Data', 'configs', 'core.json'), '{"sptVersion":"4.1.5"}');
@@ -48,6 +50,18 @@ function prepare() {
   put(at('game', 'BepInEx', 'plugins', 'GhMod.dll'), dll('gh 1.0.0 https://github.com/somebody/GhMod'));
   for (const v of ['1.1.0', '1.2.0']) zip(at('downloads', `GhMod-${v}.zip`), [['BepInEx/plugins/GhMod.dll', dll('gh ' + v)]]);
   zip(at('inbox', 'Other-1.0.0.zip'), [['BepInEx/plugins/Other/Other.dll', dll('other 1.0.0')]]);
+  // 存档：一件找不到箱子的物品、一件没安装的模组物品；旧目录里另有一个
+  for (const [dir, ver, save] of [['game', '4.1.5', SAVE], ['old', '4.0.13', SAVE2]]) {
+    const db = at(dir, 'SPT_Runtime', 'SPT_Data', 'database'), n = i => i.toString(16).padStart(24, '0');
+    put(path.join(db, 'templates', 'items.json'), JSON.stringify(Object.fromEntries(['55d7217a4bdc2d86028b456d', '566abbc34bdc2d92178b4576', PISTOL].map(k => [k, {}]))));
+    put(path.join(db, 'templates', 'quests.json'), '{}'); put(path.join(db, 'templates', 'customization.json'), '{}');
+    put(path.join(db, 'traders', '54cb50c76803fa8b248b4571', 'base.json'), '{"loyaltyLevels":[1,2,3,4]}');
+    if (dir === 'old') { put(at(dir, 'SPT_Runtime', 'SPT.Server.exe'), ''); put(at(dir, 'SPT_Runtime', 'SPT_Data', 'configs', 'core.json'), '{"sptVersion":"4.0.13"}'); }
+    put(at(dir, 'SPT_Runtime', 'user', 'profiles', save + '.json'), JSON.stringify({ info: { id: save, username: 'secret-account', edition: 'Standard' }, spt: { version: ver, migrations: {} }, characters: { scav: {}, pmc: {
+      Info: { Nickname: dir === 'game' ? 'Kestrel' : 'Marlow', Side: 'Usec', Level: 9, Experience: 100 }, TradersInfo: {}, Quests: [], Hideout: { Areas: [] },
+      Inventory: { equipment: n(1), stash: n(2), items: [{ _id: n(1), _tpl: '55d7217a4bdc2d86028b456d' }, { _id: n(2), _tpl: '566abbc34bdc2d92178b4576' },
+        ...(dir === 'game' ? [{ _id: n(3), _tpl: MOD_ITEM, parentId: n(2), slotId: 'hideout' }, { _id: n(4), _tpl: PISTOL, parentId: n(3), slotId: 'main' }, { _id: n(5), _tpl: PISTOL, parentId: n(99), slotId: 'main' }] : [])] } } } }));
+  }
   put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
 }
 
@@ -98,6 +112,7 @@ async function connect(port) {
   return async body => {
     const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ')); }; ${body} })()`;
     const m = await new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); });
+    if (m.error) throw new Error(m.error.message);
     const bad = m.result?.exceptionDetails; if (bad) throw new Error(bad.exception?.description?.split('\n')[0] || bad.text);
     return m.result?.result?.value;
   };
@@ -113,6 +128,8 @@ function manifests() {
 const manifestOf = id => manifests().find(m => m.forgeId === id);
 
 async function run(js) {
+  // 刚启动时页面可能还会再加载一次，等它真的就绪
+  for (let i = 0; ; i++) { try { if (await js(`return document.readyState === 'complete' && !!D.state;`)) break; } catch (e) { if (i > 100) throw e; } await sleep(150); }
   await js(`await until(() => D.state && D.unified.length); go('mods'); await until(() => $('.mods .tn'));`);
 
   // 两个来源编号写法都要认：数字和字符串
@@ -135,6 +152,16 @@ async function run(js) {
   ok('前置已装上', plugin('HelperLib.dll').includes('helper 2.0.0'));
   ok('更新后有安装清单和来源', manifestOf(77)?.forgeVersion === '1.1.0', JSON.stringify(manifestOf(77)));
   ok('前置记着是谁需要的', String(manifestOf(6)?.depFor?.id) === '77', JSON.stringify(manifestOf(6)?.depFor));
+
+  // 升级 SPT 前的检查：只看，不动文件。官方版本列表不联网，直接给一个
+  const before = plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll');
+  const up = await js(`D.releases = [{ version: '5.0.0', channel: 'stable', notes: '', source: '' }]; openSpt(); await until(() => SG.st === 'ok' || SG.st === 'err'); if (SG.st === 'err') throw new Error(SG.err); await until(() => $('.dlg .sgr'));
+    const r = Object.fromEntries(sgRows().map(x => [x.it.name, [x.k, x.m.why, x.m.target?.version || '']])); const plan = JSON.parse(store.get('spt-mm.upPlan', '{}')); closeDlg(); store.set('spt-mm.upPlan', ''); return { r, target: plan.target, n: plan.items?.length };`);
+  const fate = name => Object.entries(up.r).find(([k]) => k.includes(name))?.[1].join();
+  ok('升级前检查：有适配新系列的版本', fate('Demo') === 'up,written,2.0.0', JSON.stringify(up));
+  ok('升级前检查：来源上只有旧系列的版本', fate('Helper') === 'no,other,', JSON.stringify(up));
+  ok('升级前检查：没关联的说不准', fate('GhMod') === 'ask,unlinked,', JSON.stringify(up));
+  ok('检查后存下清单，文件没有变', up.target === '5.0.0' && up.n === 3 && before === plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll'), JSON.stringify(up));
 
   // 拖入压缩包，在安装确认里关联并打开自动更新
   await js(`handleFiles([${JSON.stringify(at('inbox', 'Other-1.0.0.zip'))}]); (await until(() => $('.dlg [data-act=inst-link]'))).click(); await until(() => DLG.length === 2 && !LK.load);
@@ -178,7 +205,24 @@ async function run(js) {
   ok('没写适配版本的先问一句，确认后才装', /没有写 1\.2\.0 适配哪个 SPT/.test(sure) && plugin('GhMod.dll').includes('gh 1.2.0'), sure);
   await js(`MU.url = 'https://github.com/somebody/GhMod/releases/tag/v1.1.0'; await runUrl(true); await until(() => GT.g.st === 'ok'); if (getRel().tag !== 'v1.1.0') throw new Error('没有选中链接里的版本'); $('[data-act=gt-go]').click(); await until(() => LOGS.some(l => /GhMod.* 1\\.1\\.0 下载并安装完成/.test(l.m)), 30000);`);
   ok('粘贴发布页地址，装上选中的版本', plugin('GhMod.dll').includes('gh 1.1.0') && ghManifest()?.githubVersion === '1.1.0', JSON.stringify(ghManifest()));
+  // 存档：读取、检查、修复、换回修改前、从旧目录带过来
+  const save0 = saveFile('game', SAVE), old0 = saveFile('old', SAVE2);
+  const seen = await js(`go('save'); await until(() => /2 处需要处理/.test($('.svv')?.textContent)); return $('#scr-save').textContent.replace(/\\s+/g, ' ');`);
+  ok('读到存档并查出问题', /Kestrel/.test(seen) && /1 件物品找不到所在的箱子/.test(seen) && /来源不明的模组 留下的内容/.test(seen), seen);
+  ok('界面上没有账号名', !/secret-account/.test(seen));
+  const fixed = await js(`$('[data-act=sv-fix]').click(); (await until(() => { const b = $('.dlg [data-act=fx-go]'); return b && !b.disabled && b; })).click(); await until(() => FX.err || /修好了/.test($('.dlg').textContent)); return FX.err || $('.dlg').textContent;`);
+  const after = JSON.parse(saveFile('game', SAVE) || '{}');
+  ok('修好以后写回存档', /修好了/.test(fixed) && !JSON.stringify(after).includes(MOD_ITEM) && after.dialogues?.['59e7125688a45068a6249071']?.messages[0].items.data.length === 2, fixed);
+  await js(`$('.dlg [data-act=fx-undo]').click(); await until(() => !DLG.length && /2 处需要处理/.test($('.svv')?.textContent));`);
+  ok('换回修改前，和原来一字不差', saveFile('game', SAVE) === save0);
+  const moved = await js(`openBring('dir'); BR.dir = ${JSON.stringify(at('old'))}; brList(); (await until(() => { const b = $('.dlg [data-act=br-go]'); return BR.chk && !b.disabled && b; })).click(); await until(() => BR.err || /已经带过来/.test($('.dlg').textContent)); const t = BR.err || $('.dlg').textContent; closeDlg(); await until(() => SV.list.length === 2 && svCur().moved); return t;`);
+  ok('从旧目录带过来，旧存档没有变', /Marlow 已经带过来/.test(moved) && saveFile('game', SAVE2).includes('Marlow') && saveFile('old', SAVE2) === old0, moved);
+  const ai = await js(`const a = { save: 'Kestrel', why: '试试', ops: [{ op: 'set', path: '/characters/pmc/Info/Level', value: 10 }] }, t = AIT.get('edit_save'), p = await t.plan(a), d = (await AIT.get('read_save').run({ save: 'Kestrel', path: '/info' })).d; await t.run(a, p); return JSON.stringify([p.list, d]);`);
+  ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
+  // 切换过渡：这台电脑的 WebView2 支持就要真的用上；不支持时直接换
+  const soft = await js(`wake(); go('mods'); await until(() => !$('#scr-mods').hidden && !$('[data-vt]')); const out = []; for (const p of ['set', 'lib', 'save', 'mods']) { const t0 = performance.now(); go(p); const nav = $('#nav [aria-current]').dataset.go === p, vt = await until(() => $('#stage[data-vt=page]') || !APP.startViewTransition); await until(() => !$('.screen[data-page=' + p + ']').hidden); out.push([nav, !!vt, Math.round(performance.now() - t0)]); await until(() => !$('[data-vt]')); } return { can: !!APP.startViewTransition, ver: navigator.userAgent.match(/Edg\\/([\\d.]+)/)?.[1], out };`);
+  ok(`切换页面${soft.can ? '有过渡' : '直接换（WebView2 不支持过渡）'}，选中条马上跟上，最慢 ${Math.max(...soft.out.map(x => x[2]))} 毫秒换上新页面（WebView2 ${soft.ver}）`, soft.out.every(x => x[0] && x[1] && x[2] < 250), JSON.stringify(soft));
   ok('没有错误日志', !errors, errors);
 }
 

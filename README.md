@@ -10,16 +10,16 @@
 
 适用于 **Windows 10 / 11 x64**，主要支持 SPT 4.1.x，兼容 4.0.x。运行需要 WebView2，无需安装 Node.js 或 Rust。请自行准备正版《逃离塔科夫》。发布包不包含游戏文件、SPT 或第三方模组。
 
-| v2.23.0 | 适用场景 | 如何使用 |
+| v2.24.1 | 适用场景 | 如何使用 |
 | --- | --- | --- |
-| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SPTModManager-2.23.0-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
-| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SPTModManager-2.23.0-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
+| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.24.1/SPTModManager-2.24.1-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
+| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.24.1/SPTModManager-2.24.1-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
 
-从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/SHA256SUMS.txt) 核对下载内容。
+从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.24.1/SHA256SUMS.txt) 核对下载内容。
 
 ## 第一次使用
 
-可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.23.0/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
+可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.24.1/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
 
 1. 第一次打开时，「启动」页会提示还没有 SPT：已经装好的点「我已经装好了」，在本机查找或手动选择游戏目录；还没装的点「安装 SPT」跟随向导完成。
 2. 如果使用 Fika Headless，在「联机」页指定独立的 Fika 端目录，再在「启动」页打开「同时启动 Headless」。管理模组前请关闭游戏、服务端和启动器。
@@ -39,6 +39,12 @@
 「模组」页右上角的「检查更新」会列出适配当前 SPT 的新版本，可以逐个更新，也可以勾选后一起更新。只支持其他 SPT 系列的新版本会单独列出，不会装上去。
 
 从模组库安装的模组可以直接检查。自己下载或手动放进去的模组，先点开它，关联到 Forge 上对应的模组或作者的 GitHub 项目，之后就能一样检查和更新。GitHub 上没写适配哪个 SPT 的新版本会先问你，不会自动装。想让某个模组自动更新，打开它的「自动更新」开关即可。
+
+## 升级 SPT 和存档
+
+有新的 SPT 正式版时，启动页会提示一次，管理器不会自动升级。升级窗口先检查装着的模组和存档能不能继续用，每个模组怎么办由你决定，换到新版后照着清单装回来。
+
+「存档」页显示两端的存档，可以检查和修复会让服务端读不出来的问题，也可以把旧目录的存档带到新版。修改前自动备份，旧目录不会改动。
 
 ## 双端模组管理
 

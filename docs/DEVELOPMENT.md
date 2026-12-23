@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，以及汉化 / 联机 / 安装 SPT / 设置 / 上报问题；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -31,6 +31,9 @@
 | `source.rs` | 来源编号（Forge 的数字，或 `github:作者/项目#文件种类`）以及它在清单里的字段 |
 | `links.rs` | 已装模组和来源的关联：读取、修改、按模组开关自动更新 |
 | `updates.rs` | 版本号比较、检查适配当前 SPT 的新版本、更新、Forge 搜索与同名匹配；两种来源共用的部分在这里 |
+| `spt_upgrade.rs` | 升级 SPT 前的检查：`outlook` 按来源上写的适配版本判断模组升级后能用、要换新版、不能用还是说不准（纯函数）；只读取发布信息，不改文件 |
+| `savefile.rs` | 存档内容（纯函数）：概况、找模组留下的内容和结构问题、修复、前后核对、按路径查看和修改 |
+| `saves.rs` | 存档管理：列出、对照某个 SPT 检查、修复、从旧目录带过来、换算后核对；写入都经过 `profile_backup::replace` |
 | `mod_meta.rs` | 模组标签与说明译文的存储 |
 | `ai/` | AI 接入：`config.rs` 设置、`secret.rs` Key 加密（DPAPI）、`catalog.rs` 模型列表解析、`chat.rs` / `responses.rs` / `claude.rs` / `gemini.rs` 四种格式的请求与流式解析、`fix.rs` 按报错调整参数、`trim.rs` 上下文裁剪、`http.rs` 发送与 SSE、`chats.rs` 对话记录、`logs.rs` 脱敏日志 |
 | `procs.rs` | 进程识别与停止（Win32 原生） |
@@ -50,7 +53,16 @@
 - **界面渲染**：每页一个渲染函数 `R.页面名`，状态变了调用 `rerender('页面名')`，同一帧内的多次请求合并成一次，隐藏的页面不渲染。渲染函数生成 HTML 字符串，由 `core.js` 的 `morph()` 与现有 DOM 比对后只改有变化的节点（列表项按 `data-key` 对应，正在输入的输入框不会被改写），所以开关、选中条等元素会保留下来，CSS 过渡能连续播放。带 `data-ind` 的容器（导航、标签、分段按钮）渲染后写入 `--x/--y/--w/--h`，选中条据此滑动。
 - **事件**：按钮写 `data-act="动作名"`，由 `on('动作名', (el, e) => …)` 注册；输入框写 `data-bind="对象.字段"`（`data-input` 输入时触发，`data-change` 改变时触发，`data-enter` 回车时触发）。没有逐个元素绑定的监听器，重新渲染不会丢事件。
 - **弹窗与提示**：确认用 `ask()`（返回 `true / false`），多选一用 `choose()`，选目录用 `pickFolder()`，都不用系统的 `confirm` / `prompt`。弹窗可以叠加，打开时页面其余部分设为 `inert`，焦点限制在弹窗内，关闭后回到打开它的按钮；操作进行中（`busy()` 为真）时 Esc 和点空白处不会关闭。`log(文字, 级别)` 写日志并按天落盘，`err` 级别同时弹出带「查看日志」的提示。
-- **动效**：过渡时长用 `--t1`（0.12 秒）、`--t2`（0.18 秒）、`--t3`（0.24 秒）三档；首次操作前不播放过渡，避免启动时闪动；系统开启「减少动画」时全部关闭。
+- **动效**：过渡时长用 `--t1`（0.12 秒）、`--t2`（0.18 秒）、`--t3`（0.24 秒）三档；首次操作前不播放过渡，避免启动时闪动；系统开启「减少动画」时全部关闭。换内容时照这几条做，改完跑 `smooth.js`（见「界面预览」）：
+  - **不空一拍**：旧内容淡出的同时新内容淡入，前后都有的内容全程不变。不要给已经显示的区域加从全透明开始的动画，那样旧内容会先消失，看着就是闪一下。只有新冒出来的东西（弹窗、提示、菜单）才从透明开始。
+  - **用法**：改完状态，在 `rerender()` 之前调 `soft(种类, 方向)`。`side` 换详情，`list` 换筛选、排序和读取结果，`tab` 换页签，`dlg` 换弹窗里的页签，`load` 读取完成；换页面由 `go()` 自己处理，换外观由 `setLook()` 处理。方向大于 0 往后、小于 0 往前，新内容顺着挪 8 px，只有页面和页签用。
+  - **标出区域**：会换内容的列表外层写 `data-blend="list"`，详情外层写 `data-blend="side"`。这个元素本身要一直在，只换里面的内容；搜索框、筛选按钮放在它外面，选中条才能照常滑动。
+  - **先给反馈**：点下去选中条和按下效果马上出现，内容随后跟上。打字搜索不加过渡，结果立刻出来。
+  - **不挡操作**：过渡没放完就点，会立刻放完，再把这一下交给指针下面的按钮（`core.js` 的「切换过渡」一节）。调了 `soft()` 以后，新内容要晚一两帧才出现，要马上找新元素时用 `setTimeout(…, 80)`，不要用 `requestAnimationFrame`。
+  - **收尾不闪回**：淡化的动画要一直停在最后的样子（`app.css` 里 `::view-transition-old/new` 的 `animation-fill-mode:both`）。少了它，旧画面会在最后一帧整个闪回来。v2.24.0 就漏了这个。
+  - **文字前后一致**：开着 ClearType 时，浏览器在动画期间会把相关文字换成灰度平滑，放完再换回来，看着就是文字闪一下。所以 `.app` 写了 `will-change:transform`，文字始终用灰度平滑，不要去掉。
+  - **选中条**：换选项时滑过去，进入页面时直接就位。位置由 `syncInd()` 写在 `[data-ind]` 的 `style` 里，`morph()` 会替它留着。
+  - 底层是浏览器的 `Element.startViewTransition`。WebView2 太旧、不支持时直接换，功能不受影响。
 - **尺寸稳定**：切换选项时，没被操作的控件不能移动或变宽。写界面时照这几条做，改完跑 `STEADY()`（见「界面预览」）：
   - 下拉框用 `sel()`、分段按钮用 `seg()`，会按最长的选项和总数的位数留宽度；联网后才有选项的下拉框给 `sel()` 传固定宽度。选中后加粗的文字用 `lb()`，文字会变的按钮用 `hold(当前内容, [其他可能的文字])`。
   - 按钮里放 `<span class="spin"></span>` 时，加载圈盖在文字上，按钮不变宽；要和文字一起显示就写 `class="spin on"`。
@@ -82,6 +94,7 @@
   - **比较方法**（`profit`）：按物品编号比较；能堆叠的（子弹、钱）会拆开合并、换编号，按种类算净增减。始终满足「开局带入 + 收益 = 离局带出」。折旧算法和 SPT 的 `ItemHelper.GetItemQualityModifier` 一致。
   - **Scav 局**：物品在结算界面才提交，先记为等待（`Wait`），下一次保存后再算。
   - 数据变化时 `revision()` 加一，随 `procs` 返回，界面据此决定要不要重新读取。
+- **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -146,7 +159,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?rec=none`（没有存档，另有 old、err、new、one）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；新加切换时在文件开头的 `CASES` 里补一行。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -236,12 +249,14 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
 
-`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。
 
 ## 版本历史
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.24.1](changelog/v2.24.1.md) | 2026-12-23 | 修复切换界面时旧画面闪回一帧、文字粗细跳变；进入页面时选中条直接就位 |
+| [v2.24.0](changelog/v2.24.0.md) | 2026-12-23 | 升级 SPT 前检查模组和存档；新增「存档」页，可以检查、修复存档并从旧版带过来；切换改为交叉淡化；压缩包目录在「模组 → 压缩包」里更改 |
 | [v2.23.0](changelog/v2.23.0.md) | 2026-12-22 | 关联来源的搜索结果可以在浏览器打开 Forge 页面；更新模组前先检查会覆盖的其他模组文件，自动更新遇到冲突不安装；界面尺寸稳定，切换时不移位、不闪空 |
 | [v2.22.0](changelog/v2.22.0.md) | 2026-12-22 | 模组更新检查与自动更新（Forge 或 GitHub 来源）；安装前列出会覆盖的其他模组文件；设置页恢复档案备份；标签与分类、模组说明翻译、AI 助手（默认关闭） |
 | [v2.21.0](changelog/v2.21.0.md) | 2026-12-21 | 全新界面：导航减为启动、模组、模组库、汉化、联机、设置 6 项；模组页一张表管理两端，开关立即生效可撤销；界面内弹窗取代系统对话框，出错原因就地显示；统一的短过渡。删除 `@m3e/web` 组件库与 `build:ui`。只改前端 |

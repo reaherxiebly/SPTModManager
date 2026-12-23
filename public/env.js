@@ -79,7 +79,7 @@ async function loadLang() {
   rerender('lang');
 }
 const ltReset = () => { LT.kind = ''; LT.plan = null; LT.json = null; LT.jsonName = ''; LT.prog = ''; LT.err = ''; };
-on('lt-to', el => { if (LT.to === el.dataset.v) return; LT.to = el.dataset.v; ltReset(); rerender('lang'); loadLang(); });
+on('lt-to', el => { if (LT.to === el.dataset.v) return; LT.to = el.dataset.v; ltReset(); soft('list'); rerender('lang'); loadLang(); });
 on('lt-tw', el => { LT.tw = el.checked; });
 on('lt-official', async () => {
   if (LT.off) return;
@@ -195,7 +195,7 @@ R.lang = function renderLang() {
     <div class="ftr"><button type="button" class="btn pri" data-act="lt-apply"${attr('disabled', !p || LT.busy || !p.changed)}>${LT.busy ? '<span class="spin"></span>' : ''}备份并合并</button><button type="button" class="btn gho" data-act="lt-cancel">取消</button></div>`;
   const his = [...LT.his.map(h => ({ k: 'json', id: h.id, n: h.relativePath, s: h.source, c: 1, t: h.appliedAt, gone: !!h.restoredAt })), ...LT.chis.map(h => ({ k: 'pack', id: h.id, n: h.source, s: '', c: h.files, t: h.appliedAt, gone: !!h.restoredAt }))].sort((a, b) => String(b.t).localeCompare(String(a.t)));
   morph(el, `<header class="head"><h1>汉化</h1>${F ? `<div class="end"><span class="dim">安装到</span>${seg([['main', '主端'], ['headless', 'Fika 端']], LT.to, 'lt-to')}</div>` : ''}</header>
-  <div class="view"><div style="max-width:1080px">
+  <div class="view"><div data-blend="list" style="max-width:1080px">
   <section class="pan ln" style="margin-bottom:28px"><div style="flex:1 1 340px"><h2>SPT 官方中文语言库</h2><p class="dim">服务端和界面文字，来自官方仓库 SP-Tushonka/server-csharp。替换前自动备份。</p></div><label class="lbl">${tick(LT.tw, 'lt-tw', '', '同时安装繁体')}同时安装繁体</label><button type="button" class="btn" data-act="lt-official"${attr('disabled', LT.off)}>${LT.off ? '<span class="spin"></span>' : ''}安装或更新</button>${LT.offProg ? `<pre class="prog" style="flex-basis:100%">${esc(LT.offProg)}</pre>` : ''}</section>
   <section aria-labelledby="h-add" style="margin-bottom:28px"><div class="sec"><h2 id="h-add">添加社区汉化</h2><span class="dim">链接、压缩包、文件夹或 JSON 都可以</span><button type="button" class="lnk end" data-act="lib-lang">在模组库里找汉化</button></div>
   <div class="pan"><div class="intake"><input type="text" class="fld big" placeholder="粘贴链接，或选择下载好的文件" aria-label="汉化链接或文件" data-bind="LT.url" data-input="lt-url" value="${esc(LT.url)}" data-enter="lt-go"${attr('disabled', LT.busy)}><button type="button" class="btn" data-act="lt-pick"${attr('disabled', LT.busy)}>选择压缩包…</button><button type="button" class="btn" data-act="lt-json"${attr('disabled', LT.busy)}>选择 JSON…</button><button type="button" class="btn${LT.url ? ' pri' : ''}" data-act="lt-go"${attr('disabled', LT.busy || !LT.url.trim())}>${LT.busy && !LT.plan ? '<span class="spin"></span>' : ''}${goT}</button></div>
@@ -346,7 +346,7 @@ async function loadReleases(force) {
   SU.relLoad = true; rerender('setup');
   try {
     const r = await api('/api/spt/releases' + (force ? '?refresh=1' : ''));
-    SU.rels = r.releases || []; SU.sources = r.sources || {}; SU.warn = r.warning || '';
+    SU.rels = D.releases = r.releases || []; SU.sources = r.sources || {}; SU.warn = r.warning || '';
     if (r.runtimes) SU.rt = r.runtimes;
     if (!SU.rels.some(x => x.version === SU.rv)) SU.rv = relList()[0]?.version || '';
     if (force) log(`已加载 ${SU.rels.length} 个官方 SPT 版本（官方安装器清单 ${SU.sources.official?.count ?? 0} 个、GitHub 发布页 ${SU.sources.github?.count ?? 0} 个）`, r.offline || SU.warn ? 'warn' : 'ok');
@@ -389,6 +389,7 @@ async function afterSptInstalled(r) {
 on('su-installer', async el => {
   if (SU.busy) return;
   const launch = el.dataset.launch === '1';
+  if (launch && !await sptGate(newestRelease()?.version)) return;
   SU.busy = 'inst'; SU.prog = '正在下载官方 SPTInstaller.exe…（进度见底栏）'; rerender('setup');
   watchDownloads();
   try {
@@ -400,7 +401,7 @@ on('su-installer', async el => {
   } catch (e) { SU.prog = '下载官方安装器失败：' + e.message; log('下载官方 SPT 安装器失败：' + e.message, 'err'); }
   finally { SU.busy = ''; rerender('setup'); }
 });
-on('su-auto', el => downloadSpt(el.dataset.install === '1'));
+on('su-auto', async el => { const install = el.dataset.install === '1'; if (!install || await sptGate(SU.rv)) return downloadSpt(install); });
 async function downloadSpt(install) {
   if (SU.busy) return;
   if (install && (!SU.src.trim() || !SU.dst.trim())) { SU.prog = '先选好游戏来源和安装位置。'; rerender('setup'); return; }
@@ -474,7 +475,7 @@ R.setup = function renderSetup() {
   const newest = newestStable();
   morph(el, `<header class="head"><h1>安装 SPT</h1><span class="dim">装好后会自动设为主端，就可以启动游戏和管理模组</span><div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide">官方安装指南${ic('ext', 'width:13px;height:13px')}</button></div></header>
   <div class="view">
-  ${hasMain() ? `<div class="note info" style="margin-bottom:22px;max-width:1000px">${ic('info')}<div><b>已经设置了主端</b><p class="mono">${esc(D.state.mainPath)}${detected('main')?.sptVersion ? ' · SPT ' + esc(detected('main').sptVersion) : ''}</p></div><button type="button" class="btn sm" data-act="go" data-go="launch">回到启动</button></div>` : ''}
+  ${setupTop()}
   <section class="st now"><span class="n" aria-hidden="true">1</span><div><div class="sec"><h2>准备</h2>${t ? `<span class="dim">按 SPT ${esc(t.version)} 检查</span>` : ''}<button type="button" class="lnk end dim" data-act="su-reqs">各版本需要什么</button></div><ul class="pan need">
   ${rt ? rtRow('desktop', rt.desktop) + rtRow('aspnetcore', rt.aspnetcore) : `<li><span class="spin dim"></span><div class="dim">正在检查 .NET 运行库…</div><span></span></li>`}
   <li><input type="checkbox" class="ck" aria-label="正版游戏已更新"${attr('checked', SU.eft)} data-change="su-eft"><div><b>正版《逃离塔科夫》已更新到最新版</b><small>能正常进入游戏；安装期间关闭游戏和 BSG 启动器</small></div><span></span></li>
@@ -509,7 +510,7 @@ const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc:
 const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['upd', '模组更新'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['ai', 'AI'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
-  const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录', archiveDir: '选择模组压缩包目录' }[k];
+  const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录' }[k];
   const p = await pickFolder({ title, start: D.state?.[k] || '' });
   if (p) await saveConfig({ [k]: p }, '路径已保存：' + p);
 });
@@ -592,16 +593,15 @@ R.set = function renderSet() {
   const netT = SE.nb ? '<small>正在测试，最长约 15 秒</small>' : SE.nerr ? `<small class="bad">${esc(SE.nerr)}</small>` : net ? `<small>${net.results.map(x => `${esc(x.name)} ${x.ok ? `<span class="ok"><span class="num">${x.ms}</span> ms</span>` : `<span class="bad">${esc(x.error || '连接失败')}</span>`}`).join('，')}${gh && !gh.ok ? '。连不上 GitHub 时大部分 Forge 模组会下载失败，建议填写代理或镜像' : net.results.every(x => x.ok) ? '，可以正常下载' : ''}${net.mode ? `（测试方式：${esc(net.mode)}）` : ''}</small>` : `<small>当前：${!s.downloadProxy ? '跟随系统代理' : /^direct$/i.test(s.downloadProxy) ? '直连' : '代理 ' + esc(s.downloadProxy)}${s.githubMirror ? '，已设置镜像' : ''}</small>`;
   const rt = SU.rt;
   const lookSeg = (k, items) => `<div class="seg" data-ind role="group">${items.map(([v, t]) => `<button type="button" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${Look[k] === v}">${t}</button>`).join('')}</div>`;
-  const cur = d.m?.sptVersion, newest = (D.releases || SU.rels || []).find(r => r.channel !== 'test');
+  const cur = d.m?.sptVersion;
   morph(el, `<header class="head"><h1>设置</h1></header>
   <div class="view" id="setView"><div class="set"><nav class="toc" aria-label="设置分区">${TOC.map(([v, t]) => `<button type="button" data-act="set-toc" data-v="${v}"${SE.toc === v ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav><div>
   <section id="set-dir" aria-labelledby="h-dir"><h2 id="h-dir">目录</h2><div class="pan">
   <div class="opt"><div><b>主端</b><small>游戏和启动器从这里运行。${d.m?.sptVersion ? 'SPT <span class="num">' + esc(d.m.sptVersion) + '</span>' : s.mainPath ? '<span class="bad">目录无效</span>' : ''} ${buildTag(d.m)}</small></div><span class="mono wrap">${esc(s.mainPath || '未设置')}</span><button type="button" class="btn sm" data-act="set-dir" data-k="mainPath">更改…</button></div>
   ${F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off">清除</button></div>`
-    : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}
-  <div class="opt"><div><b>压缩包</b><small>下载的模组保存在这里</small></div><span class="mono wrap">${esc(s.archiveDir || '未设置')}</span><button type="button" class="btn sm" data-act="set-dir" data-k="archiveDir">更改…</button></div></div></section>
+    : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
-  <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${cur && newest && cmpVer(newest.version.split('.').map(Number), cur.split('.').map(Number)) > 0 ? `有新版本 <span class="num">${esc(newest.version)}</span>${seriesOf(newest.version) === seriesOf(cur) ? '，同系列内升级' : '，跨系列需要全新安装'}` : '安装新版本、换一个目录，或检查运行库'}</small></div><button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
+  <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${newSpt() ? '<button type="button" class="btn sm" data-act="sg-open">查看新版…</button>' : ''}<button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
   <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
   <section id="set-upd" aria-labelledby="h-upd"><h2 id="h-upd">模组更新</h2><div class="pan">
   <div class="opt"><div><b>启动时检查模组更新</b><small>只检查已经关联 Forge 或 GitHub 的模组，<span class="num">6</span> 小时内检查过就不再联网</small></div>${sw(String(s.checkModUpdates !== false), 'upd-start', '启动时检查模组更新')}</div>
@@ -635,7 +635,7 @@ R.set = function renderSet() {
     });
   }
 };
-ENTER.set = () => { if (!SU.rt) loadRuntimes(); loadBackups(); };
+ENTER.set = () => { loadReleasesForTip(); if (!SU.rt) loadRuntimes(); loadBackups(); };
 
 // ---------------- 上报问题 ----------------
 const RP_CATS = [['startup', '启动或闪退'], ['mods', '模组'], ['install', '安装 SPT'], ['fika', '联机'], ['download', '下载或网络'], ['localization', '汉化'], ['ui', '其他']];

@@ -1,0 +1,1113 @@
+//! 存档管理：列出存档、对照某个 SPT 检查、修复、从旧目录带过来、换算后核对。
+//!
+//! 内容怎么判断、怎么改在 `savefile.rs`；写入都经过 `profile_backup::replace`（服务端必须关闭、先备份）。
+//! 版本之间的格式换算由新版服务端第一次加载存档时自己做，这里只说明它会做什么、做完核对结果。
+
+use crate::compat::norm_ver;
+use crate::config::{load_config, require_project, Config};
+use crate::detect::{detect_project, server_disabled_rels, server_exe_base, server_mods_rel};
+use crate::error::{AppError, AppResult};
+use crate::paths::Paths;
+use crate::profile_backup::{self, profiles_dir};
+use crate::savefile::{self as sf, Catalog, Foreign, Kind, Summary};
+use serde::de::IgnoredAny;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// 档案再大也只有几十 MB，超过就不是档案了
+const MAX_SAVE: u64 = 200 << 20;
+/// 找模组编号时跳过太大的文件
+const MAX_SCAN: u64 = 80 << 20;
+
+fn new_id() -> String {
+    let secs = chrono::Utc::now().timestamp() as u32;
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    format!("{secs:08x}{}", &random[..16])
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| AppError::new(e.to_string()))?
+}
+
+// ---------------------------------------------------------------- 读取
+
+/// 旧目录里的档案：SPT 3.x 的服务端在游戏根目录，4.0 起在单独的目录里
+fn source_dir(root: &Path) -> Option<PathBuf> {
+    let old = root.join("user").join("profiles");
+    profiles_dir(root).or_else(|| old.is_dir().then_some(old))
+}
+
+struct Loaded {
+    profile: Value,
+    /// （大小, 修改时间）
+    stamp: (u64, i64),
+}
+
+fn stamp(path: &Path) -> std::io::Result<(u64, i64)> {
+    std::fs::metadata(path).map(|m| (m.len(), crate::install_tx::mtime_ms(&m)))
+}
+
+fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
+}
+
+fn load(path: &Path) -> AppResult<Loaded> {
+    let stamp = stamp(path).map_err(|e| AppError::new(format!("读不到存档：{e}")))?;
+    if stamp.0 > MAX_SAVE {
+        return Err(AppError::new("这个文件太大，不像是存档"));
+    }
+    let bytes = std::fs::read(path).map_err(|e| AppError::new(format!("读不到存档：{e}")))?;
+    let profile = parse(&bytes).map_err(|_| AppError::new("存档内容不完整，读不出来"))?;
+    if !profile.get("characters").is_some_and(Value::is_object) {
+        return Err(AppError::new("这个文件不是 SPT 存档"));
+    }
+    Ok(Loaded { profile, stamp })
+}
+
+fn save_path(dir: &Path, id: &str) -> AppResult<PathBuf> {
+    if !sf::is_id(id) {
+        return Err(AppError::new("存档编号不对"));
+    }
+    Ok(dir.join(format!("{id}.json")))
+}
+
+/// 存档的内容是哪个版本的写法。服务端换算以后，`spt.version` 要到玩家登录才更新，
+/// 所以还要看执行过的换算：名字以 400、410、500 结尾的，说明已经是那个版本的写法。
+fn version_of(profile: &Value) -> Option<[u32; 3]> {
+    let done = migration_names(profile).into_iter().filter_map(|name| {
+        if name.starts_with("311x") {
+            return Some([4, 0, 0]);
+        }
+        let digits = name.get(name.len().checked_sub(3)?..)?;
+        let n: u32 = digits.parse().ok().filter(|n| *n >= 400)?;
+        Some([n / 100, n / 10 % 10, n % 10])
+    });
+    done.chain(norm_ver(sf::spt_version(profile))).max()
+}
+
+fn version_text(profile: &Value) -> String {
+    version_of(profile).map(crate::compat::join).unwrap_or_default()
+}
+
+/// 一个目录里的全部存档，最近玩过的在前。读不出来的也列出来，方便用备份恢复。
+fn list_dir(dir: &Path, end: &str, moves: &Moves, root: &Path) -> Vec<Value> {
+    let mut out: Vec<(i64, Value)> = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_suffix(".json").filter(|id| sf::is_id(id)) else { continue };
+        let Ok(stamp) = stamp(&entry.path()) else { continue };
+        let mut row = json!({ "id": id, "file": name, "end": end, "size": stamp.0, "mtime": stamp.1 });
+        match load(&entry.path()) {
+            Ok(save) => {
+                let summary = sf::summarize(&save.profile);
+                row["version"] = json!(version_text(&save.profile));
+                row["ready"] = json!(sf::has_character(&save.profile));
+                row["mods"] = json!(save.profile.pointer("/spt/mods").and_then(Value::as_array).map(|m| {
+                    m.iter().filter_map(|m| m.get("name").and_then(Value::as_str)).collect::<Vec<_>>()
+                }));
+                if let Some(moved) = moves.get(&move_key(root, id)) {
+                    row["moved"] = moved.state(&save.profile, &summary, stamp.1);
+                }
+                row["summary"] = json!(summary);
+            }
+            Err(err) => row["error"] = json!(err.error),
+        }
+        out.push((stamp.1, row));
+    }
+    out.sort_by_key(|(at, _)| -at);
+    out.into_iter().map(|(_, row)| row).collect()
+}
+
+/// 两端（或 `dir` 指定的目录）里的存档。
+pub async fn list(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let moves = Moves::load(paths).await;
+    let config = load_config(paths).await;
+    let places: Vec<(String, PathBuf)> = match text(body, "dir") {
+        "" => ["main", "headless"]
+            .into_iter()
+            .filter_map(|which| require_project(&config, which).ok().map(|p| (p.id, PathBuf::from(p.path))))
+            .collect(),
+        dir => vec![(String::new(), PathBuf::from(dir))],
+    };
+    let asked = !text(body, "dir").is_empty();
+    blocking(move || {
+        let mut saves = Vec::new();
+        let mut found = false;
+        for (end, root) in places {
+            if let Some(dir) = source_dir(&root) {
+                found = true;
+                saves.extend(list_dir(&dir, &end, &moves, &root));
+            }
+        }
+        if asked && !found {
+            return Err(AppError::new("这里没有 SPT 服务端。请选装着旧版 SPT 的文件夹，里面要有 SPT_Runtime 或 SPT 目录"));
+        }
+        Ok(json!({ "saves": saves }))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- 对照用的数据
+
+/// 一份 SPT 自带的内容，以及它的服务端会不会某些处理。
+struct Base {
+    catalog: Catalog,
+    /// 每个商人最高几级
+    trader_max: HashMap<String, i64>,
+    /// 缺了模组时，服务端会把模组内容收起来，而不是拒绝读取（4.1.7、5.0.0 起）
+    parks: bool,
+    /// 服务端带着把旧进度换算到 5.0 的步骤
+    converts: bool,
+}
+
+/// 只要键，不要内容：物品和任务数据有几十 MB
+fn keys_of(path: &Path) -> AppResult<HashSet<String>> {
+    let bytes = std::fs::read(path).map_err(|e| AppError::new(format!("读不到 {}：{e}", path.display())))?;
+    let all: HashMap<String, IgnoredAny> =
+        serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+            .map_err(|e| AppError::new(format!("{} 的内容不对：{e}", path.display())))?;
+    Ok(all.into_keys().collect())
+}
+
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn load_base(root: &Path) -> AppResult<Arc<Base>> {
+    /// 读过的不再读，文件变了才重读
+    static CACHE: Mutex<Vec<(String, Arc<Base>)>> = Mutex::new(Vec::new());
+    let server = root.join(server_exe_base(root).ok_or_else(|| AppError::new("这个目录里没有 SPT 服务端"))?);
+    let db = server.join("SPT_Data").join("database");
+    let core = server.join("SPT_Data").join("configs").join("core.json");
+    let items = db.join("templates").join("items.json");
+    let key = format!("{}|{:?}|{:?}", crate::util::win_key(&items.to_string_lossy()), stamp(&items).ok(), stamp(&core).ok());
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, base)) = lock().iter().find(|(k, _)| *k == key) {
+        return Ok(base.clone());
+    }
+    let mut trader_max = HashMap::new();
+    for entry in std::fs::read_dir(db.join("traders")).map_err(|e| AppError::new(format!("读不到商人数据：{e}")))?.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if sf::is_id(&id) {
+            let levels = std::fs::read(entry.path().join("base.json"))
+                .ok()
+                .and_then(|b| parse(&b).ok())
+                .and_then(|v| v.get("loyaltyLevels").and_then(Value::as_array).map(|l| l.len() as i64));
+            trader_max.insert(id, levels.unwrap_or(1));
+        }
+    }
+    let dll = std::fs::read_dir(&server)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            name.starts_with("spt") && name.ends_with(".server.core.dll")
+        })
+        .and_then(|p| std::fs::read(p).ok())
+        .unwrap_or_default();
+    let base = Arc::new(Base {
+        catalog: Catalog {
+            items: keys_of(&items)?,
+            quests: keys_of(&db.join("templates").join("quests.json"))?,
+            customization: keys_of(&db.join("templates").join("customization.json"))?,
+            traders: trader_max.keys().cloned().collect(),
+        },
+        trader_max,
+        parks: holds(&dll, b"DisabledModdedContentService")
+            || std::fs::read(&core).is_ok_and(|b| holds(&b, b"purgeDisabledModdedContent")),
+        converts: holds(&dll, b"ConvertLegacyProgress"),
+    });
+    let mut cache = lock();
+    cache.truncate(3);
+    cache.insert(0, (key, base.clone()));
+    Ok(base)
+}
+
+/// 文件里出现的 24 位编号中，有哪些是 `wanted` 里的。DLL 里的文字是 UTF-16，两种写法都找
+fn ids_in(bytes: &[u8], wanted: &HashSet<String>, found: &mut HashSet<String>) {
+    let mut take = |run: &mut Vec<u8>| {
+        if run.len() == 24 {
+            let id = String::from_utf8_lossy(run).to_lowercase();
+            if wanted.contains(&id) {
+                found.insert(id);
+            }
+        }
+        run.clear();
+    };
+    let mut run = Vec::new();
+    for b in bytes {
+        if b.is_ascii_hexdigit() { run.push(*b) } else { take(&mut run) }
+    }
+    take(&mut run);
+    for start in [0, 1] {
+        for [low, high] in bytes.get(start..).unwrap_or_default().as_chunks::<2>().0 {
+            if *high == 0 && low.is_ascii_hexdigit() { run.push(*low) } else { take(&mut run) }
+        }
+        take(&mut run);
+    }
+}
+
+#[derive(Clone)]
+struct Owner {
+    /// 服务端模组的文件夹名
+    key: String,
+    enabled: bool,
+}
+
+/// 在一个目录的服务端模组里找这些编号是谁加的。开着的优先。
+fn owners(root: &Path, wanted: &HashSet<String>) -> (HashMap<String, Owner>, bool) {
+    let mut out: HashMap<String, Owner> = HashMap::new();
+    let Some(base) = server_exe_base(root) else { return (out, false) };
+    let mut any = false;
+    let dirs = std::iter::once((server_mods_rel(base), true)).chain(server_disabled_rels(base).into_iter().map(|d| (d, false)));
+    for (rel, enabled) in dirs {
+        for entry in std::fs::read_dir(root.join(rel)).into_iter().flatten().flatten() {
+            any |= enabled;
+            let left: HashSet<String> = wanted.iter().filter(|id| !out.contains_key(*id)).cloned().collect();
+            if left.is_empty() {
+                continue;
+            }
+            let mut found = HashSet::new();
+            for file in walkdir::WalkDir::new(entry.path()).follow_links(true).max_depth(12).into_iter().flatten() {
+                let name = file.file_name().to_string_lossy().to_lowercase();
+                let known = [".json", ".jsonc", ".json5", ".dll", ".js", ".ts", ".cs", ".yaml", ".yml", ".txt"];
+                if file.file_type().is_file()
+                    && known.iter().any(|ext| name.ends_with(ext))
+                    && file.metadata().is_ok_and(|m| m.len() <= MAX_SCAN)
+                {
+                    if let Ok(bytes) = std::fs::read(file.path()) {
+                        ids_in(&bytes, &left, &mut found);
+                    }
+                }
+            }
+            let key = entry.file_name().to_string_lossy().to_string();
+            out.extend(found.into_iter().map(|id| (id, Owner { key: key.clone(), enabled })));
+        }
+    }
+    (out, any)
+}
+
+// ---------------------------------------------------------------- 检查
+
+/// 从 `from` 到 `to`，新版服务端第一次加载时会做的换算（官方自带，不用我们改）
+fn conversions(from: [u32; 3], to: [u32; 3]) -> Vec<(&'static str, &'static str)> {
+    let crosses = |at: [u32; 3]| from < at && to >= at;
+    let mut out = Vec::new();
+    if crosses([4, 0, 0]) {
+        out.push(("服装、语音和藏身处装修换成新的写法", "身上的衣服换回默认，买过的还在，可以重新换上。"));
+        out.push(("整理保险、生产和统计记录", "时间和数量换成新版要求的写法，内容不变。"));
+    }
+    if crosses([4, 1, 0]) {
+        out.push(("补齐威望记录", "已经达到的威望补上对应的记录。"));
+    }
+    if crosses([5, 0, 0]) {
+        out.push(("经验换算到新版的等级表", "每一级需要的经验变了。换算后等级和这一级的进度不变。"));
+        out.push(("商人好感按新版任务重算", "按完成过的任务重新计算好感，再定商人等级。"));
+        out.push(("补上新版才有的内容", "通行证、剧情结局和地图解锁记录，从零开始。"));
+        out.push(("任务物品移到单独的任务仓库", "新版把任务物品和普通物品分开放。"));
+    }
+    out
+}
+
+/// 检查结果里一个模组留下的内容
+#[derive(Default)]
+struct Group {
+    key: String,
+    /// on 装着并开着 | off 装着但关了 | park 服务端会收起来 | none 没有安装 | maybe 认不出来源
+    state: &'static str,
+    ids: Vec<String>,
+    counts: BTreeMap<Kind, usize>,
+    blocking: bool,
+}
+
+struct Target {
+    root: PathBuf,
+    version: [u32; 3],
+    /// 还没装，只知道版本号；内容对照用 `root` 的数据
+    planned: bool,
+}
+
+struct Report {
+    json: Value,
+    groups: Vec<Group>,
+    issues: Vec<sf::Issue>,
+    /// 完全不能用的原因
+    stop: Option<&'static str>,
+}
+
+/// 按版本能不能带过去；能的话返回 `None`
+fn version_stop(from: [u32; 3], target: &Target, converts: bool) -> Option<&'static str> {
+    let minor = |v: [u32; 3]| [v[0], v[1]];
+    if from == [0, 0, 0] {
+        Some("unknown")
+    } else if from < [3, 10, 0] {
+        Some("old")
+    } else if minor(from) > minor(target.version) {
+        Some("newer")
+    } else if from < [5, 0, 0] && target.version >= [5, 0, 0] && !target.planned && !converts {
+        // 早期的 5.0 测试版不会换算旧进度，直接用会丢等级
+        Some("early")
+    } else {
+        None
+    }
+}
+
+/// `hints`：另外几个目录，只用来认模组的名字
+fn inspect(profile: &Value, target: &Target, base: &Base, hints: &[PathBuf]) -> Report {
+    let from = version_of(profile).unwrap_or_default();
+    let stop = version_stop(from, target, base.converts);
+    let foreign = sf::foreign(profile, &base.catalog);
+    let wanted: HashSet<String> = foreign.iter().map(|f| f.id.clone()).collect();
+    let cross = [from[0], from[1]] != [target.version[0], target.version[1]];
+    let parks = if target.planned { target.version >= [4, 1, 7] } else { base.parks };
+
+    let mut known: HashMap<String, Owner> = HashMap::new();
+    let mut any_mods = false;
+    if !wanted.is_empty() {
+        let (here, any) = owners(&target.root, &wanted);
+        any_mods = any;
+        known = here;
+        for root in hints {
+            let left: HashSet<String> = wanted.iter().filter(|id| !known.contains_key(*id)).cloned().collect();
+            if left.is_empty() {
+                break;
+            }
+            // 别的目录里装着不算，只借它的名字
+            known.extend(owners(root, &left).0.into_iter().map(|(id, o)| (id, Owner { key: o.key, enabled: false })));
+        }
+    }
+    let here_disabled: HashSet<String> = server_exe_base(&target.root)
+        .into_iter()
+        .flat_map(server_disabled_rels)
+        .flat_map(|rel| std::fs::read_dir(target.root.join(rel)).into_iter().flatten().flatten())
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    for Foreign { id, kind, count, blocking } in foreign {
+        let owner = known.get(&id);
+        let key = owner.map(|o| o.key.clone()).unwrap_or_default();
+        let group = groups.entry(key.to_lowercase()).or_insert_with(|| Group { key, state: "none", ..Default::default() });
+        group.state = match owner {
+            // 新版还没装：现在的模组多半要换新版，装好之前服务端先收起来
+            _ if target.planned && cross && parks => "park",
+            Some(o) if o.enabled && !(target.planned && cross) => "on",
+            _ if parks => "park",
+            Some(_) if here_disabled.contains(&group.key.to_lowercase()) => "off",
+            Some(_) => "none",
+            // 有的模组运行时才算出编号，文件里找不到；装着模组时不能断定它没装
+            None if any_mods && !target.planned => "maybe",
+            None => "none",
+        };
+        group.ids.push(id);
+        *group.counts.entry(kind).or_default() += count;
+        group.blocking |= blocking;
+    }
+    let groups: Vec<Group> = groups.into_values().collect();
+    let issues = sf::issues(profile);
+    let stuck = groups.iter().filter(|g| g.blocking && matches!(g.state, "none" | "off")).count();
+    let need = issues.len() + stuck;
+    let auto: Vec<Value> =
+        if stop.is_some() { Vec::new() } else { conversions(from, target.version).into_iter().map(|(n, d)| json!({ "name": n, "detail": d })).collect() };
+    let mods: Vec<Value> = groups
+        .iter()
+        .map(|g| {
+            let n = |k: Kind| g.counts.get(&k).copied().unwrap_or(0);
+            json!({
+                "key": g.key, "state": g.state, "blocking": g.blocking, "stuck": g.blocking && matches!(g.state, "none" | "off"),
+                "items": n(Kind::Item), "suites": n(Kind::Suite).max(n(Kind::Worn).min(1)),
+                "traders": g.ids.iter().filter(|id| profile.pointer("/characters/pmc/TradersInfo").is_some_and(|t| t.get(id.as_str()).is_some())).count(),
+                "quests": n(Kind::Quest),
+            })
+        })
+        .collect();
+    let json = json!({
+        "from": crate::compat::join(from), "version": crate::compat::join(target.version), "planned": target.planned,
+        "cross": cross, "parks": parks, "stop": stop, "need": need, "issues": issues, "mods": mods, "auto": auto,
+        "ready": sf::has_character(profile),
+        "traderMax": base.trader_max,
+    });
+    Report { json, groups, issues, stop }
+}
+
+fn text<'a>(body: &'a Value, key: &str) -> &'a str {
+    body.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// 存档放在哪：{ end } 是主端 / Fika 端，{ dir } 是别的目录
+fn source_root(config: &Config, body: &Value) -> AppResult<PathBuf> {
+    match text(body, "dir") {
+        "" => Ok(PathBuf::from(require_project(config, end_of(body))?.path)),
+        dir => Ok(PathBuf::from(dir)),
+    }
+}
+
+fn end_of(body: &Value) -> &str {
+    match text(body, "end") {
+        "" => "main",
+        end => end,
+    }
+}
+
+fn source_file(root: &Path, id: &str) -> AppResult<PathBuf> {
+    save_path(&source_dir(root).ok_or_else(|| AppError::new("这个目录里没有存档"))?, id)
+}
+
+/// 对照哪个 SPT：默认是存档所在的端；`target` 是另一端；`version` 是还没安装的版本
+async fn target_of(config: &Config, body: &Value, root: &Path) -> AppResult<Target> {
+    if let Some(version) = norm_ver(text(body, "version")) {
+        return Ok(Target { root: root.to_path_buf(), version, planned: true });
+    }
+    let root = match text(body, "target") {
+        "" => root.to_path_buf(),
+        which => PathBuf::from(require_project(config, which)?.path),
+    };
+    let found = detect_project(&root.to_string_lossy()).await.spt_version;
+    let version = norm_ver(&found).ok_or_else(|| AppError::new("认不出这个目录的 SPT 版本，没法对照"))?;
+    Ok(Target { root, version, planned: false })
+}
+
+fn hint_roots(config: &Config, root: &Path) -> Vec<PathBuf> {
+    ["main", "headless"]
+        .into_iter()
+        .filter_map(|w| require_project(config, w).ok())
+        .map(|p| PathBuf::from(p.path))
+        .chain(std::iter::once(root.to_path_buf()))
+        .collect()
+}
+
+/// 检查一个存档。body 为 { id, end | dir, target?, version? }。只读取，不改动任何文件。
+pub async fn check(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let root = source_root(&config, body)?;
+    let file = source_file(&root, text(body, "id"))?;
+    let target = target_of(&config, body, &root).await?;
+    let hints = hint_roots(&config, &root);
+    blocking(move || {
+        let save = load(&file)?;
+        let base = load_base(&target.root)?;
+        Ok(inspect(&save.profile, &target, &base, &hints).json)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- 修复与带过来
+
+/// 用户选了移出的模组 → 要移出的编号。没选、但会让服务端拒绝读取的，返回它们的名字
+fn chosen(report: &Report, body: &Value) -> (HashSet<String>, Vec<String>) {
+    let out: HashSet<String> =
+        body.get("out").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_lowercase).collect();
+    let (mut ids, mut left) = (HashSet::new(), Vec::new());
+    for group in &report.groups {
+        if out.contains(&group.key.to_lowercase()) && group.state != "on" {
+            ids.extend(group.ids.iter().cloned());
+        } else if group.blocking && matches!(group.state, "none" | "off") {
+            left.push(if group.key.is_empty() { "来源不明的模组".to_string() } else { group.key.clone() });
+        }
+    }
+    (ids, left)
+}
+
+struct Fixed {
+    data: Vec<u8>,
+    before: Summary,
+    after: Summary,
+    done: sf::Repair,
+    left: Vec<String>,
+}
+
+/// 在内存里改好并核对；有任何对不上就报错，不写文件
+fn fix_in_memory(profile: &Value, report: &Report, base: &Base, body: &Value) -> AppResult<Fixed> {
+    let (ids, left) = chosen(report, body);
+    let before = sf::summarize(profile);
+    let mut fixed = profile.clone();
+    let now = chrono::Utc::now().timestamp();
+    let done = sf::repair(&mut fixed, &base.catalog, &ids, !report.issues.is_empty(), now, &mut new_id);
+    let after = sf::summarize(&fixed);
+    sf::verify(&before, &after, &done)?;
+    if !sf::issues(&fixed).is_empty() || sf::foreign(&fixed, &base.catalog).iter().any(|f| f.blocking && ids.contains(&f.id)) {
+        return Err(AppError::new("有的内容没能处理干净，没有写入，原来的存档没有变。可以让 AI 帮忙看看"));
+    }
+    let data = serde_json::to_vec(&fixed)?;
+    Ok(Fixed { data, before, after, done, left })
+}
+
+/// 移出的内容写在备份旁边，以后查得到
+async fn keep_removed(backup: Option<&profile_backup::Snapshot>, id: &str, removed: &[Value]) {
+    if let (Some(backup), false) = (backup, removed.is_empty()) {
+        let file = backup.dir.join(format!("{id}.removed.txt"));
+        if let Err(err) = crate::util::write_json(&file, &json!({ "removed": removed })).await {
+            crate::applog::warn("saves", format!("移出的内容没能另存：{}", err.error));
+        }
+    }
+}
+
+fn backup_id(backup: Option<&profile_backup::Snapshot>) -> Value {
+    json!(backup.and_then(|b| b.dir.file_name()).map(|n| n.to_string_lossy().to_string()))
+}
+
+/// 修复一个存档。body 为 { id, end, out: [模组文件夹名] }。
+pub async fn fix(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let project = require_project(&config, end_of(body))?;
+    let root = PathBuf::from(&project.path);
+    let id = text(body, "id").to_string();
+    let file = source_file(&root, &id)?;
+    let target = target_of(&config, &json!({}), &root).await?;
+    let hints = hint_roots(&config, &root);
+    let ask = body.clone();
+    let (stamp, fixed) = blocking(move || {
+        let save = load(&file)?;
+        let base = load_base(&target.root)?;
+        let report = inspect(&save.profile, &target, &base, &hints);
+        let fixed = fix_in_memory(&save.profile, &report, &base, &ask)?;
+        Ok((save.stamp, fixed))
+    })
+    .await?;
+    let backup =
+        profile_backup::replace(paths, &project.id, &root, &format!("{id}.json"), Some(stamp), &fixed.data, "修复存档前").await?;
+    keep_removed(backup.as_ref(), &id, &fixed.done.removed).await;
+    Ok(json!({
+        "before": fixed.before, "after": fixed.after, "itemsOut": fixed.done.items_out, "mailed": fixed.done.mailed,
+        "left": fixed.left, "backup": backup_id(backup.as_ref()),
+    }))
+}
+
+/// 从旧目录把存档带到某一端。body 为 { id, dir | end, target, out, overwrite }。旧目录只读取。
+pub async fn bring(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let from = source_root(&config, body)?;
+    let project = require_project(&config, match text(body, "target") { "" => "main", t => t })?;
+    let root = PathBuf::from(&project.path);
+    if crate::util::same_location(&from, &root) {
+        return Err(AppError::new("存档已经在这个目录里了"));
+    }
+    let id = text(body, "id").to_string();
+    let file = source_file(&from, &id)?;
+    let dir = profiles_dir(&root).ok_or_else(|| AppError::new("新的目录里没有 SPT 服务端"))?;
+    let there = save_path(&dir, &id)?;
+    let existing = stamp(&there).ok();
+    if existing.is_some() && body.get("overwrite").and_then(Value::as_bool) != Some(true) {
+        return Err(AppError { status: Some(409), ..AppError::new("那边已经有同一个存档") });
+    }
+    let target = target_of(&config, &json!({}), &root).await?;
+    let hints = hint_roots(&config, &from);
+    let ask = body.clone();
+    let source = from.clone();
+    let (fixed, version, migrations) = blocking(move || {
+        let save = load(&file)?;
+        let base = load_base(&target.root)?;
+        let report = inspect(&save.profile, &target, &base, &hints);
+        if let Some(stop) = report.stop {
+            return Err(AppError::new(stop_text(stop)));
+        }
+        let fixed = fix_in_memory(&save.profile, &report, &base, &ask)?;
+        if !fixed.left.is_empty() {
+            return Err(AppError::new(format!("{} 在新目录里没有安装，服务端会拒绝读取这个存档。先决定怎么处理它留下的内容", fixed.left.join("、"))));
+        }
+        let migrations = migration_names(&save.profile);
+        Ok((fixed, version_text(&save.profile), migrations))
+    })
+    .await?;
+    let backup =
+        profile_backup::replace(paths, &project.id, &root, &format!("{id}.json"), existing, &fixed.data, "带入旧版存档前").await?;
+    keep_removed(backup.as_ref(), &id, &fixed.done.removed).await;
+    let to = norm_ver(&detect_project(&project.path).await.spt_version).unwrap_or_default();
+    let cross = norm_ver(&version).map(|v| [v[0], v[1]]) != Some([to[0], to[1]]);
+    let written = stamp(&there).map_or(0, |s| s.1);
+    let mut moves = Moves::load(paths).await;
+    moves.0.insert(
+        move_key(&root, &id),
+        Move { at: crate::util::now_iso(), from: source.to_string_lossy().to_string(), version, to: crate::compat::join(to), written, cross, migrations, before: fixed.after.clone() },
+    );
+    moves.save(paths).await?;
+    Ok(json!({ "before": fixed.before, "after": fixed.after, "itemsOut": fixed.done.items_out, "mailed": fixed.done.mailed, "cross": cross }))
+}
+
+fn stop_text(stop: &str) -> &'static str {
+    match stop {
+        "old" => "这个存档来自 SPT 3.10 以前的版本，新版服务端不会换算，没法直接带过来",
+        "newer" => "这个存档来自更新的 SPT，不能带回旧版",
+        "early" => "这个 5.0 版本还不会换算旧存档的等级和商人好感。先把它更新到更新的构建，再带存档过来",
+        _ => "认不出这个存档来自哪个 SPT 版本",
+    }
+}
+
+// ---------------------------------------------------------------- 带过来以后的核对
+
+/// 一次「从旧版带过来」的记录，等服务端换算完用来核对
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Move {
+    at: String,
+    from: String,
+    version: String,
+    to: String,
+    /// 带过来时文件的修改时间
+    written: i64,
+    /// 跨了系列，要等服务端换算
+    cross: bool,
+    /// 带过来时已有的换算记录
+    migrations: Vec<String>,
+    before: Summary,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Moves(BTreeMap<String, Move>);
+
+fn move_key(root: &Path, id: &str) -> String {
+    format!("{}|{id}", crate::util::win_key(&root.to_string_lossy()))
+}
+
+fn migration_names(profile: &Value) -> Vec<String> {
+    profile.pointer("/spt/migrations").and_then(Value::as_object).map_or(Vec::new(), |m| m.keys().cloned().collect())
+}
+
+impl Move {
+    fn state(&self, profile: &Value, after: &Summary, mtime: i64) -> Value {
+        let converted = !self.cross
+            || version_of(profile).map(|v| [v[0], v[1]]) != norm_ver(&self.version).map(|v| [v[0], v[1]])
+            || migration_names(profile).iter().any(|m| !self.migrations.contains(m))
+            // 4.0 到 4.1 可能没有要换算的，服务端保存过就算；到 5.0 一定有换算记录
+            || (norm_ver(&self.to) < Some([5, 0, 0]) && mtime != self.written);
+        let b = &self.before;
+        // 开始玩以后数字本来就会变，只看有没有变少
+        let fine = after.level >= b.level && after.quests_done >= b.quests_done && after.hideout_levels >= b.hideout_levels && after.achievements >= b.achievements;
+        json!({ "state": if converted { "done" } else { "wait" }, "fine": fine, "from": self.from, "version": self.version, "at": self.at, "before": b, "after": after })
+    }
+}
+
+impl Moves {
+    fn path(paths: &Paths) -> PathBuf {
+        paths.data_dir.join("save-moves.json")
+    }
+    async fn load(paths: &Paths) -> Self {
+        Moves(crate::util::load_json(&Self::path(paths), "存档搬移记录").await.unwrap_or_default())
+    }
+    async fn save(&self, paths: &Paths) -> AppResult<()> {
+        crate::util::write_json_atomic(Self::path(paths), &serde_json::to_value(&self.0)?).await
+    }
+    fn get(&self, key: &str) -> Option<&Move> {
+        self.0.get(key)
+    }
+}
+
+/// 核对过了，不再显示。body 为 { id, end }。
+pub async fn forget_move(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let mut moves = Moves::load(paths).await;
+    if moves.0.remove(&move_key(&source_root(&config, body)?, text(body, "id"))).is_some() {
+        moves.save(paths).await?;
+    }
+    Ok(json!({ "ok": true }))
+}
+
+/// 手动备份某一端的存档。
+pub async fn backup(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let project = require_project(&config, end_of(body))?;
+    let snap = profile_backup::backup_profiles(paths, &project.id, Path::new(&project.path), "手动备份")
+        .await?
+        .ok_or_else(|| AppError::new("这一端还没有存档"))?;
+    Ok(json!({ "files": snap.count, "reused": snap.reused, "path": snap.dir.to_string_lossy() }))
+}
+
+/// 存档所在的文件夹，给「打开位置」用。
+pub async fn folder(paths: &Paths, body: &Value) -> AppResult<PathBuf> {
+    let config = load_config(paths).await;
+    source_dir(&source_root(&config, body)?).filter(|d| d.is_dir()).ok_or_else(|| AppError::new("还没有存档文件夹"))
+}
+
+// ---------------------------------------------------------------- 给 AI 用的查看和修改
+
+/// 编号对应的中文名：物品、任务、商人
+fn names(root: &Path) -> HashMap<String, String> {
+    let Some(base) = server_exe_base(root) else { return HashMap::new() };
+    let file = root.join(base).join(r"SPT_Data\database\locales\global\ch.json");
+    let all: HashMap<String, Value> =
+        std::fs::read(file).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()).unwrap_or_default();
+    all.into_iter()
+        .filter_map(|(k, v)| {
+            let (id, what) = k.split_once(' ')?;
+            (sf::is_id(id) && matches!(what, "Name" | "name" | "Nickname")).then(|| Some((id.to_string(), v.as_str()?.to_string())))?
+        })
+        .collect()
+}
+
+/// 看存档里的一块。body 为 { id, end, path, find }。
+/// `path` 是 JSON 指针，空的时候看整体结构；`find` 按名称或编号查物品、任务、商人在存档里的位置。
+pub async fn peek(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let root = source_root(&config, body)?;
+    let file = source_file(&root, text(body, "id"))?;
+    let (path, find) = (text(body, "path").to_string(), text(body, "find").trim().to_lowercase());
+    blocking(move || {
+        let mut profile = load(&file)?.profile;
+        sf::redact(&mut profile);
+        if !find.is_empty() {
+            let names = names(&root);
+            let ids: HashMap<&str, &str> = names
+                .iter()
+                .filter(|(id, name)| **id == find || name.to_lowercase().contains(&find))
+                .map(|(id, name)| (id.as_str(), name.as_str()))
+                .collect();
+            let mut hits = Vec::new();
+            for (at, key) in [("/characters/pmc/Inventory/items", "_tpl"), ("/characters/pmc/Quests", "qid")] {
+                for (i, v) in profile.pointer(at).and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    let id = text(v, key);
+                    if ids.contains_key(id) || id == find || text(v, "_id") == find {
+                        hits.push(json!({ "path": format!("{at}/{i}"), "name": names.get(id), "value": v }));
+                    }
+                }
+            }
+            for (id, v) in profile.pointer("/characters/pmc/TradersInfo").and_then(Value::as_object).into_iter().flatten() {
+                if ids.contains_key(id.as_str()) || *id == find {
+                    hits.push(json!({ "path": format!("/characters/pmc/TradersInfo/{id}"), "name": names.get(id), "value": v }));
+                }
+            }
+            let total = hits.len();
+            hits.truncate(40);
+            let known: Vec<Value> = ids.iter().take(30).map(|(id, name)| json!({ "id": id, "name": name })).collect();
+            return Ok(json!({ "total": total, "hits": hits, "ids": known }));
+        }
+        let value = profile.pointer(&path).ok_or_else(|| AppError::new(format!("存档里没有 {path}")))?;
+        // 深的写不下就少展开一层
+        for (depth, keep) in [(6, 60), (4, 40), (3, 25), (2, 15), (1, 15)] {
+            let shown = sf::outline(value, depth, keep);
+            if serde_json::to_string(&shown)?.len() <= 16_000 || depth == 1 {
+                return Ok(json!({ "path": path, "value": shown }));
+            }
+        }
+        unreachable!("最后一档一定返回")
+    })
+    .await
+}
+
+/// 按路径修改存档。body 为 { id, end, ops, dry }；`dry` 只算出会改成什么样，不写入。
+pub async fn edit(paths: &Paths, body: &Value) -> AppResult<Value> {
+    let config = load_config(paths).await;
+    let project = require_project(&config, end_of(body))?;
+    let root = PathBuf::from(&project.path);
+    let id = text(body, "id").to_string();
+    let file = source_file(&root, &id)?;
+    let ops: Vec<Value> = body.get("ops").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (stamp, data, changes) = blocking(move || {
+        let save = load(&file)?;
+        let mut profile = save.profile;
+        let base = load_base(&root)?;
+        let trouble = |p: &Value| -> usize { sf::issues(p).iter().map(|i| i.count).sum() };
+        let strange = |p: &Value| -> HashSet<String> { sf::foreign(p, &base.catalog).into_iter().map(|f| f.id).collect() };
+        let (old_trouble, old_strange) = (trouble(&profile), strange(&profile));
+        let changes = sf::edit(&mut profile, &ops)?;
+        if trouble(&profile) > old_trouble {
+            return Err(AppError::new("这样改会让物品找不到所在的箱子或编号重复，没有写入"));
+        }
+        if let Some(id) = strange(&profile).difference(&old_strange).next() {
+            return Err(AppError::new(format!("{id} 在这个 SPT 里不存在，写进去服务端会拒绝读取，没有写入")));
+        }
+        Ok((save.stamp, serde_json::to_vec(&profile)?, changes))
+    })
+    .await?;
+    if body.get("dry").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({ "changes": changes }));
+    }
+    let backup = profile_backup::replace(
+        paths,
+        &project.id,
+        Path::new(&project.path),
+        &format!("{id}.json"),
+        Some(stamp),
+        &data,
+        "AI 修改存档前",
+    )
+    .await?;
+    let mut out = Map::from_iter([("changes".to_string(), json!(changes))]);
+    out.insert("backup".into(), backup_id(backup.as_ref()));
+    Ok(Value::Object(out))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const SAVE: &str = "6a0000000000000000000a01";
+    const MOD_ITEM: &str = "aaaaaaaaaaaaaaaaaaaaaaa1";
+    const GUN: &str = "5448bd6b4bdc2dfc2f8b4569";
+
+    struct Env {
+        paths: Paths,
+        root: PathBuf,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Env {
+        /// 主端是 4.1.5，Fika 端位置放一份 5.0（会换算、会收起模组内容）
+        async fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("spt-saves-{}", crate::util::uid()));
+            let env = Env { paths: Paths::new(root.clone(), root.join("data")), root };
+            env.spt("old", "4.1.5", "");
+            env.spt("new", "5.0.0", "ConvertLegacyProgress DisabledModdedContentService");
+            env.use_ends("old", "new").await;
+            env
+        }
+        fn spt(&self, name: &str, version: &str, dll: &str) {
+            let server = self.root.join(name).join("SPT_Runtime");
+            let db = server.join(r"SPT_Data\database");
+            let put = |p: PathBuf, s: &str| {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, s).unwrap();
+            };
+            put(server.join("SPT.Server.exe"), "");
+            put(self.root.join(name).join("EscapeFromTarkov.exe"), "");
+            put(server.join("SPTarkov.Server.Core.dll"), dll);
+            put(server.join(r"SPT_Data\configs\core.json"), &json!({ "sptVersion": version }).to_string());
+            put(server.join("SPT.Server.deps.json"), &json!({ "libraries": { format!("SPTarkov.Server.Core/{version}"): {} } }).to_string());
+            let items = [GUN, "55d7217a4bdc2d86028b456d", "566abbc34bdc2d92178b4576", "627a4e6b255f7527fb05a0f6"];
+            put(db.join(r"templates\items.json"), &json!(items.iter().map(|i| (i.to_string(), json!({}))).collect::<Map<_, _>>()).to_string());
+            put(db.join(r"templates\quests.json"), "{}");
+            put(db.join(r"templates\customization.json"), "{}");
+            put(db.join(r"traders\54cb50c76803fa8b248b4571\base.json"), &json!({ "loyaltyLevels": [1, 2, 3, 4] }).to_string());
+            std::fs::create_dir_all(server.join(r"user\profiles")).unwrap();
+        }
+        async fn use_ends(&self, main: &str, fika: &str) {
+            let at = |n: &str| self.root.join(n).to_string_lossy().to_string();
+            crate::util::write_json(&self.paths.config_path, &json!({ "mainPath": at(main), "headlessEnabled": true, "headlessPath": at(fika) })).await.unwrap();
+        }
+        fn file(&self, name: &str) -> PathBuf {
+            self.root.join(name).join(r"SPT_Runtime\user\profiles").join(format!("{SAVE}.json"))
+        }
+        fn put(&self, name: &str, v: &Value) {
+            std::fs::write(self.file(name), v.to_string()).unwrap();
+        }
+        fn get(&self, name: &str) -> Value {
+            parse(&std::fs::read(self.file(name)).unwrap()).unwrap()
+        }
+        fn mod_file(&self, name: &str, dir: &str, folder: &str, bytes: &[u8]) {
+            let p = self.root.join(name).join(r"SPT_Runtime\user").join(dir).join(folder).join("mod.dll");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+    }
+
+    fn save(version: &str) -> Value {
+        let id = |n: usize| format!("{n:024x}");
+        json!({
+            "info": { "id": SAVE, "username": "someone", "edition": "Standard" }, "spt": { "version": version, "migrations": {} },
+            "characters": { "scav": { "Info": {} }, "pmc": {
+                "Info": { "Nickname": "Kestrel", "Side": "Usec", "Level": 9, "Experience": 100 },
+                "Inventory": { "equipment": id(1), "stash": id(2), "items": [
+                    { "_id": id(1), "_tpl": "55d7217a4bdc2d86028b456d" }, { "_id": id(2), "_tpl": "566abbc34bdc2d92178b4576" },
+                    { "_id": id(3), "_tpl": MOD_ITEM, "parentId": id(2), "slotId": "hideout" }, { "_id": id(4), "_tpl": GUN, "parentId": id(3), "slotId": "main" },
+                ] },
+                "TradersInfo": {}, "Quests": [], "Hideout": { "Areas": [] },
+            } },
+        })
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[tokio::test]
+    async fn lists_saves_of_both_ends_and_names_broken_ones() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5 (40743)"));
+        std::fs::write(env.file("new"), "{\"info\":").unwrap();
+        std::fs::write(env.root.join(r"old\SPT_Runtime\user\profiles\notes.json"), "{}").unwrap();
+        let all = list(&env.paths, &json!({})).await.unwrap()["saves"].clone();
+        let all = all.as_array().unwrap();
+        assert_eq!(all.len(), 2, "不是存档的文件不列");
+        assert_eq!((all[0]["end"].as_str(), all[0]["version"].as_str(), all[0]["summary"]["level"].as_i64()), (Some("main"), Some("4.1.5"), Some(9)));
+        assert!(all[1]["error"].as_str().unwrap().contains("不完整"));
+        assert!(!json!(all).to_string().contains("someone"), "不带出账号名");
+        assert!(list(&env.paths, &json!({ "dir": env.root.join("data").to_string_lossy() })).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn tells_missing_mods_from_installed_ones() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        let ask = json!({ "id": SAVE, "end": "main" });
+        let r = check(&env.paths, &ask).await.unwrap();
+        assert_eq!((r["need"].as_i64(), r["mods"][0]["state"].as_str()), (Some(1), Some("none")), "一个模组都没装，肯定是缺了");
+
+        env.mod_file("old", "mods", "Other", b"nothing here");
+        let r = check(&env.paths, &ask).await.unwrap();
+        assert_eq!((r["need"].as_i64(), r["mods"][0]["state"].as_str()), (Some(0), Some("maybe")), "装着别的模组时不能断定");
+
+        env.mod_file("old", "dis_mods", "Backport", &utf16(&format!("x{MOD_ITEM}-")));
+        let r = check(&env.paths, &ask).await.unwrap();
+        assert_eq!((r["need"].as_i64(), r["mods"][0]["state"].as_str(), r["mods"][0]["key"].as_str()), (Some(1), Some("off"), Some("Backport")));
+
+        let mut odd = vec![0x7f]; // 奇数位置开始的 UTF-16 也要认得
+        odd.extend(utf16(&format!("\"{}\"", MOD_ITEM.to_uppercase())));
+        env.mod_file("old", "mods", "Backport", &odd);
+        let r = check(&env.paths, &ask).await.unwrap();
+        assert_eq!((r["need"].as_i64(), r["mods"][0]["state"].as_str(), r["mods"][0]["items"].as_i64()), (Some(0), Some("on"), Some(1)));
+    }
+
+    #[tokio::test]
+    async fn compares_with_a_version_that_is_not_installed_yet() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        let at = |v: &str| json!({ "id": SAVE, "end": "main", "version": v });
+        let r = check(&env.paths, &at("5.0.0")).await.unwrap();
+        assert_eq!((r["stop"].clone(), r["need"].as_i64(), r["mods"][0]["state"].as_str(), r["auto"].as_array().unwrap().len()), (Value::Null, Some(0), Some("park"), 4));
+        let r = check(&env.paths, &at("4.1.6")).await.unwrap();
+        assert_eq!((r["need"].as_i64(), r["auto"].as_array().unwrap().len(), r["cross"].as_bool()), (Some(1), 0, Some(false)));
+        assert_eq!(check(&env.paths, &at("4.0.13")).await.unwrap()["stop"], "newer");
+        env.put("old", &save("3.9.8"));
+        assert_eq!(check(&env.paths, &at("5.0.0")).await.unwrap()["stop"], "old");
+        env.put("old", &save("3.11.4"));
+        assert_eq!(check(&env.paths, &at("5.0.0")).await.unwrap()["auto"].as_array().unwrap().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn fixing_backs_up_first_and_can_be_undone() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        let kept = fix(&env.paths, &json!({ "id": SAVE, "end": "main", "out": [] })).await.unwrap();
+        assert_eq!(kept["left"], json!(["来源不明的模组"]));
+        assert_eq!(env.get("old"), save("4.1.5"), "什么都没选就不改内容");
+
+        let r = fix(&env.paths, &json!({ "id": SAVE, "end": "main", "out": [""] })).await.unwrap();
+        assert_eq!((r["itemsOut"].as_i64(), r["mailed"].as_i64(), r["after"]["level"].as_i64()), (Some(1), Some(1), Some(9)));
+        assert!(!env.get("old").to_string().contains(MOD_ITEM));
+        assert_eq!(check(&env.paths, &json!({ "id": SAVE, "end": "main" })).await.unwrap()["need"], 0);
+        let dir = profile_backup::backup_root(&env.paths, "main").join(r["backup"].as_str().unwrap());
+        assert!(std::fs::read_to_string(dir.join(format!("{SAVE}.removed.txt"))).unwrap().contains(MOD_ITEM));
+
+        let root = env.root.join("old");
+        profile_backup::restore(&env.paths, "main", &root, r["backup"].as_str().unwrap(), &format!("{SAVE}.json")).await.unwrap();
+        assert_eq!(env.get("old"), save("4.1.5"));
+        assert!(profile_backup::restore(&env.paths, "main", &root, r["backup"].as_str().unwrap(), "other.json").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn brings_a_save_over_and_checks_it_after_the_server_converted_it() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        let ask = json!({ "id": SAVE, "end": "main", "target": "headless" });
+        assert_eq!(bring(&env.paths, &ask).await.unwrap()["cross"], true);
+        assert_eq!(env.get("old"), save("4.1.5"), "旧目录只读取");
+        assert_eq!(env.get("new"), save("4.1.5"), "服务端会收起模组内容，不用我们改");
+        assert_eq!(bring(&env.paths, &ask).await.unwrap_err().status, Some(409), "不能悄悄覆盖");
+        let moved = |v: Value| v["saves"].as_array().unwrap().iter().find(|s| s["end"] == "headless").unwrap()["moved"].clone();
+        assert_eq!(moved(list(&env.paths, &json!({})).await.unwrap())["state"], "wait");
+
+        // 服务端换算完，版本号还是旧的，只多了换算记录
+        let mut converted = save("4.1.5 (40743)");
+        converted["spt"]["migrations"] = json!({ "ConvertLegacyProgress500": 1 });
+        converted["characters"]["pmc"]["Info"]["Experience"] = json!(80);
+        env.put("new", &converted);
+        let m = moved(list(&env.paths, &json!({})).await.unwrap());
+        assert_eq!((m["state"].as_str(), m["fine"].as_bool(), m["before"]["experience"].as_i64()), (Some("done"), Some(true), Some(100)));
+        let again = check(&env.paths, &json!({ "id": SAVE, "end": "headless" })).await.unwrap();
+        assert_eq!((again["from"].as_str(), again["cross"].as_bool()), (Some("5.0.0"), Some(false)), "换算过的不再说要换算");
+        forget_move(&env.paths, &json!({ "id": SAVE, "end": "headless" })).await.unwrap();
+        assert!(moved(list(&env.paths, &json!({})).await.unwrap()).is_null());
+
+        assert!(bring(&env.paths, &json!({ "id": SAVE, "end": "headless", "target": "main", "overwrite": true })).await.unwrap_err().error.contains("不能带回旧版"));
+    }
+
+    #[tokio::test]
+    async fn refuses_builds_that_would_lose_progress() {
+        let env = Env::new().await;
+        env.spt("new", "5.0.0", "early build");
+        env.put("old", &save("4.1.5"));
+        let err = bring(&env.paths, &json!({ "id": SAVE, "end": "main", "target": "headless" })).await.unwrap_err();
+        assert!(err.error.contains("还不会换算"), "{}", err.error);
+        assert!(!env.file("new").exists());
+        // 旧服务端缺模组：先要用户决定
+        env.spt("new", "4.1.6", "");
+        let ask = json!({ "id": SAVE, "end": "main", "target": "headless" });
+        assert!(bring(&env.paths, &ask).await.unwrap_err().error.contains("没有安装"));
+        let ask = json!({ "id": SAVE, "end": "main", "target": "headless", "out": [""] });
+        assert_eq!(bring(&env.paths, &ask).await.unwrap()["itemsOut"], 1);
+        assert!(!env.get("new").to_string().contains(MOD_ITEM));
+        assert!(env.get("old").to_string().contains(MOD_ITEM));
+    }
+
+    #[tokio::test]
+    async fn ai_can_look_and_edit_but_not_break_things() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        let look = peek(&env.paths, &json!({ "id": SAVE, "path": "" })).await.unwrap();
+        assert!(!look.to_string().contains("someone"));
+        assert_eq!(peek(&env.paths, &json!({ "id": SAVE, "find": GUN })).await.unwrap()["hits"][0]["path"], "/characters/pmc/Inventory/items/3");
+        let op = |path: &str, value: Value| json!({ "id": SAVE, "end": "main", "ops": [{ "op": "set", "path": path, "value": value }] });
+        let mut dry = op("/characters/pmc/Info/Level", json!(10));
+        dry["dry"] = json!(true);
+        assert_eq!(edit(&env.paths, &dry).await.unwrap()["changes"][0]["after"], 10);
+        assert_eq!(env.get("old"), save("4.1.5"), "试算不写入");
+        assert!(edit(&env.paths, &op("/characters/pmc/Inventory/items/3/parentId", json!("ffffffffffffffffffffffff"))).await.is_err());
+        assert!(edit(&env.paths, &op("/characters/pmc/Inventory/items/3/_tpl", json!("bbbbbbbbbbbbbbbbbbbbbbbb"))).await.is_err());
+        edit(&env.paths, &op("/characters/pmc/Info/Level", json!(10))).await.unwrap();
+        assert_eq!(env.get("old")["characters"]["pmc"]["Info"]["Level"], 10);
+        assert!(save_path(Path::new("x"), r"..\..\config").is_err());
+    }
+
+    #[tokio::test]
+    async fn works_through_a_junction() {
+        let env = Env::new().await;
+        env.put("old", &save("4.1.5"));
+        // 存档文件夹是指向别处的链接
+        let real = env.root.join("elsewhere");
+        let dir = env.root.join(r"new\SPT_Runtime\user\profiles");
+        std::fs::create_dir_all(&real).unwrap();
+        crate::instances::create_junction(&real, &dir).unwrap();
+        bring(&env.paths, &json!({ "id": SAVE, "end": "main", "target": "headless" })).await.unwrap();
+        assert!(real.join(format!("{SAVE}.json")).is_file());
+        assert_eq!(list(&env.paths, &json!({})).await.unwrap()["saves"].as_array().unwrap().len(), 2);
+    }
+
+    /// 在真实目录的**副本**上跑一个操作：`SPT_SAVES_DIR` 主端、`SPT_SAVES_TO` 另一端、`SPT_SAVES_RUN` 是 {"action", ...}。会写入，平时不跑
+    #[tokio::test]
+    #[ignore = "需要 SPT 目录的副本"]
+    async fn runs_one_action_on_a_copy() {
+        let (Ok(dir), Ok(run)) = (std::env::var("SPT_SAVES_DIR"), std::env::var("SPT_SAVES_RUN")) else { return };
+        let env = Env::new().await;
+        let to = std::env::var("SPT_SAVES_TO").unwrap_or_default();
+        crate::util::write_json(&env.paths.config_path, &json!({ "mainPath": dir, "headlessPath": to, "headlessEnabled": !to.is_empty() })).await.unwrap();
+        let ask: Value = serde_json::from_str(&run).unwrap();
+        let mut out = match text(&ask, "action") {
+            "check" => check(&env.paths, &ask).await,
+            "fix" => fix(&env.paths, &ask).await,
+            "bring" => bring(&env.paths, &ask).await,
+            "edit" => edit(&env.paths, &ask).await,
+            _ => list(&env.paths, &ask).await,
+        };
+        if let Ok(o) = &mut out { o.as_object_mut().unwrap().remove("traderMax"); }
+        println!("{}", out.map_or_else(|e| format!("ERR {}", e.error), |v| v.to_string()));
+    }
+
+    /// 用真实存档核对：`SPT_SAVES_DIR` 指向一个 SPT 目录。只读取，平时不跑
+    #[tokio::test]
+    #[ignore = "需要本机的 SPT 目录"]
+    async fn reads_real_saves() {
+        let Ok(dir) = std::env::var("SPT_SAVES_DIR") else { return };
+        let env = Env::new().await;
+        crate::util::write_json(&env.paths.config_path, &json!({ "mainPath": dir })).await.unwrap();
+        for s in list(&env.paths, &json!({})).await.unwrap()["saves"].as_array().unwrap() {
+            println!("{} {} {}", s["file"], s["version"], s["summary"]);
+            for extra in [json!({}), json!({ "version": "5.0.0" })] {
+                let mut ask = json!({ "id": s["id"], "end": "main" });
+                ask.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                let started = std::time::Instant::now();
+                let mut r = check(&env.paths, &ask).await.unwrap();
+                r.as_object_mut().unwrap().remove("traderMax");
+                println!("  {} ms {r}", started.elapsed().as_millis());
+            }
+            println!("  {}", peek(&env.paths, &json!({ "id": s["id"], "find": "卢布" })).await.unwrap()["total"]);
+        }
+    }
+}

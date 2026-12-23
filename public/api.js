@@ -122,6 +122,7 @@
     if (path === '/api/spt/prepare') return invoke('spt_prepare', { body });
     if (path === '/api/spt/install') return invoke('spt_install', { body });
     if (path === '/api/spt/discard') return invoke('spt_discard', { body });
+    if (path === '/api/spt/upgrade-check') return invoke('spt_upgrade_check', { body });
     if (path === '/api/spt/find') return invoke('spt_find_installs');
     if (path === '/api/prep/runtimes') return invoke('prep_runtimes', { channel: query.channel || '10.0' });
     if (path === '/api/prep/install-runtime') return invoke('prep_install_runtime', { body });
@@ -156,6 +157,9 @@
     // 本地日志与诊断上报
     if (path === '/api/logs/append') return invoke('append_client_log', { body });
     if (path === '/api/logs/open-dir') return invoke('open_log_dir');
+    // 存档
+    if (path.startsWith('/api/saves/')) return invoke('saves', { action: path.slice(11), body });
+    if (path === '/api/saves-dir') return invoke('open_saves_dir', { body });
     if (path === '/api/profile-backups') return invoke('profile_backups', { project: query.project || 'main' });
     if (path === '/api/profile-backups/restore') return invoke('restore_profile_backup', { body });
     if (path === '/api/profile-backups/open-dir') return invoke('open_profile_backup_dir', { project: body.project || 'main' });
