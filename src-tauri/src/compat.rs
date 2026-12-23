@@ -363,6 +363,17 @@ pub fn series_label(version: &str) -> Option<String> {
     Some(format!("{}.{}.x", v[0], v[1]))
 }
 
+impl Compat {
+    /// 全部区间；只有一段时 `ranges` 可能是空的。
+    pub fn all_ranges(&self) -> Vec<Range> {
+        if self.ranges.is_empty() {
+            vec![self.as_range()]
+        } else {
+            self.ranges.clone()
+        }
+    }
+}
+
 pub fn compat_label(compat: Option<&Compat>) -> String {
     let Some(c) = compat else { return "未知".to_string() };
     if !c.label.is_empty() {

@@ -61,8 +61,9 @@ function patchNode(a, b) {
   }
   if (tag === 'TEXTAREA') { if (!focused) { const v = b.textContent; if (a.value !== v) a.value = v; } return; }
   if (a.hasAttribute('data-keep')) return;
+  const on = tag === 'SELECT' && b.querySelector('option[selected]'); // 要先找：新增的选项会被直接挪到 a 里
   patchChildren(a, b);
-  if (tag === 'SELECT' && !focused) { const o = b.querySelector('option[selected]'); const v = o ? o.getAttribute('value') ?? o.textContent : (a.options[0]?.value ?? ''); if (a.value !== v) a.value = v; }
+  if (tag === 'SELECT' && !focused) { const v = on ? on.getAttribute('value') ?? on.textContent : (a.options[0]?.value ?? ''); if (a.value !== v) a.value = v; }
 }
 
 // ---------------- 渲染调度：同一帧内合并，只画看得见的页面 ----------------
@@ -146,7 +147,7 @@ APP.addEventListener('pointerdown', wake, { once: true, capture: true });
 APP.addEventListener('keydown', wake, { once: true, capture: true });
 
 // ---------------- 导航 ----------------
-const PAGES = { launch: '启动', mods: '模组', lib: '模组库', lang: '汉化', fika: '联机', set: '设置', setup: '安装 SPT' };
+const PAGES = { launch: '启动', mods: '模组', save: '存档', lib: '模组库', lang: '汉化', fika: '联机', set: '设置', setup: '安装 SPT' };
 const ENTER = {}; // 页面 → 进入时加载数据
 function go(page, opts = {}) {
   if (!PAGES[page]) return;

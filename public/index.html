@@ -38,6 +38,7 @@
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 14 10l6.5 2L14 14l-2 6.5L10 14l-6.5-2L10 10z"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M4.5 4.5H16l3.5 3.5v11.5h-15z"/><path d="M8 4.5V9h7V4.5M8 19.5V13h8v6.5"/></symbol>
   <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 4.5h7.5L20 13l-7 7-8.5-8.5z"/><path d="M8.3 8.5v.1"/></symbol>
   <symbol id="i-mark" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="none" stroke-width="1.6"/><rect x="6.4" y="6.4" width="4.8" height="4.8" rx="1.3" fill="currentColor" stroke="none"/><rect x="12.8" y="6.4" width="4.8" height="4.8" rx="1.3" fill="currentColor" stroke="none" opacity=".45"/><rect x="7" y="13.4" width="3.6" height="3.6" rx="1" stroke-width="1.2"/><rect x="12.8" y="12.8" width="4.8" height="4.8" rx="1.3" fill="currentColor" stroke="none"/></symbol>
 </svg>
@@ -63,6 +64,7 @@
     <nav class="nav" id="nav" data-ind aria-label="页面导航">
       <button type="button" class="ni" data-go="launch"><svg aria-hidden="true"><use href="#i-play"/></svg><span class="lb" data-t="启动">启动</span></button>
       <button type="button" class="ni" data-go="mods"><svg aria-hidden="true"><use href="#i-layers"/></svg><span class="lb" data-t="模组">模组</span><span class="num" id="navModsN"></span></button>
+      <button type="button" class="ni" data-go="save"><svg aria-hidden="true"><use href="#i-save"/></svg><span class="lb" data-t="存档">存档</span></button>
       <button type="button" class="ni" data-go="lib"><svg aria-hidden="true"><use href="#i-globe"/></svg><span class="lb" data-t="模组库">模组库</span></button>
       <button type="button" class="ni" data-go="lang"><svg aria-hidden="true"><use href="#i-lang"/></svg><span class="lb" data-t="汉化">汉化</span></button>
       <button type="button" class="ni" data-go="fika"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="lb" data-t="联机">联机</span></button>
@@ -76,6 +78,7 @@
   <main class="main" id="main">
     <section class="screen" id="scr-launch" data-page="launch" aria-label="启动"></section>
     <section class="screen" id="scr-mods" data-page="mods" aria-label="模组" hidden></section>
+    <section class="screen" id="scr-save" data-page="save" aria-label="存档" hidden></section>
     <section class="screen" id="scr-lib" data-page="lib" aria-label="模组库" hidden></section>
     <section class="screen" id="scr-lang" data-page="lang" aria-label="汉化" hidden></section>
     <section class="screen" id="scr-fika" data-page="fika" aria-label="联机" hidden></section>
@@ -129,6 +132,8 @@
 <script src="/updates.js?v=2.23.0"></script>
 <script src="/library.js?v=2.23.0"></script>
 <script src="/env.js?v=2.23.0"></script>
+<script src="/upgrade.js?v=2.23.0"></script>
+<script src="/saves.js?v=2.23.0"></script>
 <script src="/tags.js?v=2.23.0"></script>
 <script src="/ai.js?v=2.23.0"></script>
 <script src="/ai-tools.js?v=2.23.0"></script>
