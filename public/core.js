@@ -85,7 +85,7 @@ function flush() {
   SOFT.next = null;
   if (!els.length) { paint(); return; }
   frame = -1;
-  blend(els, SOFT.look[s.kind] || s.kind, s.dir, paint);
+  blend(els, SOFT.look[s.kind] || s.kind, s.dir, s.kind === 'fly' ? () => { paint(); if (U.page === 'launch' && !flown()) APP.dataset.vt = 'page'; } : paint);
 }
 function paint() {
   frame = 0;
@@ -106,14 +106,23 @@ function paint() {
 // 用法：改完状态，在 rerender 之前调 soft('list')。规则见 docs/DEVELOPMENT.md「动效」
 const SOFT = {
   next: null, on: new Set(), late: false,
-  rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6 },
+  rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6, fly: 7 },
   look: { load: 'list' }, // 种类 → 样式里的 data-vt，没写的就是自己
 };
 const canBlend = () => APP.classList.contains('live') && !document.hidden && !reduceMotion() && !!APP.startViewTransition;
-/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面；dir 大于 0 往后，小于 0 往前 */
+/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面，fly 进出启动页；dir 大于 0 往后，小于 0 往前 */
 function soft(kind, dir = 0) { if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+/** 进出启动页时，启动步骤和启动按钮缩到导航栏的运行状态，或者从那里放大回来。名字在 app.css 里配对，移动和缩放由浏览器算 */
+const flown = () => { // 步骤和按钮要完整露在外面：滚到上面去、或者被日志面板挡住时，拎出来会盖住别的内容
+  const v = $('#scr-launch>.view'), a = v && $('.go', v), b = v && $('.seq', v);
+  if (!a || !b) return false;
+  const r = v.getBoundingClientRect();
+  return a.getBoundingClientRect().top >= r.top && b.getBoundingClientRect().bottom <= r.bottom;
+};
+const canFly = (from, to) => innerWidth > 1000 && (from === 'launch' ? to !== 'setup' && flown() : to === 'launch' && from !== 'setup' && !!D.state && hasMain());
 function softScopes(kind) {
   if (!canBlend()) return [];
+  if (kind === 'fly') return [APP];
   const box = $(`.screen[data-page="${U.page}"]:not([hidden])`, APP);
   const els = kind === 'dlg' ? $$('.db', topDlg()?.box || document.createElement('i')) : kind === 'side' || kind === 'list' ? box ? $$(kind === 'side' ? '[data-blend=side]' : '[data-blend]', box) : [] : [$('#stage')];
   return els.filter(e => e.offsetWidth);
@@ -210,7 +219,7 @@ const ENTER = {}; // 页面 → 进入时加载数据
 function go(page, opts = {}) {
   if (!PAGES[page]) return;
   const same = U.page === page, order = Object.keys(PAGES);
-  if (!same) soft('page', order.indexOf(page) - order.indexOf(U.page));
+  if (!same) soft(canFly(U.page, page) ? 'fly' : 'page', order.indexOf(page) - order.indexOf(U.page));
   U.page = page;
   if (!canBlend()) showScreen();
   for (const b of $$('#nav [data-go]')) { if (b.dataset.go === (page === 'setup' ? 'launch' : page)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
