@@ -65,7 +65,7 @@
   - **文字前后一致**：开着 ClearType 时，浏览器在动画期间会把相关文字换成灰度平滑，放完再换回来，看着就是文字闪一下。所以 `.app` 写了 `will-change:transform`，文字始终用灰度平滑，不要去掉。`[data-blend]` 也一直单独成层，否则缩放 125%、175% 时，过渡开始的那一帧整块会偏一个像素。
   - **选中条**：换选项时滑过去，进入页面时直接就位。位置由 `syncInd()` 写在 `[data-ind]` 的 `style` 里，`morph()` 会替它留着。第一次就位后才有 `data-m`，选中条的过渡都要写在 `[data-m]` 后面，否则第一次出现时会从 0×0 长出来，看着就是闪一下。
   - **导航换位置**：整个界面都要挪，交叉淡化会出重影，看着就是一闪。所以由 `core.js` 的 `turn()` 单独处理：旧导航滑出、新导航滑入，页面用真实界面跟着边缘挪动、变宽，0.38 秒；途中再点从当前位置往回走，途中改窗口大小就直接到位。滑出去的那份是带 `.was` 的复制品，点不中，放完就删。`.rail` 要一直写着 `will-change:transform`，否则放完那一刻文字会跳一个像素。
-  - **读取数据**：读好时用 `arrive(页面, 种类)`，不用 `soft()`：已经离开那一页就不做，页面还在切换就等它放完。已有的列表刷新时留着，只在按钮上转圈。页面里的加载提示（`.empty` 里放 `.spin`）等 0.25 秒才淡入，读得快就看不到。
+  - **读取数据**：读好时用 `arrive(页面, 种类)`，不用 `soft()`：已经离开那一页就不做，页面还在切换就等它放完。已有的列表刷新时留着，只在按钮上转圈。页面里的加载提示（`.empty` 里放 `.spin`）等 0.25 秒才淡入，读得快就看不到。从启动页离开时（`fly`）要等动画放完才开始算。
   - **先占好位置**：读完会变高的地方，先用占位行（`.ph`）把位置占住，下面的内容才不会往下掉。行数不固定的记住上一次的，例如 `spt-mm.prepRows`（组件表）、`spt-mm.svRows`（存档检查结果）。占位期间相关按钮不能点。
   - **从头看起**：换一个详情、换筛选条件、翻页后回到顶部，写在 `soft()` 或 `arrive()` 的第三个参数里，填 `side` 或 `list`。
   - 底层是浏览器的 `Element.startViewTransition`。WebView2 太旧、不支持时直接换，功能不受影响。
@@ -183,9 +183,19 @@ release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "
 | `src-tauri/tauri.conf.json` | `version` |
 | `src-tauri/src/util.rs` | `APP_VERSION`（界面左上角显示的版本） |
 
-另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `README.md` 的下载链接、`docs/QuickStart-zh-CN.txt` 第一行的版本号、`packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并在 `docs/changelog/` 下新增 `vX.Y.Z.md`；Release 页面要用不同的说明时，再在 `docs/release-notes/` 下新增 `vX.Y.Z.md`。
+另外 `src-tauri/Cargo.lock` 和 `package-lock.json` 里本项目的 `version` 也顺手改掉（构建或 `npm install` 时也会自动同步；2.10.0 之前 `package-lock.json` 一直停在 2.8.0）。同时更新 `README.md` 的下载链接、`docs/QuickStart-zh-CN.txt` 第一行的版本号、`packaging/portable/使用说明.txt` 里的版本号和「更新」段落，并写好更新说明（见下）。
 
-改完运行 `powershell -ExecutionPolicy Bypass -File scripts\check-version.ps1`，会列出漏改的地方。PR 检查和发布前也会运行它。
+**更新说明按三类写**：复制 `docs/changelog/TEMPLATE.md` 和 `docs/release-notes/TEMPLATE.md`，改名为 `vX.Y.Z.md`。前者写全，后者是 Release 页面的正文，只留重点。
+
+| 分类 | 写什么 |
+|---|---|
+| 新增项 | 以前没有、现在能做的事 |
+| 优化项 | 以前就有、现在更好用的地方 |
+| 修复项 | 以前出错、现在正常的地方，写用户看到的现象 |
+
+顺序不变，没有内容的分类整段删掉，不另起别的分类；没测过的内容写在最后的「还没有实测的部分」。提交和 PR 的标题也用「新增项：」「优化项：」「修复项：」开头，发版时照着归类。发版提交写「发布 vX.Y.Z：一句话说明」。
+
+改完运行 `powershell -ExecutionPolicy Bypass -File scripts\check-version.ps1`，会列出漏改的地方，更新说明没按三类写也会报错。PR 检查和发布前也会运行它。
 
 **2. 本地打包**
 
@@ -262,6 +272,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.25.0](changelog/v2.25.0.md) | 2026-12-23 | 启动页显示战绩和对局详情；存档页分清正在用的、没在用的和 Headless 的存档；换导航位置改成滑动；修复顶部导航下存档列表错位、第一次进入页面时闪动 |
 | [v2.24.1](changelog/v2.24.1.md) | 2026-12-23 | 修复切换界面时旧画面闪回一帧、文字粗细跳变；进入页面时选中条直接就位 |
 | [v2.24.0](changelog/v2.24.0.md) | 2026-12-23 | 升级 SPT 前检查模组和存档；新增「存档」页，可以检查、修复存档并从旧版带过来；切换改为交叉淡化；压缩包目录在「模组 → 压缩包」里更改 |
 | [v2.23.0](changelog/v2.23.0.md) | 2026-12-22 | 关联来源的搜索结果可以在浏览器打开 Forge 页面；更新模组前先检查会覆盖的其他模组文件，自动更新遇到冲突不安装；界面尺寸稳定，切换时不移位、不闪空 |

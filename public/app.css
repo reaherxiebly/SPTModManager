@@ -140,6 +140,8 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .live .nav[data-m]::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em),height var(--t3) var(--em)}.live .tabs[data-m]::after,.live .seg[data-m]::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em)}.live .ni svg,.live .more svg{transition:transform var(--t2) var(--e),color var(--t1)}
 /* 页面里的加载提示等 0.25 秒才淡入：读得快就不出现，不会一闪而过 */
 .live .stage .empty:has(>.spin){animation:fade var(--t2) .25s both}
+/* 离开启动页的动画比较长，读好的内容要等它放完才换上：放完之前不出提示，放完再从头等 0.25 秒 */
+.live[data-vt=fly] .stage .empty:has(>.spin){animation:none;opacity:0}
 /* 还没读到的内容先占住位置，读完原地换上，下面的不会被推下去 */
 .ph{display:inline-block;width:5ch;height:9px;border-radius:3px;background:var(--line);vertical-align:middle;animation:pulse .8s ease-in-out infinite alternate}
 .live .t tbody tr>*,.live .ll{transition:background-color var(--t1)}.live .bar i{transition:width .25s linear}.live .fold{transition:grid-template-rows var(--t3) var(--em)}.live .fold>div{transition:visibility var(--t3)}.live .log{transition:height var(--t3) var(--em)}.live .log.drag{transition:none}.live .grip::after{transition:width var(--t2) var(--e),opacity var(--t2),background-color var(--t2)}
