@@ -1800,6 +1800,26 @@ pub async fn mod_updates(state: tauri::State<'_, AppState>, body: Value) -> AppR
     crate::updates::check(&state.paths, &config, &state.forge, &state.github, minutes * 60_000).await
 }
 
+/// 升级 SPT 前检查装着的模组。body 为 { version, from, fika, items: [{ tag, name, key, version, id, compat }] }。
+#[tauri::command]
+pub async fn spt_upgrade_check(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let mods = list_of(&body, "items")
+        .iter()
+        .take(1000)
+        .map(|i| crate::spt_upgrade::Installed {
+            tag: text_of(i, "tag").to_string(),
+            name: text_of(i, "name").to_string(),
+            key: text_of(i, "key").to_string(),
+            version: text_of(i, "version").to_string(),
+            source: source_of(i, "id"),
+            compat: i.get("compat").and_then(|c| serde_json::from_value(c.clone()).ok()),
+        })
+        .collect();
+    let fika = body.get("fika").and_then(Value::as_bool).unwrap_or(false);
+    let (version, from) = (text_of(&body, "version"), text_of(&body, "from"));
+    crate::spt_upgrade::check(&state.paths, &state.forge, &state.github, version, from, mods, fika).await
+}
+
 /// 要更新的这些模组还缺哪些前置。
 #[tauri::command]
 pub async fn mod_update_needs(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
@@ -2892,7 +2912,8 @@ pub async fn restore_profile_backup(state: tauri::State<'_, AppState>, body: Val
     let config = load_config(&state.paths).await;
     let target = require_project(&config, body.get("project").and_then(Value::as_str).unwrap_or("main"))?;
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    crate::profile_backup::restore(&state.paths, &target.id, Path::new(&target.path), id).await
+    let only = body.get("file").and_then(Value::as_str).unwrap_or("");
+    crate::profile_backup::restore(&state.paths, &target.id, Path::new(&target.path), id, only).await
 }
 
 /// 在资源管理器中打开某个端的档案备份目录。
@@ -2908,6 +2929,35 @@ pub async fn open_profile_backup_dir(state: tauri::State<'_, AppState>, project:
         .arg(&dir)
         .spawn()
         .map_err(|e| AppError::new(format!("打开备份目录失败: {e}")))?;
+    Ok(json!({ "ok": true, "path": dir.to_string_lossy() }))
+}
+
+/// 存档管理。`action`：list 列出、check 检查、fix 修复、bring 从旧目录带过来、moved 核对完收起、
+/// backup 手动备份、peek 查看一块、edit 按路径修改。各自的参数见 `saves.rs`。
+#[tauri::command]
+pub async fn saves(state: tauri::State<'_, AppState>, action: String, body: Value) -> AppResult<Value> {
+    let paths = &state.paths;
+    match action.as_str() {
+        "list" => crate::saves::list(paths, &body).await,
+        "check" => crate::saves::check(paths, &body).await,
+        "fix" => crate::saves::fix(paths, &body).await,
+        "bring" => crate::saves::bring(paths, &body).await,
+        "moved" => crate::saves::forget_move(paths, &body).await,
+        "backup" => crate::saves::backup(paths, &body).await,
+        "peek" => crate::saves::peek(paths, &body).await,
+        "edit" => crate::saves::edit(paths, &body).await,
+        _ => Err(AppError::new("不认识的存档操作")),
+    }
+}
+
+/// 在资源管理器中打开存档所在的文件夹。
+#[tauri::command]
+pub async fn open_saves_dir(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let dir = crate::saves::folder(&state.paths, &body).await?;
+    std::process::Command::new("explorer.exe")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| AppError::new(format!("打开存档文件夹失败: {e}")))?;
     Ok(json!({ "ok": true, "path": dir.to_string_lossy() }))
 }
 

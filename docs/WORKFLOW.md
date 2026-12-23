@@ -52,3 +52,5 @@ node scripts/check-design.js "模组更新"
 | 模组更新 | Next-Updates、Next-Updating、Next-Detail-Update | updates.js、mods.js、env.js | mod_updates、mod_update_needs、mod_update、set_mod_auto_update | 已实现 |
 | 关联 Forge | Next-Link、Next-Unlinked、Next-Install、Next-Archives | updates.js、mods.js | link_mod、unlink_mod、suggest_mod_links、forge_search、forge_link_archive | 已实现 |
 | GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |
+| 升级 SPT | Next-Spt、Next-Spt-Busy、Next-Spt-Notes、Next-Spt-Alt、Next-Spt-Setup、Next-Spt-Plan | upgrade.js、launch.js、env.js | spt_upgrade_check、forge_browse、spt_releases | 已实现 |
+| 存档 | Next-Save、Next-Save-Fix-Needed、Next-Save-Fix、Next-Save-Fixing、Next-Save-Fixed、Next-Save-New、Next-Spt-Saves、Next-Save-Bring、Next-Save-Error、Next-Save-None、Next-Save-AI | saves.js、upgrade.js、launch.js | saves、open_saves_dir、restore_profile_backup | 已实现 |

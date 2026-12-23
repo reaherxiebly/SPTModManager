@@ -167,6 +167,7 @@ pub async fn list(paths: &Paths, project_id: &str) -> Vec<Value> {
             "reason": meta.get("reason").cloned().unwrap_or(json!("")),
             "createdAt": meta.get("createdAt").cloned().unwrap_or(json!("")),
             "files": meta.get("files").and_then(Value::as_array).map_or(0, Vec::len),
+            "names": meta.get("files").cloned().unwrap_or(json!([])),
         }));
     }
     out
@@ -192,26 +193,26 @@ async fn ensure_server_stopped(game_root: &Path) -> AppResult<()> {
     match tokio::task::spawn_blocking(crate::procs::scan_processes).await {
         Ok(Ok(scan)) => check_stopped(&scan, &keys),
         // 宁可让用户重试，也不在不确定时覆盖档案
-        _ => Err(AppError::new("读不到进程列表，无法确认服务端已关闭，没有恢复")),
+        _ => Err(AppError::new("读不到进程列表，无法确认服务端已关闭，没有改动存档")),
     }
 }
 
 /// `keys`：服务端 exe 的完整路径（`win_key` 写法）
 fn check_stopped(scan: &crate::procs::Scan, keys: &[String]) -> AppResult<()> {
     if scan.rows.iter().any(|row| keys.contains(&crate::util::win_key(&row.exe))) {
-        return Err(AppError::new("服务端正在运行，请先关闭服务端再恢复档案"));
+        return Err(AppError::new("服务端正在运行，请先关闭服务端再改动存档"));
     }
     if scan.unreadable.iter().any(|name| name.eq_ignore_ascii_case(SERVER_EXE)) {
         return Err(AppError::new(
-            "有一个 SPT.Server.exe 正在运行，但没有权限查看它属于哪个目录，请先关闭它再恢复档案",
+            "有一个 SPT.Server.exe 正在运行，但没有权限查看它属于哪个目录，请先关闭它再改动存档",
         ));
     }
     Ok(())
 }
 
 /// 用一份备份覆盖当前档案。要求服务端已关闭；覆盖前先把当前档案备份一份。
-/// 备份里没有、但现在有的档案文件保持不动。
-pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str) -> AppResult<Value> {
+/// 备份里没有、但现在有的档案文件保持不动。`only`：只恢复这一个档案文件，空的时候恢复全部。
+pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str, only: &str) -> AppResult<Value> {
     if !plain_name(id) {
         return Err(AppError::new("备份名称不对"));
     }
@@ -230,6 +231,7 @@ pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str
         .flatten()
         .filter_map(Value::as_str)
         .filter(|name| plain_name(name) && name.to_lowercase().ends_with(".json"))
+        .filter(|name| only.is_empty() || name.eq_ignore_ascii_case(only))
         .map(str::to_string)
         .collect();
     if files.is_empty() || files.iter().any(|name| !dir.join(name).is_file()) {
@@ -275,6 +277,52 @@ pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str
         "kept": kept,
         "safety": safety.map(|s| s.dir.to_string_lossy().to_string()),
     }))
+}
+
+/// 写入一个改好的档案。要求服务端已关闭；写之前先备份。
+/// `expected`：读取时原文件的（大小, 修改时间），期间被别的程序改过就不写；目标原来没有这个文件时为 `None`。
+/// 返回写之前的备份（没有可备份的档案时为 `None`）。
+pub async fn replace(
+    paths: &Paths,
+    project_id: &str,
+    game_root: &Path,
+    name: &str,
+    expected: Option<(u64, i64)>,
+    data: &[u8],
+    reason: &str,
+) -> AppResult<Option<Snapshot>> {
+    if !plain_name(name) || !name.to_lowercase().ends_with(".json") {
+        return Err(AppError::new("档案文件名不对"));
+    }
+    let Some(target) = profiles_dir(game_root) else {
+        return Err(AppError::new("这个目录没有服务端，放不了档案"));
+    };
+    let _guard = LOCK.lock().await;
+    ensure_server_stopped(game_root).await?;
+    let safety = backup_inner(paths, project_id, game_root, reason, None)
+        .await
+        .map_err(|err| AppError::new(format!("先备份当前档案时失败，没有改动：{}", err.error)))?;
+    ensure_server_stopped(game_root).await?;
+    // 文件本身是链接时改它指向的那个，不把链接换成普通文件
+    let link = target.join(name);
+    let file = if tokio::fs::symlink_metadata(&link).await.is_ok_and(|m| m.is_symlink()) { crate::util::real_path(&link) } else { link };
+    let now = tokio::fs::metadata(&file).await.ok().map(|m| (m.len(), crate::install_tx::mtime_ms(&m)));
+    if now != expected {
+        return Err(AppError::new("档案刚刚被别的程序改过，没有写入。请重新检查后再试"));
+    }
+    tokio::fs::create_dir_all(&target).await.map_err(|e| AppError::new(format!("建立档案目录失败: {e}")))?;
+    // 先写成临时文件再改名替换，中途失败不会留下写了一半的档案
+    let temp = file.with_file_name(format!(".{name}.saving"));
+    let step = async {
+        tokio::fs::write(&temp, data).await?;
+        tokio::fs::rename(&temp, &file).await
+    }
+    .await;
+    if let Err(err) = step {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(AppError::new(format!("写入档案失败，原来的档案没有变：{err}")));
+    }
+    Ok(safety)
 }
 
 /// 给安装 / 卸载结果用的一句说明；备份失败不拦着安装，但要告诉用户
@@ -341,10 +389,10 @@ mod tests {
         put_profile(&game, "abc.json", b"broken");
         put_profile(&game, "new.json", b"later");
 
-        assert!(restore(&paths, "main", &game, "..").await.is_err());
-        assert!(restore(&paths, "main", &game, r"..\x").await.is_err());
+        assert!(restore(&paths, "main", &game, "..", "").await.is_err());
+        assert!(restore(&paths, "main", &game, r"..\x", "").await.is_err());
 
-        let done = restore(&paths, "main", &game, &id).await.unwrap();
+        let done = restore(&paths, "main", &game, &id, "").await.unwrap();
         assert_eq!(done["restored"], 1);
         assert_eq!(done["kept"], json!(["new.json"]));
         let profiles = game.join(r"SPT\user\profiles");
@@ -385,7 +433,7 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let refused = restore(&paths, "main", &game, &id).await;
+        let refused = restore(&paths, "main", &game, &id, "").await;
         let untouched = std::fs::read(&profile).unwrap();
         let backups = list(&paths, "main").await.len();
         // 先结束子进程再断言，断言失败时不会留下它
@@ -395,7 +443,7 @@ mod tests {
         assert_eq!(untouched, b"current", "拒绝恢复时不能动当前档案");
         assert_eq!(backups, 1, "拒绝恢复时不另建备份");
 
-        let done = restore(&paths, "main", &game, &id).await.unwrap();
+        let done = restore(&paths, "main", &game, &id, "").await.unwrap();
         assert_eq!(std::fs::read(&profile).unwrap(), b"old");
         let safety = PathBuf::from(done["safety"].as_str().unwrap());
         assert_eq!(std::fs::read(safety.join("abc.json")).unwrap(), b"current");
@@ -423,7 +471,7 @@ mod tests {
         let oldest = existing(&backup_root(&paths, "main")).await.pop().unwrap();
         let id = oldest.file_name().unwrap().to_string_lossy().to_string();
 
-        restore(&paths, "main", &game, &id).await.unwrap();
+        restore(&paths, "main", &game, &id, "").await.unwrap();
         assert_eq!(std::fs::read(game.join(r"SPT\user\profiles\abc.json")).unwrap(), b"x");
         assert!(oldest.join("abc.json").is_file(), "正在恢复的备份不能被清理");
 
@@ -438,7 +486,7 @@ mod tests {
         let id = first.dir.file_name().unwrap().to_string_lossy().to_string();
         std::fs::remove_file(first.dir.join("abc.json")).unwrap();
 
-        assert!(restore(&paths, "main", &game, &id).await.is_err());
+        assert!(restore(&paths, "main", &game, &id, "").await.is_err());
         let again = backup_profiles(&paths, "main", &game, "装 B 前").await.unwrap().unwrap();
         assert!(!again.reused, "上一份缺文件时要重新备份");
         assert_eq!(std::fs::read(again.dir.join("abc.json")).unwrap(), b"data");

@@ -685,6 +685,29 @@ pub fn judge<'a>(repo: &'a Repo, kind: &str, current: &str, family: Option<&Fami
     }
 }
 
+/// 这种文件的全部发布，换成和 Forge 一样的形式，给升级 SPT 前的检查用。
+pub fn plain_releases(repo: &Repo, kind: &str, family: &Family) -> Vec<crate::updates::Release> {
+    let (list, _) = candidates(repo, kind, Some(family));
+    list.iter()
+        .map(|p| crate::updates::Release {
+            version: p.version().to_string(),
+            constraint: p.constraint().to_string(),
+            published: p.release.published.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// 这个项目有没有适配这个系列的发布：`Some(Some(版本))` 有，`Some(None)` 没有，`None` 看不出来。
+pub fn supports(repo: &Repo, family: &Family) -> Option<Option<String>> {
+    let fits = |r: &&Release| r.mains().any(|f| matches!(f.level(Some(family)), Some(CompatLevel::Exact | CompatLevel::Series)));
+    if let Some(release) = repo.releases.iter().find(fits) {
+        return Some(Some(release.version.clone()));
+    }
+    // 最新的发布没写适配哪个版本时，不能说没有
+    repo.releases.first()?.mains().all(|f| !f.constraint.is_empty()).then_some(None)
+}
+
 /// 检查结果里 `target` 一项。
 pub fn target_json(repo: &Repo, pick: &Pick, family: Option<&Family>) -> Value {
     json!({

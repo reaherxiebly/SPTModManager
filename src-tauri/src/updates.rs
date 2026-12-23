@@ -225,13 +225,15 @@ pub fn judge<'a>(releases: &'a [Release], current: &str, family: Option<&Family>
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Known {
+pub struct Known {
     /// 查询时间，毫秒
     time: i64,
-    name: String,
+    pub name: String,
     author: String,
-    url: String,
-    releases: Vec<Release>,
+    pub url: String,
+    /// 分类编号；旧缓存里没有，为 0
+    pub category: u64,
+    pub releases: Vec<Release>,
     /// `releases` 是否是全部版本，而不只是最近几个
     full: bool,
     /// Forge 上已经查不到
@@ -247,6 +249,7 @@ impl Known {
             name: text("name"),
             author: value.pointer("/owner/name").and_then(Value::as_str).unwrap_or("").to_string(),
             url: text("detail_url"),
+            category: value.pointer("/category/id").and_then(Value::as_u64).unwrap_or(0),
             full: versions.len() < RECENT,
             releases: sort_forge_versions(versions).iter().map(Release::of).collect(),
             missing: false,
@@ -275,7 +278,7 @@ impl Known {
     }
 }
 
-type Cache = BTreeMap<u64, Known>;
+pub type Cache = BTreeMap<u64, Known>;
 
 fn cache_file(paths: &Paths) -> PathBuf {
     paths.data_dir.join("library").join("update-cache.json")
@@ -297,7 +300,7 @@ async fn refresh(paths: &Paths, forge: &Arc<Forge>, ids: &BTreeSet<u64>, max_age
     let answers: Vec<(Vec<u64>, AppResult<Value>)> = stream::iter(stale.chunks(BATCH).map(<[u64]>::to_vec))
         .map(|chunk| async move {
             let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            let query = format!("/mods?filter%5Bid%5D={}&per_page={BATCH}&include=versions", urlencode(&list));
+            let query = format!("/mods?filter%5Bid%5D={}&per_page={BATCH}&include=versions,category", urlencode(&list));
             (chunk, forge.get(&query, 0).await)
         })
         .buffer_unordered(PARALLEL)
@@ -333,6 +336,46 @@ async fn refresh(paths: &Paths, forge: &Arc<Forge>, ids: &BTreeSet<u64>, max_age
             cache.insert(id, known);
         }
     }
+    (cache, warning)
+}
+
+async fn save_cache(paths: &Paths, cache: &Cache) {
+    if let Ok(value) = serde_json::to_value(cache) {
+        let _ = write_json_atomic(cache_file(paths), &value).await;
+    }
+}
+
+/// 把这些模组的版本列表换成全部版本。没取到的保持原样。
+async fn fill_history(forge: &Arc<Forge>, cache: &mut Cache, ids: Vec<u64>) {
+    let lists: Vec<(u64, AppResult<Vec<Value>>)> = stream::iter(ids)
+        .map(|id| async move { (id, forge.versions(&id.to_string()).await) })
+        .buffer_unordered(PARALLEL)
+        .collect()
+        .await;
+    for (id, list) in lists {
+        if let (Ok(list), Some(known)) = (list, cache.get_mut(&id)) {
+            known.releases = list.iter().map(Release::of).collect();
+            known.full = true;
+        }
+    }
+}
+
+/// 取得这些模组的版本列表，给升级 SPT 前的检查用。`deeper` 说最近几个版本不够判断时，再取全部。
+/// 返回缓存，以及没能连上 Forge 时的说明。
+pub async fn known_releases(
+    paths: &Paths,
+    forge: &Arc<Forge>,
+    ids: &BTreeSet<u64>,
+    max_age_ms: i64,
+    deeper: &(dyn Fn(u64, &[Release]) -> bool + Sync),
+) -> (Cache, String) {
+    let (mut cache, warning) = refresh(paths, forge, ids, max_age_ms).await;
+    if warning.is_empty() {
+        let more = ids.iter().copied().filter(|id| cache.get(id).is_some_and(|k| !k.full && deeper(*id, &k.releases))).collect();
+        fill_history(forge, &mut cache, more).await;
+    }
+    // 其他模组的记录留着：这里只查了一部分
+    save_cache(paths, &cache).await;
     (cache, warning)
 }
 
@@ -449,22 +492,10 @@ pub async fn check(
         })
         .collect();
     if warning.is_empty() {
-        let lists: Vec<(u64, AppResult<Vec<Value>>)> = stream::iter(deeper)
-            .map(|id| async move { (id, forge.versions(&id.to_string()).await) })
-            .buffer_unordered(PARALLEL)
-            .collect()
-            .await;
-        for (id, list) in lists {
-            if let (Ok(list), Some(known)) = (list, cache.get_mut(&id)) {
-                known.releases = list.iter().map(Release::of).collect();
-                known.full = true;
-            }
-        }
+        fill_history(forge, &mut cache, deeper).await;
     }
     cache.retain(|id, _| ids.contains(id));
-    if let Ok(value) = serde_json::to_value(&cache) {
-        let _ = write_json_atomic(cache_file(paths), &value).await;
-    }
+    save_cache(paths, &cache).await;
 
     let auto = links::auto_ids(paths).await;
     let mut mods: Vec<Value> = ids
@@ -979,6 +1010,12 @@ mod flow_tests {
                 release("1.0.0", "SPT 4.1", 1, &["Demo-1.0.0.zip"]),
             ]);
         }
+        if path.starts_with("/repos/project-fika/fika-plugin/releases") {
+            return json!([{
+                "tag_name": "v2.4.1", "name": "", "body": "", "published_at": "2026-10-09T00:00:00Z", "html_url": "",
+                "assets": [{ "name": "Fika.Release.2.4.1.SPT.4.1.zip", "size": 9, "browser_download_url": "" }],
+            }]);
+        }
         if path.starts_with("/mod/77/versions") {
             json!({ "success": true, "data": versions, "meta": { "current_page": 1, "last_page": 1 } })
         } else if path.starts_with("/mods/dependencies") {
@@ -1096,6 +1133,46 @@ mod flow_tests {
             self.server.abort();
             let _ = std::fs::remove_dir_all(&self.paths.app_dir);
         }
+    }
+
+    #[tokio::test]
+    async fn mods_are_judged_before_a_new_spt_without_touching_files() {
+        use crate::spt_upgrade::{check as before, Installed};
+        let env = Env::new("before-upgrade").await;
+        let file = put(&env.dir("main"), r"BepInEx\plugins\Demo\Demo.dll", CLIENT);
+        let has = |tag: &str, name: &str, version: &str, source: Option<Source>, compat: &str| Installed {
+            tag: tag.into(),
+            name: name.into(),
+            key: name.into(),
+            version: version.into(),
+            source,
+            compat: parse_spt_range(compat),
+        };
+        let mods = || {
+            vec![
+                has("linked", "Demo", "1.0.0", Some(Source::Forge(77)), ""),
+                has("github", "Demo", "1.0.0", Some(on_github("").id), ""),
+                has("same-name", "Demo Mod", "1.1.0", None, "4.1.5"),
+                has("stranger", "Nobody Knows", "0.1", None, ""),
+            ]
+        };
+        let result = before(&env.paths, &env.forge, &env.github, "5.0.0", "4.1.5", mods(), true).await.unwrap();
+        let of = |i: usize| (result["mods"][i]["fate"].as_str().unwrap(), result["mods"][i]["why"].as_str().unwrap());
+        assert_eq!((of(0), &result["mods"][0]["target"]["version"]), (("up", "written"), &json!("2.0.0")), "{result}");
+        assert_eq!(result["mods"][0]["id"], json!(77));
+        assert_eq!((of(1), &result["mods"][1]["target"]["version"]), (("ask", "blank"), &json!("1.3.0")), "{result}");
+        assert_eq!((of(2), &result["mods"][2]["guess"]), (("up", "written"), &json!(true)), "按名称找到的要标明：{result}");
+        assert_eq!((of(3), &result["mods"][3]["id"]), (("ask", "unlinked"), &Value::Null), "{result}");
+        assert_eq!((&result["fika"]["ok"], &result["same"], &result["warning"]), (&json!(false), &json!(false), &json!("")), "{result}");
+
+        // 同一系列内升级：都能继续用，不去找没关联的模组
+        env.asked.lock().unwrap().clear();
+        let result = before(&env.paths, &env.forge, &env.github, "4.1.6", "4.1.5", mods(), true).await.unwrap();
+        assert!(result["mods"].as_array().unwrap().iter().all(|m| m["fate"] == "ok"), "{result}");
+        assert_eq!(result["fika"], json!({ "ok": true, "version": "2.4.1" }));
+        assert!(!env.asked.lock().unwrap().iter().any(|p| p.contains("query=")), "{:?}", env.asked.lock().unwrap());
+        assert!(before(&env.paths, &env.forge, &env.github, "随便", "4.1.5", mods(), false).await.is_err());
+        assert_eq!(std::fs::read(file).unwrap(), CLIENT);
     }
 
     #[tokio::test]
