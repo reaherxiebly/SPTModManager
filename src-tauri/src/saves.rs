@@ -1064,9 +1064,7 @@ mod tests {
         let real = env.root.join("elsewhere");
         let dir = env.root.join(r"new\SPT_Runtime\user\profiles");
         std::fs::create_dir_all(&real).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&dir).arg(&real).output().unwrap();
-        assert!(made.status.success());
+        crate::instances::create_junction(&real, &dir).unwrap();
         bring(&env.paths, &json!({ "id": SAVE, "end": "main", "target": "headless" })).await.unwrap();
         assert!(real.join(format!("{SAVE}.json")).is_file());
         assert_eq!(list(&env.paths, &json!({})).await.unwrap()["saves"].as_array().unwrap().len(), 2);

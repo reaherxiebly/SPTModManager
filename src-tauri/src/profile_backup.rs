@@ -190,11 +190,30 @@ async fn ensure_server_stopped(game_root: &Path) -> AppResult<()> {
         crate::util::win_key(&exe.to_string_lossy()),
         crate::util::win_key(&crate::util::real_path(&exe).to_string_lossy()),
     ];
+    // 进程刚启动或正在退出的一瞬间读不出路径（刚点完「停止」就会碰上），过一会儿再看，一直读不出才拒绝
+    for _ in 0..UNSURE_RETRIES {
+        match scan().await {
+            Ok(scan) if unsure(&scan) => tokio::time::sleep(UNSURE_WAIT).await,
+            result => return check_stopped(&result?, &keys),
+        }
+    }
+    check_stopped(&scan().await?, &keys)
+}
+
+const UNSURE_RETRIES: usize = 8;
+const UNSURE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+async fn scan() -> AppResult<crate::procs::Scan> {
     match tokio::task::spawn_blocking(crate::procs::scan_processes).await {
-        Ok(Ok(scan)) => check_stopped(&scan, &keys),
+        Ok(Ok(scan)) => Ok(scan),
         // 宁可让用户重试，也不在不确定时覆盖档案
         _ => Err(AppError::new("读不到进程列表，无法确认服务端已关闭，没有改动存档")),
     }
+}
+
+/// 有服务端在运行，但看不出属于哪个目录
+fn unsure(scan: &crate::procs::Scan) -> bool {
+    scan.unreadable.iter().any(|name| name.eq_ignore_ascii_case(SERVER_EXE))
 }
 
 /// `keys`：服务端 exe 的完整路径（`win_key` 写法）
@@ -202,7 +221,7 @@ fn check_stopped(scan: &crate::procs::Scan, keys: &[String]) -> AppResult<()> {
     if scan.rows.iter().any(|row| keys.contains(&crate::util::win_key(&row.exe))) {
         return Err(AppError::new("服务端正在运行，请先关闭服务端再改动存档"));
     }
-    if scan.unreadable.iter().any(|name| name.eq_ignore_ascii_case(SERVER_EXE)) {
+    if unsure(scan) {
         return Err(AppError::new(
             "有一个 SPT.Server.exe 正在运行，但没有权限查看它属于哪个目录，请先关闭它再改动存档",
         ));
