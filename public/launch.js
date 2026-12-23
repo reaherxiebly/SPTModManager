@@ -7,6 +7,8 @@ const STEPS = ['server', 'headless', 'launcher', 'game'];
 const grp = k => PS.p?.groups?.[k] || { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] };
 const serverLabel = () => PS.p?.serverTarget?.label || D.state?.serverTarget?.label || '服务端';
 const stepName = k => ({ server: serverLabel(), headless: 'Headless', launcher: '启动器', game: '游戏' })[k];
+/** 步骤名。「Fika 端服务端」只有「服务端」三个字和导航栏里的对应，前半截留在原处 */
+const stepHtml = k => { const n = stepName(k), i = k === 'server' ? Math.max(0, n.lastIndexOf('服务端')) : 0; return `${esc(n.slice(0, i))}<span class="fxn">${esc(n.slice(i))}</span>`; };
 const anyRunning = () => !!PS.p && ['server', 'headless', 'launcher', 'game'].some(k => grp(k).running);
 const headlessOn = () => hasFika() && !!D.state?.headlessEnabled;
 
@@ -214,7 +216,7 @@ R.launch = function renderLaunch() {
     const btns = (canStart ? `<button type="button" class="icb" data-act="start-one" data-t="${k}" aria-label="只启动${esc(stepName(k))}" title="只启动${esc(stepName(k))}">${ic('play')}</button>` : '')
       + (pz ? `<button type="button" class="icb" data-act="proc" data-t="${k}" data-a="resume" aria-label="恢复${esc(stepName(k))}" title="恢复${esc(stepName(k))}"${attr('disabled', PS.busy)}>${ic('play')}</button>` : '')
       + (gk.count ? `<button type="button" class="icb" data-act="proc" data-t="${k}" data-a="stop" aria-label="停止${esc(stepName(k))}" title="停止${esc(stepName(k))}"${attr('disabled', PS.busy)}>${ic('stop')}</button>` : '');
-    return `<li class="${c}" data-key="${k}"><span class="n" aria-hidden="true">${i + 1}</span><b>${esc(stepName(k))}</b><span class="bt">${btns}</span><small>${esc(sub[k])}</small><span class="sta">${bz || (k === 'server' && LN.stopping) ? '<span class="spin"></span>' : ''}${esc(stTForA11y(stT))}</span></li>`;
+    return `<li class="${c}" data-key="${k}"><span class="n" aria-hidden="true">${i + 1}</span><b>${stepHtml(k)}</b><span class="bt">${btns}</span><small>${esc(sub[k])}</small><span class="sta">${bz || (k === 'server' && LN.stopping) ? '<span class="spin"></span>' : ''}<span class="fxs">${esc(stTForA11y(stT))}</span></span></li>`;
   }).join('');
   const hlInstalled = !!detected('headless')?.isHeadless;
   const hlDis = !F || (!hlInstalled && !D.state.headlessEnabled);
@@ -233,7 +235,7 @@ R.launch = function renderLaunch() {
   <div class="acts">${LN.fail && !LN.running ? '<span class="row" style="gap:8px"><button type="button" class="btn" data-act="log-open">查看日志</button><button type="button" class="btn" data-act="report" data-cat="startup">上报问题</button></span>' : ''}
   ${F ? `<label class="lbl" title="${esc(hlTip)}">${sw(String(!!D.state.headlessEnabled), 'hl-toggle', '同时启动 Headless', '', { dis: hlDis || LN.running })}同时启动 Headless</label>` : ''}
   ${LN.running ? `<button type="button" class="btn gho" data-act="launch-cancel">中断</button>` : ''}
-  ${showStop ? `<button type="button" class="btn xl" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri xl" data-act="launch-all"${attr('disabled', goOff)}>${LN.running ? '<span class="spin on"></span>' : ic('play')}${LN.running ? '正在启动' : goT}</button>`}</div></section>
+  ${showStop ? `<button type="button" class="btn xl fxb" data-act="stop-all"${attr('disabled', PS.busy)}><span class="fxl">${ic('stop')}停止全部</span></button>` : `<button type="button" class="btn pri xl fxb" data-act="launch-all"${attr('disabled', goOff)}><span class="fxl">${LN.running ? '<span class="spin on"></span>' : ic('play')}${LN.running ? '正在启动' : goT}</span></button>`}</div></section>
   <ol class="seq pan" aria-label="启动顺序">${steps}</ol>
   <div class="two">
   ${recPanel()}
@@ -271,21 +273,21 @@ function recentInstalls(n) {
   return out;
 }
 
-// ---------------- 侧栏：运行状态（启动页不重复显示） ----------------
+// ---------------- 导航栏：运行状态。启动页上不显示，进出启动页时和那里的步骤、按钮互相变过去（app.css 的 fly） ----------------
 R.shell = function renderShell() {
   const nm = D.unified.filter(x => x.anyInstalled).length;
   $('#navModsN').textContent = nm || '';
   const box = $('#run');
-  const hide = U.page === 'launch' && Look.layout !== 'top';
+  const hide = U.page === 'launch';
   box.hidden = hide;
   if (hide) return;
   if (!D.state) { morph(box, ''); return; }
   if (!hasMain()) { morph(box, `<ul></ul><button type="button" class="btn" data-act="go" data-go="setup">${ic('play')}先安装 SPT</button>`); return; }
   const rows = STEPS.filter(k => k !== 'headless' || hasFika()).map(k => {
     const gk = grp(k), busy = (LN.running && LN.step === k) || gk.pausedCount;
-    return `<li class="${gk.running && !gk.pausedCount ? 'on' : busy ? 'busy' : ''}" data-key="${k}" title="${esc(stepName(k))}：${PSTAT[gk.status] || '未运行'}"><span class="dot"></span><span>${k === 'server' ? '服务端' : esc(stepName(k))}</span><span>${busy && !gk.pausedCount ? '正在启动' : PSTAT[gk.status] || '未运行'}</span></li>`;
+    return `<li class="${gk.running && !gk.pausedCount ? 'on' : busy ? 'busy' : ''}" data-key="${k}" title="${esc(stepName(k))}：${PSTAT[gk.status] || '未运行'}"><span class="dot"></span><span class="fxn">${k === 'server' ? '服务端' : esc(stepName(k))}</span><span class="fxs">${busy && !gk.pausedCount ? '正在启动' : PSTAT[gk.status] || '未运行'}</span></li>`;
   }).join('');
   const stopNow = !LN.running && grp('server').running && (grp('launcher').running || grp('game').running);
-  morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri" data-act="launch-all"${attr('disabled', PS.busy || LN.running || !!grp('inactiveServer').count)}>${LN.running ? '<span class="spin on"></span>正在启动' : ic('play') + '启动游戏'}</button>`}`);
+  morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn fxb" data-act="stop-all"${attr('disabled', PS.busy)}><span class="fxl">${ic('stop')}停止全部</span></button>` : `<button type="button" class="btn pri fxb" data-act="launch-all"${attr('disabled', PS.busy || LN.running || !!grp('inactiveServer').count)}><span class="fxl">${LN.running ? '<span class="spin on"></span>正在启动' : ic('play') + '启动游戏'}</span></button>`}`);
 };
 ENTER.launch = () => { loadReleasesForTip(); loadRecords(); };

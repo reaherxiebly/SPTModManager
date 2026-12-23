@@ -21,7 +21,11 @@ const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chr
 
 /** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度；turn 是换导航位置，滑动而不是淡化 */
 const CASES = [
-  ['页面：启动 → 模组', `go('launch')`, `go('mods')`, '#main', { move: 1, ind: 1 }],
+  ['页面：启动 → 模组', `go('launch')`, `go('mods')`, '#main', { move: 1, ind: 1, fly: 1 }],
+  ['启动页：侧边，缩到导航栏', `setLook('layout','side');go('launch')`, `go('mods')`, '#app', { move: 1, fly: 1 }],
+  ['启动页：侧边，从导航栏回来', `setLook('layout','side');go('mods')`, `go('launch')`, '#app', { move: 1, fly: 1 }],
+  ['启动页：顶部，缩到导航栏', `setLook('layout','top');go('launch')`, `go('set')`, '#app', { move: 1, fly: 1, after: `setLook('layout','side')` }],
+  ['启动页：顶部，从导航栏回来', `setLook('layout','top');go('set')`, `go('launch')`, '#app', { move: 1, fly: 1, after: `setLook('layout','side')` }],
   ['页面：模组 → 设置', `go('mods')`, `go('set')`, '#main', { move: 1, ind: 1 }],
   ['页面：存档 → 模组库', `go('save')`, `go('lib')`, '#main', { move: 1, ind: 1 }],
   ['页签：已安装 → 压缩包', `MU.sub='inst';go('mods');rerender('mods')`, `$('.tab[data-v=arc]').click()`, '#main', { move: 1 }],
@@ -120,7 +124,7 @@ async function open(n, errs) {
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };
-  for (const pg of ['lib', 'save', 'set', 'mods']) { await ev(`go('${pg}');1`); await calm(); }
+  for (const pg of ['lib', 'save', 'set', 'launch', 'mods']) { await ev(`go('${pg}');1`); await calm(); }
   return { send, ev, until, speed, calm, close: () => proc.kill() };
 }
 
@@ -158,7 +162,7 @@ async function ends(c, prep, run, o) {
   const shot = async () => rgb(Buffer.from((await c.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true })).result.data, 'base64'));
   const rects = q => c.ev(`$$(${JSON.stringify(q)}).filter(e=>e.offsetWidth).map(e=>{const r=e.getBoundingClientRect();return[r.x,r.y,r.right,r.bottom].map(v=>v*${SCALE})})`);
   await c.ev(`${prep};1`); await sleep(120); await c.calm(); await sleep(200);
-  const idle = '.brand,.ni:not([aria-current])', a = await shot(), was = await rects(idle);
+  const idle = '.brand,.ni:not([aria-current])', a = await shot(), was = await rects(idle), cur = o.fly ? await rects('.ni[aria-current]') : [];
   // 过渡一出现就停住，等轮询会错过：有的操作会接着触发第二次过渡
   const info = await c.ev(`await (async()=>{
     ${run};
@@ -175,9 +179,9 @@ async function ends(c, prep, run, o) {
     return{n:0,ind:0};
   })()`);
   await sleep(150);
-  // 前后都没选中的导航项和标题一直不该变；正在过渡的区域第一刻还是旧样子。页签条、分段按钮和运行状态是马上换的，不算
+  // 前后都没选中的导航项和标题一直不该变；正在过渡的区域第一刻还是旧样子。页签条、分段按钮和运行状态是马上换的，不算；进出启动页（fly）时导航的选中项也是
   const s = await shot(), now = await rects(idle), still = was.filter(p => now.some(q => p.every((v, i) => Math.abs(v - q[i]) < 1)));
-  const zone = o.fixed || o.look ? [] : await rects('[data-vt]'), skip = await rects('.tabs,.seg,.run');
+  const zone = o.fixed || o.look ? [] : await rects('[data-vt]'), skip = [...await rects('.tabs,.seg,.run'), ...cur, ...o.fly ? await rects('.ni[aria-current]') : []];
   await c.ev('for(const a of __held)a.currentTime=a.effect.getComputedTiming().endTime;1'); await sleep(150);
   const e = await shot();
   await c.ev('for(const a of __held){a.currentTime=Math.max(0,a.effect.getComputedTiming().endTime-1);a.play()}1');
@@ -191,13 +195,14 @@ async function ends(c, prep, run, o) {
   return { bad, text: !info.n && !o.fixed ? '没有等到过渡' : `首帧 ${first}，末帧 ${last}${o.ind && info.ind ? '，选中条没有直接就位' : ''}` };
 }
 
-/** 用真实鼠标：没放完就点、连着切、减少动画 */
+/** 用真实鼠标点一下 */
+const tapper = c => async s => {
+  const p = await c.ev(`(e=>{const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})(${s})`);
+  for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
+};
+/** 没放完就点、连着切、减少动画 */
 async function eager(c) {
-  const out = [], ok = (n, v) => out.push((v ? '' : '!! ') + n);
-  const tap = async s => {
-    const p = await c.ev(`(e=>{const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})(${s})`);
-    for (const type of ['mousePressed', 'mouseReleased']) await c.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
-  };
+  const out = [], ok = (n, v) => out.push((v ? '' : '!! ') + n), tap = tapper(c);
   await c.ev(`MU.sub='inst';MU.f='all';MU.q='';go('mods');rerender('mods');1`); await c.calm(); await c.speed(0.03);
   await tap(`$$('#scr-mods .tn')[3]`); ok('点击：详情开始过渡', await c.until(`!!$('.side[data-vt]')&&$('#scr-mods .side h2').textContent===$$('#scr-mods .tn')[3].textContent`));
   await tap(`$('#scr-mods .side [data-act=tag-pick]')`); ok('点击：没放完就点里面的按钮也有效', await c.until(`DLG.length===1`)); await c.ev(`closeDlg();1`);
@@ -218,12 +223,33 @@ async function eager(c) {
   return out.join('\n');
 }
 
+/** 进出启动页：两处不同时出现；步骤和按钮从一处移到另一处；途中能往回点；放不下时退回普通淡化 */
+async function flights(c) {
+  await c.send('Emulation.setEmulatedMedia', { features: [] }); // 上一项检查可能还开着「减少动画」
+  const out = [], ok = (n, v) => out.push((v ? '' : '!! ') + n), tap = tapper(c);
+  const names = `document.getAnimations().map(a=>/group\\((f\\w+)\\)/.exec(a.effect.pseudoElement||'')?.[1]).filter(Boolean).sort().join()`;
+  for (const l of ['side', 'top']) {
+    const w = l === 'side' ? '侧边' : '顶部', all = l === 'side' ? 'fb,fl,fn1,fn2,fn3,fn4,fs1,fs2,fs3,fs4' : 'fb,fl,fn1,fn2,fn3,fn4';
+    await c.speed(1); await c.ev(`setLook('layout','${l}');go('launch');1`); await c.calm(); ok(`启动页（${w}）：导航栏不重复显示`, await c.ev(`$('#run').hidden&&!!$('.go .fxb').offsetWidth`));
+    await c.speed(0.05); await tap(`$('[data-go=mods]')`); const t0 = Date.now(), got = await c.until(`${names}==='${all}'`, 6000); ok(`启动页（${w}）：每一项都移过去` + (got ? '' : `（实际：${await c.ev(`[${names},U.page,APP.dataset.vt,$('#stage').dataset.vt,SOFT.on.size].join(' ')`)}，等了 ${Date.now() - t0} 毫秒）`), got); if (l === 'top') ok('启动页：移动时不丢项', await c.ev(`!!$('#run .fxb').offsetWidth`));
+    await tap(`$('[data-go=launch]')`); ok(`启动页（${w}）：途中能往回点`, await c.until(`U.page==='launch'&&!$('#scr-launch').hidden&&$('#run').hidden`)); await c.speed(1); await c.calm();
+  }
+  await c.ev(`setLook('layout','side');setLogOpen(true);LG.h=700;APP.style.setProperty('--lh','700px');$('#log').style.setProperty('--lh','700px');1`); await c.calm(); await c.speed(0.05);
+  await tap(`$('[data-go=mods]')`); ok('启动页：被日志挡住时普通淡化', await c.until(`!!$('#stage[data-vt=page]')`) && await c.ev(`${names}===''`)); await c.speed(1); await c.calm(); await c.speed(0.05);
+  await tap(`$('[data-go=launch]')`); ok('启动页：回来时被挡住也普通淡化', await c.until(`APP.dataset.vt==='page'&&U.page==='launch'`)); await c.speed(1); await c.calm(); await c.ev(`setLogOpen(false);1`); await c.calm();
+  await c.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await tap(`$('[data-go=mods]')`); ok('启动页：减少动画时直接换', await c.until(`!$('#scr-mods').hidden&&!$('#run').hidden`) && await c.ev(`!$('[data-vt]')`));
+  await c.send('Emulation.setEmulatedMedia', { features: [] });
+  return out.join('\n');
+}
+
 async function main() {
   if (!EXE) { console.error('没有找到 Chrome 或 Edge，用环境变量 CHROME 指定'); process.exit(2); }
   process.env.PORT = String(PORT); require('./server.js');
   if (process.env.SHOT) fs.mkdirSync(process.env.SHOT, { recursive: true });
   const only = process.argv.slice(2), errs = new Set(), jobs = CASES.filter(c => !only.length || only.some(k => c[0].includes(k))).map(c => [c[0], tab => measure(tab, c)]);
   if (!only.length || only.some(k => '点击'.includes(k))) jobs.push(['点击', eager]);
+  if (!only.length || only.some(k => '启动页衔接'.includes(k))) jobs.push(['启动页衔接', flights]);
   const lines = new Array(jobs.length); let next = 0;
   await Promise.all([0, 1, 2].slice(0, jobs.length).map(async n => {
     const tab = await open(n, errs);
