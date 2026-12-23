@@ -1,13 +1,14 @@
 'use strict';
 // 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 升级 SPT 前的检查 → 安装时关联 → 自动更新」，以及
-// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来」，再核对磁盘上的结果。
+// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来、分清哪个在用」→「启动页的个人记录」，再核对磁盘上的结果。
 // 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
 //   npm run build:debug -- --no-bundle
 //   node scripts/smoke-updates.js [程序路径]
 //
 // 游戏目录、数据目录、浏览器目录都建在系统临时目录里，Forge 和 GitHub 换成本机的假接口，不联网，结束后全部删掉。
-// 管理器同时只能开一个：运行前先关掉正在用的管理器。
+// 管理器同时只能开一个。正在用的不想关，构建时换一个标识就互不影响：
+//   npx tauri build --debug --no-bundle --config '{"identifier":"spt.smoke.test"}'
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -63,6 +64,20 @@ function prepare() {
         ...(dir === 'game' ? [{ _id: n(3), _tpl: MOD_ITEM, parentId: n(2), slotId: 'hideout' }, { _id: n(4), _tpl: PISTOL, parentId: n(3), slotId: 'main' }, { _id: n(5), _tpl: PISTOL, parentId: n(99), slotId: 'main' }] : [])] } } } }));
   }
   put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
+}
+
+const BOT = '6a0000000000000000000b02', fika0 = {};
+/** Fika 端：照主端的样子建。一个存档是玩家的（进度更多、打过一局），一个是 Headless 客户端的 */
+function prepareFika() {
+  const base = at('fika', 'SPT_Runtime');
+  fs.cpSync(at('game', 'SPT_Runtime', 'SPT_Data'), path.join(base, 'SPT_Data'), { recursive: true });
+  put(path.join(base, 'SPT.Server.exe'), ''); put(path.join(base, 'user', 'mods', 'fika-server', 'FikaServer.dll'), dll('fika'));
+  const at0 = Math.floor(Date.now() / 1000) - 3600, me = JSON.parse(saveFile('game', SAVE)), bot = JSON.parse(saveFile('game', SAVE)), n = (Key, Value) => ({ Key, Value });
+  Object.assign(me.characters.pmc.Info, { Level: 21, Experience: 300000 });
+  me.characters.pmc.Stats = { Eft: { LastSessionDate: at0, TotalInGameTime: 1800, OverallCounters: { Items: [n(['Sessions', 'Pmc'], 1), n(['ExitStatus', 'Survived', 'Pmc'], 1), n(['Kills'], 3), n(['LifeTime', 'Pmc'], 1800)] } } };
+  bot.info.id = BOT; bot.info.username = 'headless_' + BOT;
+  Object.assign(bot.characters.pmc.Info, { Nickname: 'headless_' + BOT, Level: 1, Experience: 0, MemberCategory: 128 });
+  for (const [id, data] of [[SAVE, me], [BOT, bot]]) { fika0[id] = JSON.stringify(data); put(path.join(base, 'user', 'profiles', id + '.json'), fika0[id]); }
 }
 
 // ---------------- 假的 Forge ----------------
@@ -219,6 +234,15 @@ async function run(js) {
   ok('从旧目录带过来，旧存档没有变', /Marlow 已经带过来/.test(moved) && saveFile('game', SAVE2).includes('Marlow') && saveFile('old', SAVE2) === old0, moved);
   const ai = await js(`const a = { save: 'Kestrel', why: '试试', ops: [{ op: 'set', path: '/characters/pmc/Info/Level', value: 10 }] }, t = AIT.get('edit_save'), p = await t.plan(a), d = (await AIT.get('read_save').run({ save: 'Kestrel', path: '/info' })).d; await t.run(a, p); return JSON.stringify([p.list, d]);`);
   ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
+  // 存档归属：加上 Fika 端，那边有同一个编号、进度更多的存档，还有 Headless 客户端的
+  prepareFika();
+  const who = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
+    const shown = rows().join('|'), all = await flip(4); await flip(1); return { active: SV.active, roles: SV.list.map(s => [s.end, s.id, s.role, s.summary?.level].join()).sort(), shown, all };`);
+  ok('分清正在用的、没在用的和 Headless 的存档', who.active === 'headless' && who.roles.join(' ') === ['headless,' + SAVE + ',user,21', 'headless,' + BOT + ',bot,1', 'main,' + SAVE + ',idle,10', 'main,' + SAVE2 + ',idle,9'].sort().join(' '), JSON.stringify(who));
+  ok('默认只列正在用的，展开后都能看到', /Kestrel.*21 级/.test(who.shown) && !/Marlow|专用客户端/.test(who.shown) && /Marlow/.test(who.all) && /专用客户端/.test(who.all), JSON.stringify(who));
+  ok('列存档不改动文件', saveFile('fika', BOT) === fika0[BOT] && saveFile('fika', SAVE) === fika0[SAVE]);
+  const rec = await js(`const r = await api('/api/raid-records'); go('launch'); const t = () => $('#scr-launch').textContent.replace(/\\s+/g, ' '); await until(() => /Kestrel/.test(t()), 4000).catch(() => {}); return { state: r.state, list: r.profiles.map(p => p.key + ',' + p.role), text: t() };`);
+  ok('启动页的个人记录用的是正在用的存档', rec.state === 'ok' && rec.list[0] === 'headless/' + SAVE + ',user' && !rec.list.some(x => x.includes(BOT)) && /21/.test(rec.text), JSON.stringify(rec));
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
   // 切换过渡：这台电脑的 WebView2 支持就要真的用上；不支持时直接换
   const soft = await js(`wake(); go('mods'); await until(() => !$('#scr-mods').hidden && !$('[data-vt]')); const out = []; for (const p of ['set', 'lib', 'save', 'mods']) { const t0 = performance.now(); go(p); const nav = $('#nav [aria-current]').dataset.go === p, vt = await until(() => $('#stage[data-vt=page]') || !APP.startViewTransition); await until(() => !$('.screen[data-page=' + p + ']').hidden); out.push([nav, !!vt, Math.round(performance.now() - t0)]); await until(() => !$('[data-vt]')); } return { can: !!APP.startViewTransition, ver: navigator.userAgent.match(/Edg\\/([\\d.]+)/)?.[1], out };`);

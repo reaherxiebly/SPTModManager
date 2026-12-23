@@ -41,6 +41,7 @@
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
 | `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
 | `headless.rs` | Headless 报错日志归因 |
+| `save_owner.rs` | 存档归谁：玩家正在用的、没在用的、Headless 的；上次进游戏连的哪台服务端。「存档」页和战绩共用 |
 | `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
 | `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
 | `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销 |
@@ -165,7 +166,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
