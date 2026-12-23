@@ -426,11 +426,11 @@ function syncInert() {
   for (const id of ['rail', 'main', 'dlPop', 'toasts']) { const el = $('#' + id); if (el) el.inert = !!top; }
   DLG.forEach(d => { d.el.inert = d !== top; });
 }
-/** d = { render() 返回弹窗内部 HTML, cls: 'w'|'n', busy(), onClose(result), dismiss } */
+/** d = { render() 返回弹窗内部 HTML, cls: 'w'|'n', side 从右侧滑出, busy(), onClose(result), dismiss } */
 function openDlg(d) {
   d.trigger = document.activeElement;
   const scrim = document.createElement('div');
-  scrim.className = 'scrim' + (APP.classList.contains('live') ? ' fx-in' : '');
+  scrim.className = 'scrim' + (d.side ? ' dr' : '') + (APP.classList.contains('live') ? ' fx-in' : '');
   scrim.innerHTML = `<div class="dlg ${d.cls || ''}" role="dialog" aria-modal="true"></div>`;
   d.el = scrim; d.box = scrim.firstChild;
   scrim.addEventListener('pointerdown', e => { if (e.target === scrim && d.dismiss !== false) closeDlg(d, undefined); });

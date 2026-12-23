@@ -152,6 +152,7 @@
     if (path === '/api/launch') return invoke('launch', { body });
     if (path === '/api/procs/control') return invoke('procs_control', { body });
     if (path === '/api/procs') return invoke('procs');
+    if (path === '/api/raid-records') return invoke('raid_records');
 
     // 本地日志与诊断上报
     if (path === '/api/logs/append') return invoke('append_client_log', { body });

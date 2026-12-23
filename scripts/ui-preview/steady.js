@@ -1,7 +1,7 @@
 // 界面稳定性检查：把每个筛选、下拉框、页签挨个切一遍，凡是没被操作的控件都不应该移动或变宽。
 // 在预览页的控制台执行：
 //   eval(await (await fetch('/__steady.js')).text()); await STEADY()            全部页面
-//   await STEADY('mods')                                                       只查一页（mods / save / lib / lang / fika / set / nav / spt）
+//   await STEADY('mods')                                                       只查一页（launch / mods / save / lib / lang / fika / set / nav / spt）
 // 想看长列表带来的滚动条变化，用 /?many=40 打开；没有 Fika 端用 /?nofika=1。
 // 返回值里「!!」开头的是位置或宽度变了的控件，没有就是通过。
 (() => {
@@ -79,6 +79,15 @@
         await each(out, `导航（${lay === 'top' ? '顶部' : '侧边'}）`, () => nav, ['launch', 'mods', 'save', 'lib', 'lang', 'fika', 'set'].map(p => [PAGES[p], () => go(p)]));
       }
       setLook('layout', 'side'); await nap(300);
+    }
+    if (on('launch')) {
+      go('launch'); await wait(() => document.querySelector('.who')); await calm();
+      const n = document.querySelectorAll('.who .wh').length;
+      await each(out, '启动 · 切换存档', scr, Array.from({ length: n }, (_, i) => [`存档 ${i + 1}`, () => document.querySelectorAll('.who .wh')[i].click()]));
+      document.querySelector('.who .wh').click(); await calm();
+      const m = document.querySelectorAll('.bars button').length;
+      await each(out, '启动 · 指向各局', scr, Array.from({ length: m }, (_, i) => [`第 ${i + 1} 根`, () => document.querySelectorAll('.bars button')[i].dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))]));
+      document.querySelector('.sec [data-act=rec-open]').click(); await calm(); await controls(out, '对局详情'); closeDlg(); await calm();
     }
     if (on('mods')) {
       go('mods'); await wait(() => document.querySelector('.tab')); await calm();
