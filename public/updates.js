@@ -652,5 +652,5 @@ function linkRows(it) {
 /** 模组页右上角的按钮 */
 function updateButton() {
   const n = upView().news.length, run = UP.run;
-  return `<button type="button" class="btn gho" data-act="up-open" data-tab="new">${run ? `<span class="spin on"></span><span>${runText(run)}</span>` : UP.busy ? '<span class="spin"></span>检查更新' : n ? `<span class="upd">可更新 <span class="num">${n}</span></span>` : '检查更新'}</button>`;
+  return `<button type="button" class="btn gho" data-act="up-open" data-tab="new">${run ? `<span class="spin on"></span><span>${runText(run)}</span>` : `${UP.busy ? '<span class="spin"></span>' : ''}${hold(!UP.busy && n ? `<span class="upd">可更新 <span class="num">${n}</span></span>` : '检查更新', ['检查更新', '可更新 88'])}`}</button>`;
 }

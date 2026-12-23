@@ -1,4 +1,4 @@
-// 在 mock-updates.js 之上补存档数据。地址参数：svbad（有要修的）、svbroken（一个文件损坏）、svnone（没有存档）、svfail（修复时核对不上）、svslow=毫秒（检查耗时）
+// 在 mock-updates.js 之上补存档数据。地址参数：svbad（有要修的）、svbroken（一个文件损坏）、svnone（没有存档）、svfail（修复时核对不上）、svslow=毫秒（检查耗时）、svleft（Fika 端没有玩家的存档）、remote（上次连的是别的服务端）
 (function () {
   'use strict';
   const Q = new URLSearchParams(location.search), has = k => Q.has(k), F = !has('nofika');
@@ -10,7 +10,7 @@
   const marlow = () => save('6b02d3f18a4e7c9912ab30de', 240, 1150000, sum('Marlow', 'Bear', 'Standard', 8, { items: 212, rub: 1084200, questsDone: 11, questsActive: 6, hideoutBuilt: 2, hideoutLevels: 2, achievements: 1 }), has('svbroken') ? { error: '存档内容不完整，读不出来', summary: undefined, ready: undefined, version: undefined } : {});
   const tern = () => save('6a0000000000000000000a04', 30, 497000, sum('Tern', 'Usec', 'Standard', 1, { items: 96, rub: 500000, questsActive: 1 }));
   const bot = () => save('6a0000000000000000000a02', 2, 91000, sum('headless_6a0000000000000000000a03', 'Usec', 'Standard', 1, { items: 1 }));
-  const S = has('svnone') ? { main: [], headless: [] } : F ? { main: [tern()], headless: [kestrel(), marlow(), bot()] } : { main: [kestrel(), marlow()], headless: [] };
+  const S = has('svnone') ? { main: [], headless: [] } : F ? { main: [tern()], headless: has('svleft') ? [bot()] : [kestrel(), marlow(), bot()] } : { main: [kestrel(), marlow()], headless: [] };
   const old = [kestrel(), marlow()], baks = {}, fixed = new Set();
   const backup = (end, reason) => { const l = baks[end] ||= []; l.unshift({ id: 'b' + Date.now() + l.length, reason, createdAt: new Date().toISOString(), files: S[end].length, names: S[end].map(s => s.file), was: clone(S[end]), fx: [...fixed] }); return l[0].id; };
   for (const end of ['main', 'headless']) for (const [h, why] of [[720, '手动备份'], [200, '更新 SAIN 前'], [26, '安装 MoreBots 前'], [20, '安装 WTT - Content Backport 前']]) if (S[end].length) { backup(end, why); baks[end][0].createdAt = new Date(Date.now() - h * 36e5).toISOString(); }
@@ -26,7 +26,7 @@
     return { from: s.version, version, planned: !!b.version, cross, parks, stop, issues, mods, need: issues.length + mods.filter(m => m.stuck).length, auto: cross && !stop && /^5/.test(version) ? AUTO : [], ready: true, traderMax: MAX };
   }
   const A = {
-    list: async b => { await wait(120); if (b.dir) { if (/没有|empty/.test(b.dir)) throw { error: '这里没有 SPT 服务端。请选装着旧版 SPT 的文件夹，里面要有 SPT_Runtime 或 SPT 目录' }; return { saves: clone(old) }; } return { saves: clone([...S.main.map(s => ({ ...s, end: 'main' })), ...(F ? S.headless.map(s => ({ ...s, end: 'headless' })) : [])]) }; },
+    list: async b => { await wait(120); if (b.dir) { if (/没有|empty/.test(b.dir)) throw { error: '这里没有 SPT 服务端。请选装着旧版 SPT 的文件夹，里面要有 SPT_Runtime 或 SPT 目录' }; return { saves: clone(old) }; } const active = F ? 'headless' : 'main', role = s => /^headless_/.test(s.summary?.nickname || '') ? 'bot' : s.end === active ? 'user' : 'idle'; return { active, remote: has('remote') ? '192.168.1.20:6969' : '', saves: clone([...S.main.map(s => ({ ...s, end: 'main' })), ...(F ? S.headless.map(s => ({ ...s, end: 'headless' })) : [])].map(s => ({ ...s, role: role(s), ahead: role(s) === 'idle' && has('svleft') }))) }; },
     check,
     fix: async b => {
       await wait(500); if (has('svfail')) throw { error: '修改后的存档和原来对不上，没有写入，原来的存档没有变' };
@@ -55,7 +55,8 @@
       return { restored: names.length, safety: 'data', kept: [] };
     },
   };
-  window.__TAURI__.core.invoke = async (cmd, args) => { if (!H[cmd]) return base(cmd, args); window.__calls.push([cmd === 'saves' ? 'saves:' + args.action : cmd, clone(args?.body || args || {})]); await wait(20); return H[cmd](args || {}); };
+  // window.__lag：每次调用多等的毫秒数，用来看后端慢的时候
+  window.__TAURI__.core.invoke = async (cmd, args) => { if (window.__lag) await wait(window.__lag); if (!H[cmd]) return base(cmd, args); window.__calls.push([cmd === 'saves' ? 'saves:' + args.action : cmd, clone(args?.body || args || {})]); await wait(20); return H[cmd](args || {}); };
   Object.assign(window.__mock, { saves: S,
     /** 服务端把存档换算好了；lost：少了东西 */
     async converted(end, lost) { const v = await versionOf(end); for (const s of S[end]) if (s.moved) { s.version = v; s.summary.experience -= 90000; s.summary.items -= 17; if (lost) s.summary.level -= 3; s.moved = { ...s.moved, state: 'done', fine: !lost, after: clone(s.summary) }; } } });

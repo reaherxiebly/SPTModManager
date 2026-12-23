@@ -67,3 +67,5 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
 - 更新 `docs/FEATURES.md`、`docs/DEVELOPMENT.md`，把对照表里这一行的状态改成「已实现」并填上界面文件和后端命令。
 - 不改版本号：版本号变了，合并到 main 会自动公开发布，要用户同意。
 - 提交、推送、开 PR 前先问用户。
+- 提交和 PR 的标题用「新增项：」「优化项：」「修复项：」开头，PR 正文按 `.github/pull_request_template.md` 分这三类写。
+- 发新版本时，更新说明只用这三类，顺序不变：复制 `docs/changelog/TEMPLATE.md` 和 `docs/release-notes/TEMPLATE.md` 来写，再跑 `scripts/check-version.ps1`，没按三类写会报错。细节见 `docs/DEVELOPMENT.md`「打包发布」。

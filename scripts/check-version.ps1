@@ -1,6 +1,7 @@
 ﻿<#
 .SYNOPSIS
-  核对各处版本号是否与 src-tauri/tauri.conf.json 一致，一致时输出版本号，否则列出全部不一致的地方。
+  核对各处版本号是否与 src-tauri/tauri.conf.json 一致，更新说明是否按「新增项、优化项、修复项」分类。
+  没问题时输出版本号，否则列出全部要改的地方。
   PR 检查、云端发布和 package-release.ps1 共用。
 #>
 $ErrorActionPreference = 'Stop'
@@ -27,5 +28,17 @@ foreach ($file in $checks.Keys) {
   foreach ($other in $found) { if ($other -ne $version) { $problems += "$file 里是 $other" } }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $repo "docs/changelog/v$version.md"))) { $problems += "缺少更新日志 docs/changelog/v$version.md" }
-if ($problems.Count -gt 0) { throw "版本号不一致，tauri.conf.json 为 ${version}：`n  $($problems -join "`n  ")" }
+
+# 更新说明按「新增项、优化项、修复项」分类，顺序不变，至少有一类。模板见两个目录下的 TEMPLATE.md
+$kinds = '新增项', '优化项', '修复项'
+foreach ($note in @(@("docs/changelog/v$version.md", '##', @('还没有实测的部分')), @("docs/release-notes/v$version.md", '###', @('下载', '还没有实测的部分', '文件校验')))) {
+  $file, $mark, $others = $note
+  if (-not (Test-Path -LiteralPath (Join-Path $repo $file))) { continue }
+  $heads = @([regex]::Matches((Read-Text $file), "(?m)^$mark[ \t]+(.+?)[ \t]*\r?$") | ForEach-Object { $_.Groups[1].Value })
+  $used = @($heads | Where-Object { $_ -in $kinds })
+  if ($used.Count -eq 0) { $problems += "$file 没有按「$($kinds -join '、')」分类" }
+  elseif (($used -join ',') -ne (@($kinds | Where-Object { $_ -in $used }) -join ',')) { $problems += "$file 的分类要按「$($kinds -join '、')」的顺序，每类只写一段" }
+  foreach ($head in $heads) { if ($head -notin $kinds -and $head -notin $others) { $problems += "$file 里的「$head」不是规定的分类" } }
+}
+if ($problems.Count -gt 0) { throw "版本号或更新说明有问题，tauri.conf.json 为 ${version}：`n  $($problems -join "`n  ")" }
 $version

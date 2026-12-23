@@ -9,6 +9,7 @@ use crate::detect::{detect_project, server_disabled_rels, server_exe_base, serve
 use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
 use crate::profile_backup::{self, profiles_dir};
+use crate::save_owner as owner;
 use crate::savefile::{self as sf, Catalog, Foreign, Kind, Summary};
 use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
@@ -92,18 +93,22 @@ fn version_text(profile: &Value) -> String {
 }
 
 /// 一个目录里的全部存档，最近玩过的在前。读不出来的也列出来，方便用备份恢复。
-fn list_dir(dir: &Path, end: &str, moves: &Moves, root: &Path) -> Vec<Value> {
+/// `role` 说明存档归谁（见 `save_owner.rs`）；读不出来的按所在的端算。
+fn list_dir(dir: &Path, end: &str, active: &str, session: &owner::Session, moves: &Moves, root: &Path) -> Vec<Value> {
     let mut out: Vec<(i64, Value)> = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(id) = name.strip_suffix(".json").filter(|id| sf::is_id(id)) else { continue };
         let Ok(stamp) = stamp(&entry.path()) else { continue };
-        let mut row = json!({ "id": id, "file": name, "end": end, "size": stamp.0, "mtime": stamp.1 });
+        let mut row = json!({ "id": id, "file": name, "end": end, "size": stamp.0, "mtime": stamp.1, "last": session.profile == id.to_lowercase() });
+        row["role"] = json!(if end == active { owner::USER } else { owner::IDLE });
         match load(&entry.path()) {
             Ok(save) => {
                 let summary = sf::summarize(&save.profile);
                 row["version"] = json!(version_text(&save.profile));
                 row["ready"] = json!(sf::has_character(&save.profile));
+                row["role"] = json!(owner::role(&save.profile, end, active, !session.remote.is_empty()));
+                row["played"] = json!(owner::played(&save.profile));
                 row["mods"] = json!(save.profile.pointer("/spt/mods").and_then(Value::as_array).map(|m| {
                     m.iter().filter_map(|m| m.get("name").and_then(Value::as_str)).collect::<Vec<_>>()
                 }));
@@ -120,31 +125,56 @@ fn list_dir(dir: &Path, end: &str, moves: &Moves, root: &Path) -> Vec<Value> {
     out.into_iter().map(|(_, row)| row).collect()
 }
 
-/// 两端（或 `dir` 指定的目录）里的存档。
+/// 没在用的存档里有没有正在用的那边缺的进度：那边没有这个角色，或者经验更少
+fn mark_ahead(saves: &mut [Value]) {
+    let exp = |s: &Value| s.pointer("/summary/experience").and_then(Value::as_i64).unwrap_or(0);
+    let used: HashMap<String, i64> = saves.iter().filter(|s| s["role"] == owner::USER).map(|s| (text(s, "id").to_string(), exp(s))).collect();
+    for s in saves.iter_mut().filter(|s| s["role"] == owner::IDLE && s["played"] == true) {
+        let ahead = used.get(text(s, "id")).is_none_or(|n| *n < exp(s));
+        s["ahead"] = json!(ahead);
+    }
+}
+
+/// 两端（或 `dir` 指定的目录）里的存档。`active`：现在用哪一端的服务端；`remote`：上次进游戏连的别的电脑。
 pub async fn list(paths: &Paths, body: &Value) -> AppResult<Value> {
     let moves = Moves::load(paths).await;
     let config = load_config(paths).await;
+    let asked = !text(body, "dir").is_empty();
+    let active = match asked {
+        true => String::new(),
+        false => text(&crate::monitor::runtime_context(&config).await.0, "which").to_string(),
+    };
     let places: Vec<(String, PathBuf)> = match text(body, "dir") {
+        // 正在用的在前：两端用链接共用一个存档目录时，只列在用的那一份
         "" => ["main", "headless"]
             .into_iter()
+            .filter(|w| *w == active)
+            .chain(["main", "headless"].into_iter().filter(|w| *w != active))
             .filter_map(|which| require_project(&config, which).ok().map(|p| (p.id, PathBuf::from(p.path))))
             .collect(),
         dir => vec![(String::new(), PathBuf::from(dir))],
     };
-    let asked = !text(body, "dir").is_empty();
+    let game = PathBuf::from(&config.main_path);
     blocking(move || {
+        let session = if asked { owner::Session::default() } else { owner::last_session(&game) };
         let mut saves = Vec::new();
         let mut found = false;
+        let mut seen: Vec<PathBuf> = Vec::new();
         for (end, root) in places {
             if let Some(dir) = source_dir(&root) {
                 found = true;
-                saves.extend(list_dir(&dir, &end, &moves, &root));
+                if seen.iter().any(|d| crate::util::same_location(d, &dir)) {
+                    continue;
+                }
+                saves.extend(list_dir(&dir, &end, &active, &session, &moves, &root));
+                seen.push(dir);
             }
         }
         if asked && !found {
             return Err(AppError::new("这里没有 SPT 服务端。请选装着旧版 SPT 的文件夹，里面要有 SPT_Runtime 或 SPT 目录"));
         }
-        Ok(json!({ "saves": saves }))
+        mark_ahead(&mut saves);
+        Ok(json!({ "saves": saves, "active": active, "remote": session.remote }))
     })
     .await
 }
@@ -927,9 +957,39 @@ mod tests {
         let all = all.as_array().unwrap();
         assert_eq!(all.len(), 2, "不是存档的文件不列");
         assert_eq!((all[0]["end"].as_str(), all[0]["version"].as_str(), all[0]["summary"]["level"].as_i64()), (Some("main"), Some("4.1.5"), Some(9)));
+        assert_eq!((all[0]["role"].as_str(), all[1]["role"].as_str()), (Some("user"), Some("idle")), "没装 Fika 时用主端的服务端");
         assert!(all[1]["error"].as_str().unwrap().contains("不完整"));
         assert!(!json!(all).to_string().contains("someone"), "不带出账号名");
         assert!(list(&env.paths, &json!({ "dir": env.root.join("data").to_string_lossy() })).await.is_err());
+    }
+
+    /// 装了 Fika：Fika 端的才是玩家在用的，主端同一个编号的是以前留下的
+    #[tokio::test]
+    async fn sorts_saves_by_who_uses_them() {
+        let env = Env::new().await;
+        std::fs::create_dir_all(env.root.join(r"new\SPT_Runtime\user\mods\fika-server")).unwrap();
+        let (mut now, mut left) = (save("4.1.5"), save("4.1.5"));
+        now["characters"]["pmc"]["Info"]["Experience"] = json!(41693);
+        left["characters"]["pmc"]["Info"]["Experience"] = json!(0);
+        env.put("new", &now);
+        env.put("old", &left);
+        let mut bot = save("4.1.5");
+        bot["characters"]["pmc"]["Info"]["MemberCategory"] = json!(128);
+        std::fs::write(env.file("new").with_file_name("6b0000000000000000000b03.json"), bot.to_string()).unwrap();
+        let of = |r: &Value| -> BTreeMap<String, (String, Value)> {
+            r["saves"].as_array().unwrap().iter().map(|s| (format!("{}/{}", s["end"].as_str().unwrap(), &s["id"].as_str().unwrap()[..3]), (s["role"].as_str().unwrap().to_string(), s["ahead"].clone()))).collect()
+        };
+        let r = list(&env.paths, &json!({})).await.unwrap();
+        assert_eq!((r["active"].as_str(), r["remote"].as_str()), (Some("headless"), Some("")));
+        let got = of(&r);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got["headless/6a0"].0, "user");
+        assert_eq!(got["headless/6b0"].0, "bot");
+        assert_eq!(got["main/6a0"], ("idle".to_string(), Value::Null), "空的，不用提醒");
+
+        left["characters"]["pmc"]["Info"]["Experience"] = json!(90000);
+        env.put("old", &left);
+        assert_eq!(of(&list(&env.paths, &json!({})).await.unwrap())["main/6a0"], ("idle".to_string(), json!(true)), "进度更多，要提醒");
     }
 
     #[tokio::test]

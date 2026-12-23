@@ -7,15 +7,19 @@ const PREP_HIDDEN = new Set(['spt-installer']);
 const HEADLESS_ONLY = new Set(['fika-headless', 'fika-headless-manager']);
 async function loadPrepCatalog(refresh = false, card = '') {
   if (refresh) { PREP.refreshing = card; rerender('fika', 'setup'); }
-  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; if (refresh) toast('已刷新组件的最新版本'); }
+  const first = !PREP.data;
+  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; store.set('spt-mm.prepRows', JSON.stringify(PREP.data.items.map(({ id, name, description, category, kind, localStatus }) => ({ id, name, description, category, kind, localStatus })))); if (refresh) toast('已刷新组件的最新版本'); }
   catch (e) { PREP.err = e.message; log('读取官方组件清单失败：' + e.message, 'err', { quiet: true }); }
+  if (first) { arrive('fika'); arrive('setup'); }
   PREP.refreshing = ''; rerender('fika', 'setup');
 }
-const prepItems = card => (PREP.data?.items || []).filter(x => !PREP_HIDDEN.has(x.id) && (card === 'fika' ? x.category === 'fika' : x.category !== 'fika'));
+/** 上次读到的组件名和说明：这次还没读完时先把行占好 */
+const prepSeen = () => { try { return JSON.parse(store.get('spt-mm.prepRows', '[]')); } catch { return []; } };
+const prepItems = card => (PREP.data?.items || prepSeen()).filter(x => !PREP_HIDDEN.has(x.id) && (card === 'fika' ? x.category === 'fika' : x.category !== 'fika'));
 function prepTargetsFor(item) { return HEADLESS_ONLY.has(item.id) ? (hasFika() ? ['headless'] : []) : selectedTargets(); }
 /** 依次处理勾选的组件：install=true 下载并安装（安装器类下载后运行），false 只下载 */
 async function runPrep(card, install) {
-  if (PREP.busy) return;
+  if (PREP.busy || !PREP.data) return;
   const picks = prepItems(card).filter(x => PREP.pick.has(x.id));
   if (!picks.length) return;
   PREP.busy = card; PREP.prog[card] = ''; rerender('fika', 'setup');
@@ -48,21 +52,22 @@ async function runPrep(card, install) {
   }
 }
 on('prep-pick', el => { el.checked ? PREP.pick.add(el.dataset.id) : PREP.pick.delete(el.dataset.id); rerender('fika', 'setup'); });
-on('prep-row', (el, e) => { if (e.target.closest('input,button,a') || PREP.busy) return; const id = el.dataset.id; PREP.pick.has(id) ? PREP.pick.delete(id) : PREP.pick.add(id); rerender('fika', 'setup'); });
+on('prep-row', (el, e) => { if (e.target.closest('input,button,a') || PREP.busy || !PREP.data) return; const id = el.dataset.id; PREP.pick.has(id) ? PREP.pick.delete(id) : PREP.pick.add(id); rerender('fika', 'setup'); });
 on('prep-run', el => runPrep(el.dataset.card, el.dataset.install === '1'));
 on('prep-refresh', el => loadPrepCatalog(true, el.dataset.card));
 function prepTable(card) {
-  const items = prepItems(card);
-  if (!PREP.data) return PREP.err ? `<div class="empty" role="alert"><b>读取组件清单失败</b><span>${esc(PREP.err)}</span><button type="button" class="btn sm" data-act="prep-refresh" data-card="${card}">重试</button></div>` : '<div class="empty"><span class="spin"></span>正在读取最新版本…</div>';
-  const n = items.filter(x => PREP.pick.has(x.id)).length, busy = PREP.busy === card;
+  const ld = !PREP.data, seen = prepItems(card), items = seen.length || !ld ? seen : Array.from({ length: card === 'fika' ? 5 : 1 }, (_, i) => ({ id: 'ph' + i, name: '' }));
+  if (ld && PREP.err) return `<div class="empty" role="alert"><b>读取组件清单失败</b><span>${esc(PREP.err)}</span><button type="button" class="btn sm" data-act="prep-refresh" data-card="${card}">重试</button></div>`;
+  const ph = (w = 5) => `<i class="ph" role="img" aria-label="正在读取" style="width:${w}ch"></i>`;
+  const n = items.filter(x => PREP.pick.has(x.id)).length, on = PREP.busy === card, busy = on || ld, off = attr('disabled', !n || !!PREP.busy || ld);
   const rows = items.map(x => {
     const local = x.localStatus || '未安装', done = local !== '未下载' && local !== '未安装';
     const where = HEADLESS_ONLY.has(x.id) ? '只装到 Fika 端' : x.id === 'fika-installer' ? '下载到 Fika 端（没有时为主端）目录后运行' : x.kind === 'exe' ? '下载后直接运行' : '';
-    return `<tr data-key="${esc(x.id)}" data-act="prep-row" data-id="${esc(x.id)}" class="${PREP.pick.has(x.id) ? 'cur' : ''}"><td>${tick(PREP.pick.has(x.id), 'prep-pick', ` data-id="${esc(x.id)}"`, '选择 ' + x.name, { dis: busy })}</td><th scope="row" class="wr"><b>${esc(x.name)}</b> <span class="dim">${esc(x.description || '')}${where ? '。' + esc(where) : ''}</span></th><td class="num">${esc(x.remote?.version || '—')}</td><td>${done ? `<span class="good">${ic('chk')}${esc(local)}</span>` : `<span class="dim">${esc(local)}</span>`}</td><td class="r num">${x.remote?.size ? fmtSize(x.remote.size) : ''}</td></tr>`;
+    return `<tr data-key="${esc(x.id)}" data-act="prep-row" data-id="${esc(x.id)}" class="${PREP.pick.has(x.id) ? 'cur' : ''}"><td>${tick(PREP.pick.has(x.id), 'prep-pick', ` data-id="${esc(x.id)}"`, '选择 ' + x.name, { dis: busy })}</td><th scope="row" class="wr">${x.name ? `<b>${esc(x.name)}</b>` : ph(24)} <span class="dim">${esc(x.description || '')}${where ? '。' + esc(where) : ''}</span></th><td class="num">${ld ? ph() : esc(x.remote?.version || '—')}</td><td>${ld ? `<span style="visibility:hidden" aria-hidden="true">${done ? ic('chk') : ''}${esc(x.name ? local : '')}</span>` : done ? `<span class="good">${ic('chk')}${esc(local)}</span>` : `<span class="dim">${esc(local)}</span>`}</td><td class="r num">${x.remote?.size ? fmtSize(x.remote.size) : ''}</td></tr>`;
   }).join('');
   return `<div class="tw"><table class="t pick"><thead><tr><th scope="col" style="width:4%"><br></th><th scope="col" style="width:52%">组件</th><th scope="col" style="width:13%">最新版本</th><th scope="col" style="width:20%">本地</th><th scope="col" class="r" style="width:11%">大小</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">暂时没有可用的组件</td></tr>'}</tbody></table></div>
   ${card === 'fika' && !hasFika() ? '<p class="dim" style="padding:10px 16px 0;font-size:12.5px">还没有 Fika 端：Fika 服务端和客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里。</p>' : ''}
-  <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${attr('disabled', !n || !!PREP.busy)}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${attr('disabled', !n || !!PREP.busy)}>${busy ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
+  <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${off}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${off}>${on ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
   ${PREP.prog[card] ? `<pre class="prog" style="margin:0 16px 14px">${esc(PREP.prog[card])}</pre>` : ''}`;
 }
 
@@ -477,7 +482,7 @@ R.setup = function renderSetup() {
   <div class="view">
   ${setupTop()}
   <section class="st now"><span class="n" aria-hidden="true">1</span><div><div class="sec"><h2>准备</h2>${t ? `<span class="dim">按 SPT ${esc(t.version)} 检查</span>` : ''}<button type="button" class="lnk end dim" data-act="su-reqs">各版本需要什么</button></div><ul class="pan need">
-  ${rt ? rtRow('desktop', rt.desktop) + rtRow('aspnetcore', rt.aspnetcore) : `<li><span class="spin dim"></span><div class="dim">正在检查 .NET 运行库…</div><span></span></li>`}
+  ${rt ? rtRow('desktop', rt.desktop) + rtRow('aspnetcore', rt.aspnetcore) : [['desktop', `.NET ${t?.channel || '10.0'} Desktop Runtime`], ['aspnetcore', `ASP.NET Core ${t?.channel || '10.0'} Runtime`]].map(([k, name]) => `<li data-key="${k}"><span class="spin dim"></span><div class="dim">${name}</div><span class="dim">检查中</span></li>`).join('')}
   <li><input type="checkbox" class="ck" aria-label="正版游戏已更新"${attr('checked', SU.eft)} data-change="su-eft"><div><b>正版《逃离塔科夫》已更新到最新版</b><small>能正常进入游戏；安装期间关闭游戏和 BSG 启动器</small></div><span></span></li>
   <li><input type="checkbox" class="ck" aria-label="磁盘空间足够"${attr('checked', SU.ssd)} data-change="su-ssd"><div><b>SSD 有 70 GB 以上可用空间</b><small>并准备一个新的空文件夹，例如 C:\\Games\\SPT，不要放在桌面、下载、Program Files 或同步盘里</small></div><span></span></li></ul>
   ${SU.rtProg ? `<pre class="prog" style="margin-top:10px">${esc(SU.rtProg)}</pre>` : ''}</div></section>
@@ -602,7 +607,7 @@ R.set = function renderSet() {
     : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${newSpt() ? '<button type="button" class="btn sm" data-act="sg-open">查看新版…</button>' : ''}<button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
-  <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
+  <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good" data-key="${k}">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn" data-key="${k}">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim" data-key="wait">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
   <section id="set-upd" aria-labelledby="h-upd"><h2 id="h-upd">模组更新</h2><div class="pan">
   <div class="opt"><div><b>启动时检查模组更新</b><small>只检查已经关联 Forge 或 GitHub 的模组，<span class="num">6</span> 小时内检查过就不再联网</small></div>${sw(String(s.checkModUpdates !== false), 'upd-start', '启动时检查模组更新')}</div>
   <div class="opt"><div><b>自动更新</b><small>已关联 <span class="num">${lkd.length}</span> 个模组，其中 <span class="num">${lkd.filter(it => it.links.some(l => l.auto)).length}</span> 个检查到新版本后会自动装好</small></div><button type="button" class="btn sm" data-act="up-open" data-tab="ok">管理…</button></div></div></section>

@@ -15,7 +15,9 @@ const ymd = d => `${d.getFullYear() === new Date().getFullYear() ? '' : d.getFul
 const hm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const raidAt = sec => { const d = new Date(sec * 1000); return `${ymd(d)} ${hm(d)}`; };
 const raidRes = r => `<span class="res${raidWin(r) ? '' : ' bad'}">${ic(raidWin(r) ? 'chk' : 'x')}${R_OUT[r.out] || '离开'}</span>`;
-const profNow = () => RC.list.find(p => p.key === RC.cur) || RC.list[0];
+/** 没在用的存档默认不列，「存档」页展开了那一组才一起显示 */
+const profs = () => RC.list.filter(p => p.role !== 'idle' || SV.show.idle);
+const profNow = () => { const l = profs(); return l.find(p => p.key === RC.cur) || l[0]; };
 
 /** 存档有变化时（轮询里的 recordsRev 变了）、进入启动页时读取 */
 async function loadRecords() {
@@ -24,7 +26,7 @@ async function loadRecords() {
   RC.busy = true; RC.more = false;
   try {
     const r = await api('/api/raid-records');
-    RC.rev = r.rev;
+    RC.rev = r.rev; RC.remote = r.remote || '';
     RC.list = (r.profiles || []).filter(p => p.created);
     RC.st = r.state === 'ok' && !RC.list.length ? 'none' : r.state;
     if (r.state === 'err' && RC.err !== r.error) log('读取存档失败：' + r.error, 'warn');
@@ -61,13 +63,13 @@ const recGhost = '<div class="ph" aria-hidden="true"><i style="height:30%"></i><
 const recEmpty = {
   load: () => '<div class="rke" role="status"><span class="spin"></span><p>正在读取存档…</p></div>',
   none: () => `<div class="rke">${recGhost}<b>还没有存档</b><p>启动游戏并创建角色后，这里会显示等级、游玩时长和每一局的收益。</p></div>`,
+  left: end => `<div class="rke">${recGhost}<b>${hasFika() ? `${sideLabel(end)}还没有存档` : '本机没有正在用的存档'}</b><p>${hasFika() ? `启动的是${sp(sideLabel(end))}的服务端，进度存在那边。${sideLabel(end === 'main' ? 'headless' : 'main')}里有没在用的存档，可以带过去继续玩。` : '上次进游戏连的是别的电脑上的服务端，进度存在那边。'}</p><button type="button" class="btn sm" data-act="go" data-go="save">查看存档</button></div>`,
   old: () => '<div class="rke"><b>这个版本不支持显示战绩</b><p>需要 SPT <span class="num">4.0</span> 或更高版本的存档。其他功能不受影响。</p></div>',
   err: () => '<div class="rke" role="alert"><b>没有读到存档</b><p>存档文件可能正在被写入，稍等一下再试。</p><button type="button" class="btn sm" data-act="rec-again">重试</button></div>',
 };
 function recWho(p) {
-  if (RC.list.length < 2) return '';
-  const two = hasFika() && new Set(RC.list.map(x => x.end)).size > 1;
-  return `<div class="who" data-ind role="group" aria-label="切换存档" data-key="who">${RC.list.map(x => `<button type="button" class="wh" data-act="rec-prof" data-key="${esc(x.key)}" data-k="${esc(x.key)}" aria-current="${x === p ? 'page' : 'false'}" title="切换到存档 ${esc(x.name)}"><span class="av" aria-hidden="true">${esc([...x.name][0] || '')}</span><b>${esc(x.name)}</b><small>${x.level} 级${two ? ' · ' + sideLabel(x.end) : ''}</small></button>`).join('')}</div>`;
+  const l = profs(); if (l.length < 2) return '';
+  return `<div class="who" data-ind role="group" aria-label="切换存档" data-key="who">${l.map(x => `<button type="button" class="wh" data-act="rec-prof" data-key="${esc(x.key)}" data-k="${esc(x.key)}" aria-current="${x === p ? 'page' : 'false'}" title="切换到存档 ${esc(x.name)}"><span class="av" aria-hidden="true">${esc([...x.name][0] || '')}</span><b>${esc(x.name)}</b><small>${x.level} 级${x.role === 'idle' ? ' · 没在用' : ''}</small></button>`).join('')}</div>`;
 }
 function recHead(p) {
   const span = (p.nextAt || 0) - p.levelAt, part = span > 0 ? Math.min(1, Math.max(0, (p.exp - p.levelAt) / span)) : 1;
@@ -99,10 +101,11 @@ function recBars(p) {
 function recPanel() {
   const p = RC.st === 'ok' ? profNow() : null, can = !!p?.raids.length;
   const tip = !p ? '' : can ? '查看每一局的击杀和收益' : '这个存档还没有对局记录';
-  const body = !p ? (recEmpty[RC.st] || recEmpty.none)()
+  const body = !p && RC.st === 'ok' ? recEmpty.left(RC.list[0].end === 'main' ? 'headless' : 'main')
+    : !p ? (recEmpty[RC.st] || recEmpty.none)()
     : recWho(p) + recHead(p) + (p.sessions ? `<div class="rkc" data-key="cells">${recCells(p)}</div>${recBars(p)}`
       : `<div class="rke" data-key="fresh" style="border-top:1px solid var(--line)">${recGhost}<b>还没有打过一局</b><p>打完第一局后，这里会显示生还率、击杀数和每一局的收益。</p></div>`);
-  return `<section aria-labelledby="h-rk"><div class="sec"><h2 id="h-rk">战绩</h2><span class="dim">来自 SPT 存档</span><button type="button" class="btn sm end" data-act="rec-open"${tip ? ` title="${tip}"` : ''}${attr('disabled', !can)}>对局详情</button></div>
+  return `<section aria-labelledby="h-rk"><div class="sec"><h2 id="h-rk">战绩</h2><span class="dim">${RC.remote ? `不含 ${esc(RC.remote)} 上的进度` : '来自 SPT 存档'}</span><button type="button" class="btn sm end" data-act="rec-open"${tip ? ` title="${tip}"` : ''}${attr('disabled', !can)}>对局详情</button></div>
   <div class="pan rk${RC.n ? (RC.n % 2 ? ' rk-a' : ' rk-b') : ''}">${body}</div></section>`;
 }
 

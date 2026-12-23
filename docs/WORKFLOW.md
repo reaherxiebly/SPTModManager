@@ -37,9 +37,10 @@ node scripts/check-design.js "模组更新"
 1. **不生硬**：换页面、页签、筛选、详情，以及读取完成时，旧内容淡出的同时新内容淡入，不硬切。
 2. **不闪**：途中不能先变空，前后都有的内容不能变；第一帧和最后一帧要和切换前后完全一样，旧画面不能闪回，文字粗细不能变。
 3. **不跳位**：没被操作的控件不移动、不变宽。
-4. **不挡手**：点下去马上有反应，过渡没放完也能接着点；打字搜索不加过渡。
+4. **两种导航都对**：侧边和顶部导航、大小窗口下，内容不挤出去、不被切掉、不叠在一起。
+5. **不挡手**：点下去马上有反应，过渡没放完也能接着点；打字搜索不加过渡。
 
-规则和写法见 [DEVELOPMENT.md](DEVELOPMENT.md)「动效」「尺寸稳定」。改完跑 `node scripts/ui-preview/smooth.js`（1、2、4）和 `scripts/ui-preview/steady.js`（3）。
+规则和写法见 [DEVELOPMENT.md](DEVELOPMENT.md)「动效」「尺寸稳定」。改完跑 `node scripts/ui-preview/smooth.js`（1、2、5）、`scripts/ui-preview/steady.js`（3）和 `node scripts/ui-preview/layout.js`（4）。
 
 ## 功能与画板对照表
 
@@ -47,7 +48,7 @@ node scripts/check-design.js "模组更新"
 
 | 功能 | 画板 | 界面 | 后端命令 | 状态 |
 |---|---|---|---|---|
-| 启动 | Next-Launch、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
+| 启动 | Next-Launch、Next-Launch-Top、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
 | 已安装模组 | Next-Mods、Next-Remove | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
 | 压缩包 | Next-Archives、Next-Folder、Next-Drop、Next-Install | mods.js | save_app_config、browse_directory、list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
 | 安装记录 | Next-History | mods.js | list_mods | 已实现 |
@@ -55,8 +56,8 @@ node scripts/check-design.js "模组更新"
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
 | 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
 | 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
-| 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
-| 安装 SPT | Next-Setup、Next-Setup-Manual | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
+| 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create、Next-Fika-Loading | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
+| 安装 SPT | Next-Setup、Next-Setup-Manual、Next-Setup-Checking | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
 | 设置 | Next-Settings | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
 | 日志与上报 | Next-Log、Next-Report、Next-Report-Failed、Next-Report-Done | core.js、env.js | append_client_log、diagnostics_scan、diagnostics_upload、diagnostics_export | 已实现 |
 | 外壳与规范 | Next-Kit、Next-Top | index.html、app.css、core.js | app_state | 已实现 |
@@ -64,5 +65,5 @@ node scripts/check-design.js "模组更新"
 | 关联 Forge | Next-Link、Next-Unlinked、Next-Install、Next-Archives | updates.js、mods.js | link_mod、unlink_mod、suggest_mod_links、forge_search、forge_link_archive | 已实现 |
 | GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |
 | 升级 SPT | Next-Spt、Next-Spt-Busy、Next-Spt-Notes、Next-Spt-Alt、Next-Spt-Setup、Next-Spt-Plan | upgrade.js、launch.js、env.js | spt_upgrade_check、forge_browse、spt_releases | 已实现 |
-| 存档 | Next-Save、Next-Save-Fix-Needed、Next-Save-Fix、Next-Save-Fixing、Next-Save-Fixed、Next-Save-New、Next-Spt-Saves、Next-Save-Bring、Next-Save-Error、Next-Save-None、Next-Save-AI | saves.js、upgrade.js、launch.js | saves、open_saves_dir、restore_profile_backup | 已实现 |
-| 战绩与对局 | Next-Launch、Next-Record、Next-Record-Loss、Next-Record-Missing、Next-Record-New、Next-Record-None、Next-Record-Old、Next-Record-Error | record.js、launch.js | raid_records | 已实现 |
+| 存档 | Next-Save、Next-Save-Others、Next-Save-Bot、Next-Save-Remote、Next-Save-Unused、Next-Save-Fix-Needed、Next-Save-Fix、Next-Save-Fixing、Next-Save-Fixed、Next-Save-New、Next-Spt-Saves、Next-Save-Bring、Next-Save-Error、Next-Save-None、Next-Save-Top、Next-Save-AI | saves.js、upgrade.js、launch.js | saves、open_saves_dir、restore_profile_backup | 已实现 |
+| 战绩与对局 | Next-Launch、Next-Record、Next-Record-Loss、Next-Record-Missing、Next-Record-New、Next-Record-None、Next-Record-Unused、Next-Record-Old、Next-Record-Error | record.js、launch.js | raid_records | 已实现 |

@@ -81,11 +81,17 @@ function rerender(...names) {
   if (!frame) frame = requestAnimationFrame(flush);
 }
 function flush() {
+  // 数据读好时页面还在切换：等切换放完再换上，不把它打断
+  if (SOFT.next?.wait && SOFT.on.size) {
+    const go = () => { frame = requestAnimationFrame(flush); };
+    frame = -1; Promise.all([...SOFT.on].map(t => t.finished.catch(() => {}))).then(go);
+    return;
+  }
   const s = SOFT.next, els = s ? softScopes(s.kind) : [];
   SOFT.next = null;
   if (!els.length) { paint(); return; }
   frame = -1;
-  blend(els, SOFT.look[s.kind] || s.kind, s.dir, paint);
+  blend(els, SOFT.look[s.kind] || s.kind, s.dir, s.kind === 'fly' ? () => { paint(); if (U.page === 'launch' && !flown()) APP.dataset.vt = 'page'; } : paint);
 }
 function paint() {
   frame = 0;
@@ -100,20 +106,32 @@ function paint() {
   }
   if (all) for (const n of Object.keys(R)) if (!PAGES[n] || U.page === n) stale.delete(n);
   stale.delete('*');
+  if (SOFT.top) { for (const el of $$(`.screen[data-page="${U.page}"] [data-blend=${SOFT.top}]`, APP)) el.closest('.view,.side')?.scrollTo(0, 0); SOFT.top = ''; }
   syncInd();
 }
 // ---------------- 切换过渡：旧内容淡出的同时新内容淡入，前后都有的内容全程不变 ----------------
 // 用法：改完状态，在 rerender 之前调 soft('list')。规则见 docs/DEVELOPMENT.md「动效」
 const SOFT = {
-  next: null, on: new Set(), late: false,
-  rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6 },
+  next: null, on: new Set(), late: false, top: '',
+  rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6, fly: 7 },
   look: { load: 'list' }, // 种类 → 样式里的 data-vt，没写的就是自己
 };
 const canBlend = () => APP.classList.contains('live') && !document.hidden && !reduceMotion() && !!APP.startViewTransition;
-/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面；dir 大于 0 往后，小于 0 往前 */
-function soft(kind, dir = 0) { if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面，fly 进出启动页；dir 大于 0 往后，小于 0 往前；top 写 'side' 或 'list'，换完从顶部看起 */
+function soft(kind, dir = 0, top = '') { if (top) SOFT.top = top; if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+/** 数据读好了，在 page 页淡入。和 soft 的区别：已经离开那一页就不做，页面还在切换就等它放完，不抢用户的操作 */
+function arrive(page, kind = 'load', top = '') { if (U.page !== page) return; if (top) SOFT.top = top; if (!SOFT.next) SOFT.next = { kind, dir: 0, wait: true }; }
+/** 进出启动页时，启动步骤和启动按钮缩到导航栏的运行状态，或者从那里放大回来。名字在 app.css 里配对，移动和缩放由浏览器算 */
+const flown = () => { // 步骤和按钮要完整露在外面：滚到上面去、或者被日志面板挡住时，拎出来会盖住别的内容
+  const v = $('#scr-launch>.view'), a = v && $('.go', v), b = v && $('.seq', v);
+  if (!a || !b) return false;
+  const r = v.getBoundingClientRect();
+  return a.getBoundingClientRect().top >= r.top && b.getBoundingClientRect().bottom <= r.bottom;
+};
+const canFly = (from, to) => innerWidth > 1000 && (from === 'launch' ? to !== 'setup' && flown() : to === 'launch' && from !== 'setup' && !!D.state && hasMain());
 function softScopes(kind) {
   if (!canBlend()) return [];
+  if (kind === 'fly') return [APP];
   const box = $(`.screen[data-page="${U.page}"]:not([hidden])`, APP);
   const els = kind === 'dlg' ? $$('.db', topDlg()?.box || document.createElement('i')) : kind === 'side' || kind === 'list' ? box ? $$(kind === 'side' ? '[data-blend=side]' : '[data-blend]', box) : [] : [$('#stage')];
   return els.filter(e => e.offsetWidth);
@@ -210,7 +228,7 @@ const ENTER = {}; // 页面 → 进入时加载数据
 function go(page, opts = {}) {
   if (!PAGES[page]) return;
   const same = U.page === page, order = Object.keys(PAGES);
-  if (!same) soft('page', order.indexOf(page) - order.indexOf(U.page));
+  if (!same) soft(canFly(U.page, page) ? 'fly' : 'page', order.indexOf(page) - order.indexOf(U.page));
   U.page = page;
   if (!canBlend()) showScreen();
   for (const b of $$('#nav [data-go]')) { if (b.dataset.go === (page === 'setup' ? 'launch' : page)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
@@ -241,7 +259,7 @@ function applyLook() {
   for (const a of ['pine', 'cobalt', 'amber', 'violet', 'graphite']) c.toggle('a-' + a, Look.accent === a);
   c.toggle('hc1', Look.contrast === 'medium'); c.toggle('hc2', Look.contrast === 'high');
   c.toggle('spring', Look.motion === 'expressive');
-  c.toggle('top', Look.layout === 'top');
+  c.toggle('top', Look.layout === 'top'); $('#rail').classList.toggle('hz', Look.layout === 'top');
   document.documentElement.style.colorScheme = isDark() ? 'dark' : 'light';
   document.body.style.background = getComputedStyle(APP).getPropertyValue('--bg');
   const tip = Look.layout === 'top' ? '切换到侧边导航（Ctrl + B）' : '切换到顶部导航（Ctrl + B）';
@@ -249,10 +267,40 @@ function applyLook() {
   $('#layoutBtn use').setAttribute('href', Look.layout === 'top' ? '#i-panel-top' : '#i-panel-left');
 }
 /** 换外观：整个界面从旧样子淡到新样子 */
-function restyle() {
-  const apply = () => { applyLook(); stale.add('*'); paint(); };
-  if (canBlend()) blend([APP], 'look', 0, apply); else apply();
+const reLook = () => { applyLook(); stale.add('*'); paint(); };
+function restyle() { if (canBlend()) blend([APP], 'look', 0, reLook); else reLook(); }
+/**
+ * 换导航位置：旧导航从自己那一边滑出去，新导航从另一边滑进来，页面跟着边缘挪动、变宽。
+ * 全程是真实界面，不叠两张快照，所以没有重影，途中也能照常点。途中再换，就从现在的位置往回走。
+ */
+let turned = null; // 正在换的时候是「马上收尾」
+function turn() {
+  if (!APP.classList.contains('live') || document.hidden || reduceMotion() || innerWidth <= 1000) { turned?.(); reLook(); return; }
+  for (const t of SOFT.on) t.skipTransition();
+  const rail = $('#rail'), main = $('#main'), tip = $('#toasts'), prev = $('.rail.was', APP), o = APP.getBoundingClientRect();
+  const box = e => { const r = e.getBoundingClientRect(); return { x: r.left - o.left, y: r.top - o.top, w: r.width, h: r.height }; };
+  // 先记下现在的样子和位置，再收尾上一次、换上新布局
+  const was = rail.cloneNode(true), r0 = box(rail), m0 = box(main), t0 = box(tip), p0 = prev && box(prev), deep = rail.scrollTop;
+  turned?.();
+  for (const e of [was, ...$$('[id]', was)]) e.removeAttribute('id');
+  for (const e of $$('[data-ind]', was)) e.removeAttribute('data-ind');
+  was.classList.add('was'); was.inert = true; was.setAttribute('aria-hidden', 'true');
+  $('#nav').removeAttribute('data-m'); // 选中条在新位置直接就位
+  reLook();
+  const r1 = box(rail), m1 = box(main), t1 = box(tip), up = Look.layout === 'top', at = (x, y) => `translate(${x}px,${y}px)`;
+  Object.assign(was.style, { left: 0, top: 0, width: r0.w + 'px', height: r0.h + 'px', zIndex: up ? 8 : 9 }); rail.style.zIndex = up ? 9 : 8;
+  APP.appendChild(was); was.scrollTop = deep;
+  const run = (e, a, b) => e.animate([a, b], { duration: 380, easing: 'cubic-bezier(.4,0,.15,1)', fill: 'both' });
+  const list = [
+    run(was, { transform: at(r0.x, r0.y) }, { transform: up ? at(-r0.w, 0) : at(0, -r0.h) }),
+    run(rail, { transform: p0 ? at(p0.x, p0.y) : up ? at(0, -r1.h) : at(-r1.w, 0) }, { transform: at(0, 0) }),
+    run(main, { marginLeft: m0.x - m1.x + 'px', marginTop: m0.y - m1.y + 'px' }, { marginLeft: '0px', marginTop: '0px' }),
+    run(tip, { transform: at(t0.x - t1.x, 0) }, { transform: at(0, 0) }),
+  ];
+  const end = turned = () => { if (turned !== end) return; turned = null; for (const a of list) a.cancel(); was.remove(); rail.style.zIndex = ''; syncInd(); placeToasts(); };
+  list[0].finished.then(end, () => {});
 }
+window.addEventListener('resize', () => turned?.()); // 途中改了窗口大小，量好的位置就不对了，直接到位
 function syncNativeTheme() {
   try { const r = window.__TAURI__?.window?.getCurrentWindow?.()?.setTheme?.(Look.theme === 'system' ? null : Look.theme); r?.catch?.(() => {}); } catch { /* 浏览器预览 */ }
 }
@@ -260,7 +308,7 @@ function setLook(k, v) {
   if (Look[k] === v) return;
   Look[k] = v;
   store.set({ theme: 'spt-mm.theme', accent: 'spt-mm.accent', contrast: 'spt-mm.contrast', motion: 'spt-mm.motion', layout: 'spt-mm.layout' }[k], v);
-  restyle();
+  if (k === 'layout') turn(); else restyle();
   if (k === 'theme') syncNativeTheme();
 }
 mqDark.addEventListener('change', () => { if (Look.theme === 'system') restyle(); });
@@ -503,18 +551,18 @@ function pickFolder({ title = '选择文件夹', start = '', hint = '' } = {}) {
   return new Promise(res => {
     const F = { cur: '', pick: '', list: null, err: '', parent: '', req: 0 };
     const load = async p => {
-      const req = ++F.req;
-      F.list = null; F.err = ''; F.pick = ''; drawDlg(d);
+      // 读得快就直接换上新目录；超过 0.2 秒才换成加载提示，列表不会每进一层都空一下
+      const req = ++F.req, slow = setTimeout(() => { if (req === F.req) { F.list = null; F.err = ''; F.pick = ''; drawDlg(d); } }, 200);
       try {
         const r = await api('/api/browse?path=' + encodeURIComponent(p || ''));
         if (req !== F.req) return;
-        F.cur = r.current || ''; F.parent = r.parent || ''; F.list = r.entries || [];
+        F.err = ''; F.cur = r.current || ''; F.parent = r.parent || ''; F.list = r.entries || [];
       } catch (e) {
         if (req !== F.req) return;
         F.err = e.message; F.list = []; F.parent = '';
         log('读取目录失败：' + e.message, 'err', { quiet: true });
-      }
-      drawDlg(d);
+      } finally { clearTimeout(slow); }
+      F.pick = ''; drawDlg(d);
       d.box.querySelector('.fdl')?.scrollTo(0, 0);
     };
     const chosen = () => F.pick || F.cur;

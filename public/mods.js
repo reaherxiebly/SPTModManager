@@ -296,12 +296,12 @@ function detailPanel(it) {
   ${it.anyInstalled && !it.protected ? `<button type="button" class="btn del" style="margin:auto 0 0 -13px;align-self:flex-start" data-act="mod-rm" data-id="${esc(it.id)}">卸载…</button>` : it.protected ? '<p class="dim" style="margin-top:auto">联机必需的组件，在「联机」页更新。</p>' : ''}
   </div>`;
 }
-on('mod-sel', (el, e) => { if (e.target.closest('.sw,.btn')) return; if (MU.sel !== el.dataset.id) { MU.sel = el.dataset.id; MU.ed = null; soft('side'); rerender('mods'); } });
+on('mod-sel', (el, e) => { if (e.target.closest('.sw,.btn')) return; if (MU.sel !== el.dataset.id) { MU.sel = el.dataset.id; MU.ed = null; soft('side', 0, 'side'); rerender('mods'); } });
 on('mf', el => { MU.f = el.dataset.v; soft('list'); rerender('mods'); });
 ACT['MU.mc'] = () => { soft('list'); rerender('mods'); };
 ACT['MU.q'] = () => rerender('mods');
-on('mc-all', () => { MU.mc = 'all'; rerender('mods'); });
-on('mod-reset', () => { MU.q = ''; MU.f = 'all'; MU.mc = 'cur'; rerender('mods'); });
+on('mc-all', () => { MU.mc = 'all'; soft('list'); rerender('mods'); });
+on('mod-reset', () => { MU.q = ''; MU.f = 'all'; MU.mc = 'cur'; soft('list'); rerender('mods'); });
 on('ed-open', el => {
   const it = D.unified.find(x => x.id === el.dataset.id); if (!it) return;
   const c = modCompatOf(it), fmt = v => Array.isArray(v) ? v.slice(0, 3).join('.') : '';
