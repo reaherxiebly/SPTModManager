@@ -15,6 +15,7 @@ function renderProcs(p) {
   PS.p = p;
   if (was !== anyRunning()) rerender('mods', 'updates');
   for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); }
+  watchRecords(p.recordsRev);
   rerender('launch', 'shell');
 }
 async function pollProcs() {
@@ -244,18 +245,19 @@ R.launch = function renderLaunch() {
   ${showStop ? `<button type="button" class="btn xl" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri xl" data-act="launch-all"${attr('disabled', goOff)}>${LN.running ? '<span class="spin on"></span>' : ic('play')}${LN.running ? '正在启动' : goT}</button>`}</div></section>
   <ol class="seq pan" aria-label="启动顺序">${steps}</ol>
   <div class="two">
-  <div><section aria-labelledby="h-todo"><div class="sec"><h2 id="h-todo">建议处理</h2><span class="dim">不影响启动</span></div>
-  <ul class="pan todo">${td.length ? td.map(x => `<li data-key="${esc(x.key)}"><span class="${x.w ? 'warn' : 'dim'}" style="display:grid">${ic(x.w ? 'warn' : 'download')}</span><div><b>${esc(x.n)}</b><small>${esc(x.d)}</small></div><span class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn sm" ${x.act}${attr('disabled', x.busy)}>${x.busy ? '<span class="spin"></span>' : ''}${esc(x.a)}</button>${x.x ? `<button type="button" class="icb bare" data-act="todo-x" data-v="${esc(x.key === 'rel' ? (D.releases || []).find(r => r.channel !== 'test')?.version : '')}" aria-label="不再提示" title="不再提示">${ic('x')}</button>` : ''}</span></li>`).join('') : `<li><span class="ok" style="display:grid">${ic('chk')}</span><span class="dim">没有需要处理的事项</span></li>`}</ul></section>
-  <section aria-labelledby="h-rec" style="margin-top:24px"><div class="sec"><h2 id="h-rec">最近安装</h2><button type="button" class="lnk end" data-act="go-his">全部记录</button></div>
-  ${recents.length ? `<div class="pan tw"><table class="t rec"><tbody>${recents.map(h => `<tr data-key="${esc(h.key)}"><th scope="row" style="width:46%"><span class="nm"><b>${esc(h.n)}</b><span class="num">${esc(h.v)}</span></span></th><td style="width:32%" class="dim">${esc(h.e)}</td><td class="r num dim" style="width:22%">${esc(h.t)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="pan"><p class="dim" style="padding:14px 16px">还没有通过管理器安装的模组。</p></div>'}</section></div>
-  <section aria-labelledby="h-ends"><div class="sec"><h2 id="h-ends">游戏目录</h2><button type="button" class="lnk end" data-act="go" data-go="set">更改</button></div>
+  ${recPanel()}
+  <div class="stk3"><section aria-labelledby="h-ends"><div class="sec"><h2 id="h-ends">游戏目录</h2><button type="button" class="lnk end" data-act="go" data-go="set">更改</button></div>
   <div class="pan tw"><table class="t kv"><thead><tr><th scope="col" style="width:26%"><br></th><th scope="col" style="width:37%">主端</th>${F ? '<th scope="col" style="width:37%">Fika 端</th>' : ''}</tr></thead><tbody>
   <tr><th scope="row">位置</th><td><span class="mono wrap">${esc(D.state.mainPath)}</span></td>${F ? `<td><span class="mono wrap">${esc(D.state.headlessPath)}</span></td>` : ''}</tr>
   <tr><th scope="row">SPT 版本</th><td>${d.m ? `<span class="num">${esc(d.m.sptVersion || '未识别')}</span> ${buildTag(d.m)}` : '<span class="bad">目录无效</span>'}</td>${F ? `<td>${d.f ? `<span class="num">${esc(d.f.sptVersion || '未识别')}</span> ${buildTag(d.f)}` : '<span class="bad">目录无效</span>'}</td>` : ''}</tr>
   <tr><th scope="row">Fika</th><td>${fikaCell(d.m)}</td>${F ? `<td>${fikaCell(d.f)}</td>` : ''}</tr>
   <tr><th scope="row">服务端模组</th><td>${cnt('main', 'server')}</td>${F ? `<td>${cnt('headless', 'server')}</td>` : ''}</tr>
   <tr><th scope="row">客户端模组</th><td>${cnt('main', 'client')}</td>${F ? `<td>${cnt('headless', 'client')}</td>` : ''}</tr>
-  </tbody></table></div></section></div></div>`);
+  </tbody></table></div></section>
+  <section aria-labelledby="h-todo"><div class="sec"><h2 id="h-todo">建议处理</h2><span class="dim">不影响启动</span></div>
+  <ul class="pan todo">${td.length ? td.map(x => `<li data-key="${esc(x.key)}"><span class="${x.w ? 'warn' : 'dim'}" style="display:grid">${ic(x.w ? 'warn' : 'download')}</span><div><b>${esc(x.n)}</b><small>${esc(x.d)}</small></div><span class="row" style="gap:4px;flex-wrap:nowrap"><button type="button" class="btn sm" ${x.act}${attr('disabled', x.busy)}>${x.busy ? '<span class="spin"></span>' : ''}${esc(x.a)}</button>${x.x ? `<button type="button" class="icb bare" data-act="todo-x" data-v="${esc(x.key === 'rel' ? (D.releases || []).find(r => r.channel !== 'test')?.version : '')}" aria-label="不再提示" title="不再提示">${ic('x')}</button>` : ''}</span></li>`).join('') : `<li><span class="ok" style="display:grid">${ic('chk')}</span><span class="dim">没有需要处理的事项</span></li>`}</ul></section>
+  <section aria-labelledby="h-rec"><div class="sec"><h2 id="h-rec">最近安装</h2><button type="button" class="lnk end" data-act="go-his">全部记录</button></div>
+  ${recents.length ? `<div class="pan tw"><table class="t rec"><tbody>${recents.map(h => `<tr data-key="${esc(h.key)}"><th scope="row" style="width:46%"><span class="nm"><b>${esc(h.n)}</b><span class="num">${esc(h.v)}</span></span></th><td style="width:32%" class="dim">${esc(h.e)}</td><td class="r num dim" style="width:22%">${esc(h.t)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="pan"><p class="dim" style="padding:14px 16px">还没有通过管理器安装的模组。</p></div>'}</section></div></div></div>`);
 };
 const stTForA11y = s => s;
 on('log-open', () => setLogOpen(true));
@@ -295,4 +297,4 @@ R.shell = function renderShell() {
   const stopNow = !LN.running && grp('server').running && (grp('launcher').running || grp('game').running);
   morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn" data-act="stop-all"${attr('disabled', PS.busy)}>${ic('stop')}停止全部</button>` : `<button type="button" class="btn pri" data-act="launch-all"${attr('disabled', PS.busy || LN.running || !!grp('inactiveServer').count)}>${LN.running ? '<span class="spin on"></span>正在启动' : ic('play') + '启动游戏'}</button>`}`);
 };
-ENTER.launch = () => { loadReleasesForTip(); };
+ENTER.launch = () => { loadReleasesForTip(); loadRecords(); };

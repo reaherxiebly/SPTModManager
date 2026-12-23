@@ -52,3 +52,4 @@ node scripts/check-design.js "模组更新"
 | 模组更新 | Next-Updates、Next-Updating、Next-Detail-Update | updates.js、mods.js、env.js | mod_updates、mod_update_needs、mod_update、set_mod_auto_update | 已实现 |
 | 关联 Forge | Next-Link、Next-Unlinked、Next-Install、Next-Archives | updates.js、mods.js | link_mod、unlink_mod、suggest_mod_links、forge_search、forge_link_archive | 已实现 |
 | GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |
+| 战绩与对局 | Next-Launch、Next-Record、Next-Record-Loss、Next-Record-Missing、Next-Record-New、Next-Record-None、Next-Record-Old、Next-Record-Error | record.js、launch.js | raid_records | 已实现 |

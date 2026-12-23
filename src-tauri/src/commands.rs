@@ -2597,6 +2597,15 @@ pub async fn procs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     process_status(&state.monitor, &config, &server_target).await
 }
 
+/// 存档里的战绩和记下来的对局。
+#[tauri::command]
+pub async fn raid_records(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (server_target, detected) = runtime_context(&config).await;
+    let active = server_target.get("which").and_then(|v| v.as_str()).unwrap_or("main");
+    state.records.view(&state.paths, &config, &detected, active).await
+}
+
 #[tauri::command]
 pub async fn procs_control(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;

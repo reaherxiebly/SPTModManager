@@ -13,6 +13,8 @@
 //   T.github   /?gh=1              GitHub 来源：需要确认、换文件、关联、从 GitHub 下载
 //   T.clash    /?gh=1&clash=1      新版会覆盖其他模组的文件：自动更新不装，手动更新和 GitHub 下载先问
 //   T.ghlimit  /?gh=1&limit=1      GitHub 限制查询时的提示（ghoff=1 是连不上 GitHub）
+//   T.record   /                   战绩：切换存档、对局详情、打完一局后自动出现
+//   T.recordless /?rec=err         没读到存档时重试（rec=none / old / new 看其他状态）
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
   const clock = window.__clock ||= (() => {
@@ -255,6 +257,39 @@
       await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click(); await sleep(300);
       ok('提示', txt('.dlg .note')); ok('Forge 的不受影响', !/连不上 Forge/.test(txt('.dlg')) && $$('.dlg .ul>li').length > 0);
       ok('写进日志', LOGS.some(l => /GitHub 来源的模组|连不上 GitHub/.test(l.m)));
+    }),
+    /* 不带参数 */
+    record: suite(async ok => {
+      await ready(); go('launch'); await w(() => $('.rkc'));
+      const id = () => $('.dlg .rdn select')?.value, sum = () => txt('.dlg .eq .sum dd');
+      ok('三个存档', $$('.who .wh').length === 3 && txt('.who [aria-current=page] b') === 'Kestrel');
+      ok('右边三块都在', $$('.stk3 h2').map(x => x.textContent).join() === '游戏目录,建议处理,最近安装');
+      ok('八项成绩', $$('.rkc>div').length === 8 && txt('.rkc'));
+      ok('十根柱子，默认看最近一局', $$('.bars button').length === 10 && /海关/.test(txt('.rkl')) && /\+₽ 552,318/.test(txt('.rkl')));
+      $$('.bars button')[8].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); ok('指到的那一局', await w(() => /储备站.*阵亡/.test(txt('.rkl')) && /−₽ 253,912/.test(txt('.rkl'))));
+      $('.bars').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body })); ok('移开后回到最近一局', await w(() => /海关/.test(txt('.rkl'))));
+      $('.sec [data-act=rec-open]').click(); ok('侧边滑出', await w(() => DLG.length === 1 && $('.scrim.dr .dlg h3')?.textContent === '海关'));
+      ok('更近一局不能点', $('[aria-label="更近一局"]').disabled && !$('[aria-label="更早一局"]').disabled);
+      ok('带出总额对得上', sum() === '₽ 1,141,550'); ok('先列 5 种物品', $$('.dlg [data-key=i] li').length === 5);
+      $('.dlg [data-act=rec-all][data-k=i]').click(); ok('展开', await w(() => $$('.dlg [data-key=i] li').length === 9));
+      $('[aria-label="更早一局"]').click(); ok('更早一局', await w(() => txt('.dlg h3') === '储备站') && /被 Жека Гром（狙击 Scav）用 SV-98 击中头部/.test(txt('.dlg .rdt')) && $$('.dlg .mny b')[1].textContent === '−₽ 253,912');
+      $('.dlg [data-act=rec-all][data-k=g]').click(); ok('用掉一部分的写损耗', await w(() => /损耗/.test(txt('.dlg [data-key=g]'))));
+      const to = r => set($('.dlg .rdn select'), r.id), l = profNow().raids;
+      to(l[3]); ok('Scav 局没有带入和损失', await w(() => /初始装备不是你的/.test(txt('.dlg'))) && $$('.dlg .eq>div').length === 2 && id() === l[3].id);
+      to(l[4]); ok('估算值写明来源', await w(() => /估算值/.test(txt('.dlg'))) && /20:57/.test(txt('.dlg')) && /有 2 件物品没有价格/.test(txt('.dlg')));
+      to(l[7]); ok('没有记录、没有地图、没有击杀', await w(() => /没有这一局的收益/.test(txt('.dlg'))) && /地图未知/.test(txt('.dlg h3')) && /这一局没有击杀/.test(txt('.dlg')));
+      REC.play(); ok('打完一局后自动出现，正在看的那局不变', await w(() => $$('.dlg .rdn option').length === 12 && /地图未知/.test(txt('.dlg h3')), 8000));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); ok('Esc 关闭', await w(() => !DLG.length && !$('.scrim')));
+      ok('最近一局换成新的', /塔科夫街区/.test(txt('.rkl')) && /144/.test(txt('.rkc')));
+      const height = $('.rk').offsetHeight; $$('.who .wh')[1].click(); ok('切换存档', await w(() => txt('.rkn b') === 'Marlow' && $$('.bars button').length === 3) && $('.rk').offsetHeight === height && store.get('spt-mm.profile') === 'headless/p2');
+      $$('.who .wh')[2].click(); ok('没打过的存档', await w(() => /还没有打过一局/.test(txt('.rke'))) && $('.sec [data-act=rec-open]').disabled);
+      store.set('spt-mm.profile', ''); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?rec=err */
+    recordless: suite(async ok => {
+      await ready(); go('launch'); ok('没有读到', await w(() => /没有读到存档/.test(txt('.rke'))) && LOGS.some(l => /读取存档失败/.test(l.m)));
+      $('[data-act=rec-again]').click(); ok('重试时显示读取中', await w(() => /正在读取存档/.test(txt('.rke')), 1000)); ok('仍然失败', await w(() => /没有读到存档/.test(txt('.rke'))));
+      REC.fix(); ok('恢复后自动出现', await w(() => $('.rkc'), 8000));
     }),
   };
   return Object.keys(T).join(' ');
