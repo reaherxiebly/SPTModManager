@@ -79,7 +79,7 @@ async function loadLang() {
   rerender('lang');
 }
 const ltReset = () => { LT.kind = ''; LT.plan = null; LT.json = null; LT.jsonName = ''; LT.prog = ''; LT.err = ''; };
-on('lt-to', el => { if (LT.to === el.dataset.v) return; LT.to = el.dataset.v; ltReset(); rerender('lang'); loadLang(); });
+on('lt-to', el => { if (LT.to === el.dataset.v) return; LT.to = el.dataset.v; ltReset(); soft('list'); rerender('lang'); loadLang(); });
 on('lt-tw', el => { LT.tw = el.checked; });
 on('lt-official', async () => {
   if (LT.off) return;
@@ -195,7 +195,7 @@ R.lang = function renderLang() {
     <div class="ftr"><button type="button" class="btn pri" data-act="lt-apply"${attr('disabled', !p || LT.busy || !p.changed)}>${LT.busy ? '<span class="spin"></span>' : ''}备份并合并</button><button type="button" class="btn gho" data-act="lt-cancel">取消</button></div>`;
   const his = [...LT.his.map(h => ({ k: 'json', id: h.id, n: h.relativePath, s: h.source, c: 1, t: h.appliedAt, gone: !!h.restoredAt })), ...LT.chis.map(h => ({ k: 'pack', id: h.id, n: h.source, s: '', c: h.files, t: h.appliedAt, gone: !!h.restoredAt }))].sort((a, b) => String(b.t).localeCompare(String(a.t)));
   morph(el, `<header class="head"><h1>汉化</h1>${F ? `<div class="end"><span class="dim">安装到</span>${seg([['main', '主端'], ['headless', 'Fika 端']], LT.to, 'lt-to')}</div>` : ''}</header>
-  <div class="view"><div style="max-width:1080px">
+  <div class="view"><div data-blend="list" style="max-width:1080px">
   <section class="pan ln" style="margin-bottom:28px"><div style="flex:1 1 340px"><h2>SPT 官方中文语言库</h2><p class="dim">服务端和界面文字，来自官方仓库 SP-Tushonka/server-csharp。替换前自动备份。</p></div><label class="lbl">${tick(LT.tw, 'lt-tw', '', '同时安装繁体')}同时安装繁体</label><button type="button" class="btn" data-act="lt-official"${attr('disabled', LT.off)}>${LT.off ? '<span class="spin"></span>' : ''}安装或更新</button>${LT.offProg ? `<pre class="prog" style="flex-basis:100%">${esc(LT.offProg)}</pre>` : ''}</section>
   <section aria-labelledby="h-add" style="margin-bottom:28px"><div class="sec"><h2 id="h-add">添加社区汉化</h2><span class="dim">链接、压缩包、文件夹或 JSON 都可以</span><button type="button" class="lnk end" data-act="lib-lang">在模组库里找汉化</button></div>
   <div class="pan"><div class="intake"><input type="text" class="fld big" placeholder="粘贴链接，或选择下载好的文件" aria-label="汉化链接或文件" data-bind="LT.url" data-input="lt-url" value="${esc(LT.url)}" data-enter="lt-go"${attr('disabled', LT.busy)}><button type="button" class="btn" data-act="lt-pick"${attr('disabled', LT.busy)}>选择压缩包…</button><button type="button" class="btn" data-act="lt-json"${attr('disabled', LT.busy)}>选择 JSON…</button><button type="button" class="btn${LT.url ? ' pri' : ''}" data-act="lt-go"${attr('disabled', LT.busy || !LT.url.trim())}>${LT.busy && !LT.plan ? '<span class="spin"></span>' : ''}${goT}</button></div>

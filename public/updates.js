@@ -325,7 +325,7 @@ function updatesHtml() {
   <footer class="df"><span class="dim">${at ? `上次检查 <span class="num">${at}</span>` : '还没有检查过'}</span>${foot}</footer>`;
 }
 on('up-open', el => openUpdates(el.dataset.tab || 'new'));
-on('up-tab', el => { UP.tab = el.dataset.v; upDraw(); if (UP.tab === 'none') loadGuesses(unlinkedItems()); });
+on('up-tab', el => { UP.tab = el.dataset.v; soft('dlg'); upDraw(); if (UP.tab === 'none') loadGuesses(unlinkedItems()); });
 on('up-check', () => checkUpdates());
 on('up-pick', el => { UP.pick[el.dataset.id] = el.checked; upDraw(); });
 on('up-log', el => { const id = el.dataset.id; UP.open.has(id) ? UP.open.delete(id) : UP.open.add(id); upDraw(); });
