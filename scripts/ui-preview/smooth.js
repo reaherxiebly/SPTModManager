@@ -19,7 +19,7 @@ const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SC
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-/** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度 */
+/** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度；turn 是换导航位置，滑动而不是淡化 */
 const CASES = [
   ['页面：启动 → 模组', `go('launch')`, `go('mods')`, '#main', { move: 1, ind: 1 }],
   ['页面：模组 → 设置', `go('mods')`, `go('set')`, '#main', { move: 1, ind: 1 }],
@@ -36,7 +36,8 @@ const CASES = [
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
-  ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1 }],
+  ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1, turn: 1 }],
+  ['外观：顶部 → 侧边导航', `setLook('layout','top');go('save')`, `setLook('layout','side')`, '#app', { look: 1, turn: 1 }],
 ];
 
 /** 只认 8 位 RGB / RGBA 的 PNG，浏览器截图就是这种 */
@@ -163,7 +164,7 @@ async function ends(c, prep, run, o) {
     ${run};
     for(let t=performance.now();performance.now()-t<1500;){
       const l=window.__held=document.getAnimations().filter(a=>a.effect.getComputedTiming().endTime!==Infinity);
-      if(l.some(a=>/view-transition/.test(a.effect.pseudoElement||''))){
+      if(l.some(a=>/view-transition/.test(a.effect.pseudoElement||'')${o.turn ? "||a.effect.target.id==='main'" : ''})){
         for(const a of l){a.pause();a.currentTime=0}
         // 停住期间先不重画：有的操作会接着触发第二次过渡，撞上停住的那次浏览器会卡死
         window.__raf=requestAnimationFrame;window.__late=[];window.requestAnimationFrame=f=>(__late.push(f),-1);
@@ -180,11 +181,11 @@ async function ends(c, prep, run, o) {
   await c.ev('for(const a of __held)a.currentTime=a.effect.getComputedTiming().endTime;1'); await sleep(150);
   const e = await shot();
   await c.ev('for(const a of __held){a.currentTime=Math.max(0,a.effect.getComputedTiming().endTime-1);a.play()}1');
-  await c.until(`!$('[data-vt]')&&!__held.some(a=>a.playState==='running')`); await sleep(200);
+  await c.until(`!$('[data-vt],.rail.was')&&!__held.some(a=>a.playState==='running')`); await sleep(200);
   const z = await shot();
   await c.ev('if(window.__raf){window.requestAnimationFrame=__raf;__late.forEach(f=>__raf(f));window.__raf=null}1'); await c.calm();
   if (o.after) { await c.ev(`${o.after};1`); await c.calm(); }
-  const first = o.look ? 0 : far(a, s, [...still, ...zone], skip), last = far(e, z);
+  const first = o.turn ? far(a, s) : o.look ? 0 : far(a, s, [...still, ...zone], skip), last = far(e, z);
   const bad = info.n ? first > 60 || last > 60 || (o.ind && info.ind) : !o.fixed;
   if (process.env.SHOT && last > 60) console.log('末帧不同的位置', where(e, z).map(v => Math.round(v / SCALE)).join('，'), run);
   return { bad, text: !info.n && !o.fixed ? '没有等到过渡' : `首帧 ${first}，末帧 ${last}${o.ind && info.ind ? '，选中条没有直接就位' : ''}` };
@@ -202,9 +203,18 @@ async function eager(c) {
   await tap(`$('#scr-mods .side [data-act=tag-pick]')`); ok('点击：没放完就点里面的按钮也有效', await c.until(`DLG.length===1`)); await c.ev(`closeDlg();1`);
   await tap(`$('.tab[data-v=his]')`); await c.until(`!!$('#stage[data-vt]')`); await tap(`$('.tab[data-v=arc]')`); ok('点击：连着切页签以最后一次为准', await c.until(`$('#scr-mods').dataset.sub==='arc'`));
   await tap(`$('[data-go=lib]')`); await tap(`$('[data-go=fika]')`); ok('点击：连着切页面以最后一次为准', await c.until(`U.page==='fika'&&!$('#scr-fika').hidden&&$('#scr-lib').hidden`));
+  // 换导航位置：页面始终贴着两条导航的边，途中再换从现在的位置往回走
+  const at = `(()=>{const q=s=>$(s)?.getBoundingClientRect(),w=q('.rail.was'),r=q('#rail'),m=q('#main');return{n:$$('.rail.was').length,m:[m.left,m.top,m.right,m.bottom],w:w&&[w.right,w.bottom],r:[r.right,r.bottom]}})()`, near = (a, b) => Math.abs(a - b) < 1.5;
+  await c.speed(1); await c.ev(`setLook('layout','side');go('save');1`); await c.calm(); await c.speed(0.05);
+  await tap(`$('#layoutBtn')`); await c.until(`$('#main').getBoundingClientRect().left<60`, 8000); const p = await c.ev(at);
+  ok('导航：页面贴着两条导航的边', p.n === 1 && near(p.m[0], p.w[0]) && near(p.m[1], p.r[1]) && near(p.m[2], W) && near(p.m[3], H));
+  await tap(`$('#layoutBtn')`); const q = await c.ev(at); ok('导航：途中再换从现在的位置往回走', q.n === 1 && Math.abs(q.m[0] - p.m[0]) < 25 && near(q.m[0], q.r[0]) && near(q.m[1], q.w[1]));
+  await tap(`$('.sva[aria-current=false]')`); ok('导航：途中也能照常点', await c.until(`$$('.sva')[0].getAttribute('aria-current')==='false'`));
+  await c.speed(1); ok('导航：放完后回到原处', await c.until(`!$('.rail.was')&&!$('#rail').style.zIndex&&Math.abs($('#main').getBoundingClientRect().left-212)<1&&!turned`));
   await c.speed(1); ok('放完后不留标记', await c.until(`!$('[data-vt],[data-dir]')&&SOFT.on.size===0`));
   await c.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await tap(`$('[data-go=set]')`); ok('减少动画：直接换', await c.until(`!$('#scr-set').hidden`) && await c.ev(`!$('[data-vt]')`));
+  await tap(`$('#layoutBtn')`); ok('减少动画：导航直接换', await c.until(`APP.classList.contains('top')`) && await c.ev(`!$('.rail.was')&&$('#main').getBoundingClientRect().left===0`)); await c.ev(`setLook('layout','side');1`);
   return out.join('\n');
 }
 
@@ -225,4 +235,5 @@ async function main() {
   console.log(text + '\n' + (bad ? `有 ${bad} 处不够顺` : '没有发现问题'));
   process.exit(bad ? 1 : 0);
 }
-main().catch(e => { console.error(e); process.exit(1); });
+module.exports = { open, PORT, EXE }; // layout.js 也用
+if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });

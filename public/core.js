@@ -241,7 +241,7 @@ function applyLook() {
   for (const a of ['pine', 'cobalt', 'amber', 'violet', 'graphite']) c.toggle('a-' + a, Look.accent === a);
   c.toggle('hc1', Look.contrast === 'medium'); c.toggle('hc2', Look.contrast === 'high');
   c.toggle('spring', Look.motion === 'expressive');
-  c.toggle('top', Look.layout === 'top');
+  c.toggle('top', Look.layout === 'top'); $('#rail').classList.toggle('hz', Look.layout === 'top');
   document.documentElement.style.colorScheme = isDark() ? 'dark' : 'light';
   document.body.style.background = getComputedStyle(APP).getPropertyValue('--bg');
   const tip = Look.layout === 'top' ? '切换到侧边导航（Ctrl + B）' : '切换到顶部导航（Ctrl + B）';
@@ -249,10 +249,40 @@ function applyLook() {
   $('#layoutBtn use').setAttribute('href', Look.layout === 'top' ? '#i-panel-top' : '#i-panel-left');
 }
 /** 换外观：整个界面从旧样子淡到新样子 */
-function restyle() {
-  const apply = () => { applyLook(); stale.add('*'); paint(); };
-  if (canBlend()) blend([APP], 'look', 0, apply); else apply();
+const reLook = () => { applyLook(); stale.add('*'); paint(); };
+function restyle() { if (canBlend()) blend([APP], 'look', 0, reLook); else reLook(); }
+/**
+ * 换导航位置：旧导航从自己那一边滑出去，新导航从另一边滑进来，页面跟着边缘挪动、变宽。
+ * 全程是真实界面，不叠两张快照，所以没有重影，途中也能照常点。途中再换，就从现在的位置往回走。
+ */
+let turned = null; // 正在换的时候是「马上收尾」
+function turn() {
+  if (!APP.classList.contains('live') || document.hidden || reduceMotion() || innerWidth <= 1000) { turned?.(); reLook(); return; }
+  for (const t of SOFT.on) t.skipTransition();
+  const rail = $('#rail'), main = $('#main'), tip = $('#toasts'), prev = $('.rail.was', APP), o = APP.getBoundingClientRect();
+  const box = e => { const r = e.getBoundingClientRect(); return { x: r.left - o.left, y: r.top - o.top, w: r.width, h: r.height }; };
+  // 先记下现在的样子和位置，再收尾上一次、换上新布局
+  const was = rail.cloneNode(true), r0 = box(rail), m0 = box(main), t0 = box(tip), p0 = prev && box(prev), deep = rail.scrollTop;
+  turned?.();
+  for (const e of [was, ...$$('[id]', was)]) e.removeAttribute('id');
+  for (const e of $$('[data-ind]', was)) e.removeAttribute('data-ind');
+  was.classList.add('was'); was.inert = true; was.setAttribute('aria-hidden', 'true');
+  $('#nav').removeAttribute('data-m'); // 选中条在新位置直接就位
+  reLook();
+  const r1 = box(rail), m1 = box(main), t1 = box(tip), up = Look.layout === 'top', at = (x, y) => `translate(${x}px,${y}px)`;
+  Object.assign(was.style, { left: 0, top: 0, width: r0.w + 'px', height: r0.h + 'px', zIndex: up ? 8 : 9 }); rail.style.zIndex = up ? 9 : 8;
+  APP.appendChild(was); was.scrollTop = deep;
+  const run = (e, a, b) => e.animate([a, b], { duration: 380, easing: 'cubic-bezier(.4,0,.15,1)', fill: 'both' });
+  const list = [
+    run(was, { transform: at(r0.x, r0.y) }, { transform: up ? at(-r0.w, 0) : at(0, -r0.h) }),
+    run(rail, { transform: p0 ? at(p0.x, p0.y) : up ? at(0, -r1.h) : at(-r1.w, 0) }, { transform: at(0, 0) }),
+    run(main, { marginLeft: m0.x - m1.x + 'px', marginTop: m0.y - m1.y + 'px' }, { marginLeft: '0px', marginTop: '0px' }),
+    run(tip, { transform: at(t0.x - t1.x, 0) }, { transform: at(0, 0) }),
+  ];
+  const end = turned = () => { if (turned !== end) return; turned = null; for (const a of list) a.cancel(); was.remove(); rail.style.zIndex = ''; syncInd(); placeToasts(); };
+  list[0].finished.then(end, () => {});
 }
+window.addEventListener('resize', () => turned?.()); // 途中改了窗口大小，量好的位置就不对了，直接到位
 function syncNativeTheme() {
   try { const r = window.__TAURI__?.window?.getCurrentWindow?.()?.setTheme?.(Look.theme === 'system' ? null : Look.theme); r?.catch?.(() => {}); } catch { /* 浏览器预览 */ }
 }
@@ -260,7 +290,7 @@ function setLook(k, v) {
   if (Look[k] === v) return;
   Look[k] = v;
   store.set({ theme: 'spt-mm.theme', accent: 'spt-mm.accent', contrast: 'spt-mm.contrast', motion: 'spt-mm.motion', layout: 'spt-mm.layout' }[k], v);
-  restyle();
+  if (k === 'layout') turn(); else restyle();
   if (k === 'theme') syncNativeTheme();
 }
 mqDark.addEventListener('change', () => { if (Look.theme === 'system') restyle(); });
