@@ -66,3 +66,4 @@ node scripts/check-design.js "模组更新"
 | GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |
 | 升级 SPT | Next-Spt、Next-Spt-Busy、Next-Spt-Notes、Next-Spt-Alt、Next-Spt-Setup、Next-Spt-Plan | upgrade.js、launch.js、env.js | spt_upgrade_check、forge_browse、spt_releases | 已实现 |
 | 存档 | Next-Save、Next-Save-Fix-Needed、Next-Save-Fix、Next-Save-Fixing、Next-Save-Fixed、Next-Save-New、Next-Spt-Saves、Next-Save-Bring、Next-Save-Error、Next-Save-None、Next-Save-Top、Next-Save-AI | saves.js、upgrade.js、launch.js | saves、open_saves_dir、restore_profile_backup | 已实现 |
+| 战绩与对局 | Next-Launch、Next-Record、Next-Record-Loss、Next-Record-Missing、Next-Record-New、Next-Record-None、Next-Record-Old、Next-Record-Error | record.js、launch.js | raid_records | 已实现 |

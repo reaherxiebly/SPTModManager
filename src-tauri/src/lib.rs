@@ -37,6 +37,7 @@ mod prefs;
 mod prep;
 mod procs;
 mod profile_backup;
+mod records;
 mod savefile;
 mod saves;
 mod server_probe;
@@ -86,6 +87,7 @@ pub fn run() {
             let monitor = state.monitor.clone();
             let net = state.net.clone();
             let recovery = state.recovery.clone();
+            let records = state.records.clone();
             let paths_for_setup = paths.clone();
             app.manage(state);
 
@@ -97,7 +99,7 @@ pub fn run() {
                 recovery.run(&paths_for_setup).await;
                 paths_for_setup.cleanup_temp().await;
                 monitor.load_state(&paths_for_setup).await;
-                monitor::start_monitor(paths_for_setup, monitor);
+                monitor::start_monitor(paths_for_setup, monitor, records);
             });
             Ok(())
         })
@@ -181,6 +183,7 @@ pub fn run() {
             commands::job_state,
             commands::procs,
             commands::procs_control,
+            commands::raid_records,
             commands::server_ready_state,
             commands::headless_issues,
             commands::disable_headless_issues,

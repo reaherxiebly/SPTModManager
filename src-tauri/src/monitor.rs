@@ -133,6 +133,7 @@ pub async fn process_status(
         "events": monitor.events.lock().await.clone(),
         "headlessOnGameExit": config.headless_on_game_exit,
         "monitorError": monitor.last_error.lock().await.clone(),
+        "recordsRev": crate::records::revision(),
     }))
 }
 
@@ -439,13 +440,17 @@ async fn watch_headless_prefs(
 }
 
 /// 启动后台循环（每 3 秒读取一次配置并检查）。
-pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>) {
+pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>, records: Arc<crate::records::Records>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             let config = crate::config::load_config(&paths).await;
-            let (server_target, _) = runtime_context(&config).await;
+            let (server_target, detected) = runtime_context(&config).await;
             tick(&paths, &monitor, &config, &server_target).await;
+            let active = server_target.get("which").and_then(|v| v.as_str()).unwrap_or("main");
+            for note in records.sync(&paths, &config, &detected, active).await.unwrap_or_default() {
+                monitor.notify(note, "ok").await;
+            }
         }
     });
 }

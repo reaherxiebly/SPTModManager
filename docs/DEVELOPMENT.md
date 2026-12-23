@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -41,6 +41,7 @@
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
 | `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
 | `headless.rs` | Headless 报错日志归因 |
+| `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
 | `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
 | `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销 |
 | `installer.rs` | SPT 安装向导、官方包下载与 MD5 校验 |
@@ -89,6 +90,12 @@
 - **AI 分工**：后端 `ai_chat` 只负责一次请求（过程经 `tauri::ipc::Channel` 逐条发给界面，返回这一步的完整结果），循环在 `public/ai-chat.js`：把模型要的操作交给 `public/ai-tools.js` 执行，再带着结果发下一次。工具执行的都是界面已有的命令，和手动操作排同一个队。新增工具时写明 `level`：`read` 只查看、`mark` 改标签和译文、`change` 改动、`danger` 删除或来源不明；后两类要有 `plan()`，在询问用户之前检查参数并列出要做什么。工具的 `s` 给用户看，`d` 给模型看。
 - **AI 接口兼容**：服务商返回的原始内容（思考签名、加密的推理、不认识的字段）存在消息的 `raw` 里，同一个模型继续对话时原样带回；换了模型就按统一格式重新生成。各家不支持的参数不预先判断，先按标准发，被拒后由 `fix.rs` 看报错决定去掉或替换，用户在「额外参数」里自己加的不动。
 - **译文安全**：说明是 HTML，翻译前去掉全部属性换成编号，代码不发出去；译完按编号还原，原文里没有的标签一律拆掉，显示前仍经过 `sanitizeHtml()`。
+- **对局收益**（`records.rs`）：SPT 没有战绩接口，存档里也没有收益。`monitor.rs` 每 3 秒调用 `Records::sync`，存档的大小和修改时间没变就不读。
+  - **怎么认出一局**：`Stats.Eft.LastSessionDate` 是开局时间，变了就是新的一局。对局进行中存档里仍是开局时的装备，结算后的第一次保存是离局时的装备，两份相减就是收益。
+  - **漏看的对局**：第一次看到一个存档时，按时间顺序补读 `profiles\backups`。只差一局、保存得又及时才估算（`Money::est`），否则不给收益，不猜。
+  - **比较方法**（`profit`）：按物品编号比较；能堆叠的（子弹、钱）会拆开合并、换编号，按种类算净增减。始终满足「开局带入 + 收益 = 离局带出」。折旧算法和 SPT 的 `ItemHelper.GetItemQualityModifier` 一致。
+  - **Scav 局**：物品在结算界面才提交，先记为等待（`Wait`），下一次保存后再算。
+  - 数据变化时 `revision()` 加一，随 `procs` 返回，界面据此决定要不要重新读取。
 - **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
@@ -154,7 +161,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载和「升级 SPT」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；新加切换时在文件开头的 `CASES` 里补一行。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；新加切换时在文件开头的 `CASES` 里补一行。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 

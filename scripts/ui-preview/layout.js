@@ -17,6 +17,7 @@ const { open, PORT, EXE } = require('./smooth.js');
 const SIZES = [[1460, 950], [1301, 800], [1143, 715], [1120, 720], [1024, 700], [960, 640]];
 const PAGE = [
   ['启动', `go('launch')`],
+  ['启动 · 对局详情', `go('launch');for(let i=0;i<50&&!$('[data-act=rec-open]:not([disabled])');i++)await new Promise(r=>setTimeout(r,60));$('[data-act=rec-open]').click()`, `closeDlg()`],
   ['模组 · 已安装', `MU.sub='inst';go('mods');rerender('mods')`],
   ['模组 · 分类', `MU.sub='tag';go('mods');rerender('mods')`],
   ['模组 · 压缩包', `MU.sub='arc';go('mods');rerender('mods')`],
@@ -37,10 +38,12 @@ function inspect() {
   const label = e => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/)[0] : '') + '「' + (e.getAttribute('aria-label') || e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 14) + '」';
   const seen = e => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && e.offsetWidth !== 0;
   const boxes = [];
-  for (const root of document.querySelectorAll('#rail,.screen:not([hidden]),#log.open,#foot')) for (const e of [root, ...root.querySelectorAll('*')]) {
+  // 有弹窗时只看弹窗，它本来就盖在页面上面
+  const dlg = [...document.querySelectorAll('#dlgRoot .dlg')].at(-1);
+  for (const root of dlg ? [dlg] : document.querySelectorAll('#rail,.screen:not([hidden]),#log.open,#foot')) for (const e of [root, ...root.querySelectorAll('*')]) {
     if (e.closest('svg,.wg,.sr') || !seen(e)) continue;
     const s = getComputedStyle(e), r = e.getBoundingClientRect(), button = e.matches('button,input,select');
-    if (s.overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1 && s.textOverflow !== 'ellipsis' && !button && !e.matches('.tw,.tags,.utags,textarea')) out.add(`横向滚动 ${label(e)}：内容宽 ${e.scrollWidth}，只有 ${e.clientWidth}`);
+    if (s.overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1 && s.textOverflow !== 'ellipsis' && !button && !e.matches('.tw,.tags,.utags,.who,textarea')) out.add(`横向滚动 ${label(e)}：内容宽 ${e.scrollWidth}，只有 ${e.clientWidth}`);
     // 自己带文字的元素，按文字真正占的位置算
     const text = [...e.childNodes].filter(n => n.nodeType === 3 && n.nodeValue.trim());
     if (!text.length && !button) continue;

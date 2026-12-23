@@ -11,6 +11,7 @@ use crate::library::Library;
 use crate::localization::Localization;
 use crate::monitor::Monitor;
 use crate::paths::Paths;
+use crate::records::Records;
 use crate::server_probe::{new_sessions, Sessions};
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ pub struct AppState {
     pub installer: Arc<Installer>,
     /// 上次中途退出的安装的恢复结果
     pub recovery: Arc<Recovery>,
+    pub records: Arc<Records>,
 }
 
 impl AppState {
@@ -45,6 +47,7 @@ impl AppState {
             installer: Installer::new(&paths),
             jobs: new_jobs(),
             recovery: Arc::default(),
+            records: Arc::default(),
             library,
             paths,
         }
