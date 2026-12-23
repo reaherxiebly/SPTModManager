@@ -112,6 +112,7 @@ async function connect(port) {
   return async body => {
     const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ')); }; ${body} })()`;
     const m = await new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); });
+    if (m.error) throw new Error(m.error.message);
     const bad = m.result?.exceptionDetails; if (bad) throw new Error(bad.exception?.description?.split('\n')[0] || bad.text);
     return m.result?.result?.value;
   };
@@ -127,6 +128,8 @@ function manifests() {
 const manifestOf = id => manifests().find(m => m.forgeId === id);
 
 async function run(js) {
+  // 刚启动时页面可能还会再加载一次，等它真的就绪
+  for (let i = 0; ; i++) { try { if (await js(`return document.readyState === 'complete' && !!D.state;`)) break; } catch (e) { if (i > 100) throw e; } await sleep(150); }
   await js(`await until(() => D.state && D.unified.length); go('mods'); await until(() => $('.mods .tn'));`);
 
   // 两个来源编号写法都要认：数字和字符串
@@ -207,16 +210,19 @@ async function run(js) {
   const seen = await js(`go('save'); await until(() => /2 处需要处理/.test($('.svv')?.textContent)); return $('#scr-save').textContent.replace(/\\s+/g, ' ');`);
   ok('读到存档并查出问题', /Kestrel/.test(seen) && /1 件物品找不到所在的箱子/.test(seen) && /来源不明的模组 留下的内容/.test(seen), seen);
   ok('界面上没有账号名', !/secret-account/.test(seen));
-  const fixed = await js(`$('[data-act=sv-fix]').click(); (await until(() => { const b = $('.dlg [data-act=fx-go]'); return b && !b.disabled && b; })).click(); await until(() => FX.st === 'done' || FX.err); return FX.err || $('.dlg').textContent;`);
+  const fixed = await js(`$('[data-act=sv-fix]').click(); (await until(() => { const b = $('.dlg [data-act=fx-go]'); return b && !b.disabled && b; })).click(); await until(() => FX.err || /修好了/.test($('.dlg').textContent)); return FX.err || $('.dlg').textContent;`);
   const after = JSON.parse(saveFile('game', SAVE) || '{}');
   ok('修好以后写回存档', /修好了/.test(fixed) && !JSON.stringify(after).includes(MOD_ITEM) && after.dialogues?.['59e7125688a45068a6249071']?.messages[0].items.data.length === 2, fixed);
   await js(`$('.dlg [data-act=fx-undo]').click(); await until(() => !DLG.length && /2 处需要处理/.test($('.svv')?.textContent));`);
   ok('换回修改前，和原来一字不差', saveFile('game', SAVE) === save0);
-  const moved = await js(`openBring('dir'); BR.dir = ${JSON.stringify(at('old'))}; brList(); (await until(() => { const b = $('.dlg [data-act=br-go]'); return BR.chk && !b.disabled && b; })).click(); await until(() => BR.st === 'done' || BR.err); const t = BR.err || $('.dlg').textContent; closeDlg(); await until(() => SV.list.length === 2 && svCur().moved); return t;`);
+  const moved = await js(`openBring('dir'); BR.dir = ${JSON.stringify(at('old'))}; brList(); (await until(() => { const b = $('.dlg [data-act=br-go]'); return BR.chk && !b.disabled && b; })).click(); await until(() => BR.err || /已经带过来/.test($('.dlg').textContent)); const t = BR.err || $('.dlg').textContent; closeDlg(); await until(() => SV.list.length === 2 && svCur().moved); return t;`);
   ok('从旧目录带过来，旧存档没有变', /Marlow 已经带过来/.test(moved) && saveFile('game', SAVE2).includes('Marlow') && saveFile('old', SAVE2) === old0, moved);
   const ai = await js(`const a = { save: 'Kestrel', why: '试试', ops: [{ op: 'set', path: '/characters/pmc/Info/Level', value: 10 }] }, t = AIT.get('edit_save'), p = await t.plan(a), d = (await AIT.get('read_save').run({ save: 'Kestrel', path: '/info' })).d; await t.run(a, p); return JSON.stringify([p.list, d]);`);
   ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
+  // 切换过渡：这台电脑的 WebView2 支持就要真的用上；不支持时直接换
+  const soft = await js(`wake(); go('mods'); await until(() => !$('#scr-mods').hidden && !$('[data-vt]')); const out = []; for (const p of ['set', 'lib', 'save', 'mods']) { const t0 = performance.now(); go(p); const nav = $('#nav [aria-current]').dataset.go === p, vt = await until(() => $('#stage[data-vt=page]') || !APP.startViewTransition); await until(() => !$('.screen[data-page=' + p + ']').hidden); out.push([nav, !!vt, Math.round(performance.now() - t0)]); await until(() => !$('[data-vt]')); } return { can: !!APP.startViewTransition, ver: navigator.userAgent.match(/Edg\\/([\\d.]+)/)?.[1], out };`);
+  ok(`切换页面${soft.can ? '有过渡' : '直接换（WebView2 不支持过渡）'}，选中条马上跟上，最慢 ${Math.max(...soft.out.map(x => x[2]))} 毫秒换上新页面（WebView2 ${soft.ver}）`, soft.out.every(x => x[0] && x[1] && x[2] < 250), JSON.stringify(soft));
   ok('没有错误日志', !errors, errors);
 }
 

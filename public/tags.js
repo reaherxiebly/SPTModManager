@@ -97,7 +97,7 @@ function renderTags() {
   const ct = (id, name, n, cls, dot = '') => `<button type="button" class="ct ${cls}" data-key="${esc(id)}" data-act="tag-sel" data-v="${esc(id)}" aria-current="${TG.sel === id}"><span class="tdot"${dot}></span><span>${esc(name)}</span><span class="num">${n}</span></button>`;
   const emptyT = q ? `没有找到「${TG.q.trim()}」` : cur ? '这个分类还没有模组' : all.length ? '每个模组都有标签了' : '还没有安装模组';
   return `<div class="split cat"><nav class="cats" aria-label="标签">${TG.tags.map(t => ct(t.id, t.name, count(t.id), 'tc-' + esc(t.color))).join('')}${TG.tags.length ? '<hr>' : ''}${ct('-', '没有标签', none.length, 'tc-s', ' style="background:none;border:1.5px solid var(--line2)"')}<button type="button" class="btn gho sm" style="margin-top:8px;align-self:flex-start" data-act="tag-new">${ic('plus')}新建标签</button></nav>
-  <div class="view"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(cur?.name || '没有标签')}</h2><span class="dim"><span class="num">${pool.length}</span> 个模组</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
+  <div class="view" data-blend="side"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(cur?.name || '没有标签')}</h2><span class="dim"><span class="num">${pool.length}</span> 个模组</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
   ${!TG.tags.length && all.length ? `<div class="note info" style="margin-bottom:14px">${ic('info')}<div><p>给模组打上标签，同一个标签的模组就归到一类，可以一起查看和开关。</p></div><button type="button" class="btn sm" data-act="tag-new">新建标签</button></div>` : ''}
   ${pool.length ? `<div class="row mf" style="margin-bottom:14px">${srch('TG.q', '在这个分类里搜索', '搜索这个分类', TG.q)}${cur ? `<span class="row push" style="gap:8px">${allBtn(true)}${allBtn(false)}<button type="button" class="btn pri" data-act="tag-add">${ic('plus')}添加模组…</button></span>` : ''}</div>` : ''}
   ${pool.length ? `<div class="pan tw"><table class="t fx mods"><thead><tr><th scope="col">模组</th><th scope="col" class="w-g">${cur ? '其他标签' : '标签'}</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">主端</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}<th scope="col" class="w-x"><br></th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(emptyT)}</b></div>`}</div>`
@@ -106,9 +106,9 @@ function renderTags() {
 }
 const tagCur = () => TG.tags.find(t => t.id === TG.sel);
 const modOf = id => D.unified.find(x => x.id === id);
-on('tag-sel', el => { TG.sel = el.dataset.v; TG.q = ''; rerender('mods'); });
+on('tag-sel', el => { TG.sel = el.dataset.v; TG.q = ''; soft('side'); rerender('mods'); });
 ACT['TG.q'] = () => rerender('mods');
-on('tag-open', el => { const it = modOf(el.dataset.id); if (!it) return; Object.assign(MU, { sub: 'inst', q: '', f: it.anyInstalled ? 'all' : 'no', mc: 'all', sel: it.id, ed: null }); MU.k++; rerender('mods'); });
+on('tag-open', el => { const it = modOf(el.dataset.id); if (!it) return; Object.assign(MU, { sub: 'inst', q: '', f: it.anyInstalled ? 'all' : 'no', mc: 'all', sel: it.id, ed: null }); soft('tab', -1); rerender('mods'); });
 on('tag-all', el => { const { cur, list } = tagView(); if (cur) for (const it of list) for (const e of ENDS()) flipEnd(it, e, !!el.dataset.to); });
 on('tag-out', async el => {
   const it = modOf(el.dataset.id), cur = tagCur(); if (!it || !cur) return;

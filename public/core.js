@@ -49,9 +49,11 @@ function patchChildren(a, b) {
   }
   while (cur) { const nx = cur.nextSibling; a.removeChild(cur); cur = nx; }
 }
+/** 不归模板管的标记：data-m 是选中条已经就位（syncInd），data-vt、data-dir 是正在过渡（blend） */
+const OWN = new Set(['data-m', 'data-vt', 'data-dir']);
 function patchNode(a, b) {
   if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
-  for (const at of [...a.attributes]) if (!b.hasAttribute(at.name) && at.name !== 'data-m') a.removeAttribute(at.name); // data-m 是选中条已经就位的标记，由 syncInd 管
+  for (const at of [...a.attributes]) if (!b.hasAttribute(at.name) && !OWN.has(at.name)) a.removeAttribute(at.name);
   for (const at of b.attributes) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
   const tag = a.tagName, focused = document.activeElement === a;
   if (tag === 'INPUT') {
@@ -69,13 +71,21 @@ function patchNode(a, b) {
 // ---------------- 渲染调度：同一帧内合并，只画看得见的页面 ----------------
 const R = {};          // 名字 → 渲染函数
 const stale = new Set();
-let frame = 0;
+let frame = 0; // -1 表示正在等过渡拍下旧样子，拍完会一起画
 function rerender(...names) {
   for (const n of names.length ? names : ['*']) stale.add(n);
   if (!frame) frame = requestAnimationFrame(flush);
 }
 function flush() {
+  const s = SOFT.next, els = s ? softScopes(s.kind) : [];
+  SOFT.next = null;
+  if (!els.length) { paint(); return; }
+  frame = -1;
+  blend(els, SOFT.look[s.kind] || s.kind, s.dir, paint);
+}
+function paint() {
   frame = 0;
+  showScreen();
   const all = stale.has('*');
   for (const [name, fn] of Object.entries(R)) {
     if (!all && !stale.has(name)) continue;
@@ -88,6 +98,50 @@ function flush() {
   stale.delete('*');
   syncInd();
 }
+// ---------------- 切换过渡：旧内容淡出的同时新内容淡入，前后都有的内容全程不变 ----------------
+// 用法：改完状态，在 rerender 之前调 soft('list')。规则见 docs/DEVELOPMENT.md「动效」
+const SOFT = {
+  next: null, on: new Set(), late: false,
+  rank: { side: 1, list: 2, dlg: 3, load: 4, tab: 5, page: 6 },
+  look: { load: 'list' }, // 种类 → 样式里的 data-vt，没写的就是自己
+};
+const canBlend = () => APP.classList.contains('live') && !document.hidden && !reduceMotion() && !!APP.startViewTransition;
+/** 下一次渲染柔和地换上去。side 详情，list 列表和详情，dlg 弹窗里的页签，load 读取完成，tab 页签，page 页面；dir 大于 0 往后，小于 0 往前 */
+function soft(kind, dir = 0) { if (!SOFT.next || SOFT.rank[kind] >= SOFT.rank[SOFT.next.kind]) SOFT.next = { kind, dir }; }
+function softScopes(kind) {
+  if (!canBlend()) return [];
+  const box = $(`.screen[data-page="${U.page}"]:not([hidden])`, APP);
+  const els = kind === 'dlg' ? $$('.db', topDlg()?.box || document.createElement('i')) : kind === 'side' || kind === 'list' ? box ? $$(kind === 'side' ? '[data-blend=side]' : '[data-blend]', box) : [] : [$('#stage')];
+  return els.filter(e => e.offsetWidth);
+}
+/** 先拍下 els 现在的样子，都拍好了再执行 apply 换上新内容，然后交叉淡化 */
+function blend(els, kind, dir, apply) {
+  let left = els.length, done;
+  const drawn = new Promise(r => { done = r; });
+  for (const el of els) {
+    el.vt?.skipTransition();
+    el.dataset.vt = kind; delete el.dataset.dir;
+    const t = el.vt = el.startViewTransition(() => {
+      if (dir) el.dataset.dir = Math.sign(dir);
+      if (!--left) { try { apply(); } finally { done(); } }
+      return drawn;
+    });
+    SOFT.on.add(t);
+    const end = () => { SOFT.on.delete(t); if (el.vt === t) { el.vt = null; delete el.dataset.vt; delete el.dataset.dir; } };
+    t.ready.catch(() => {}); t.finished.then(end, end);
+  }
+}
+// 正在过渡的区域点不中。没放完就点的，马上放完，再把这一下交给指针下面真正的按钮
+document.addEventListener('pointerdown', () => { SOFT.late = SOFT.on.size > 0; for (const t of SOFT.on) t.skipTransition(); }, true);
+document.addEventListener('click', e => {
+  if (!SOFT.late || !e.isTrusted || !e.detail) return;
+  SOFT.late = false;
+  const HOT = 'button,a,input,select,textarea,label,[data-act]', hit = document.elementFromPoint(e.clientX, e.clientY), to = hit?.closest(HOT);
+  if (!to || !APP.contains(to) || to === e.target.closest?.(HOT)) return;
+  e.preventDefault(); e.stopPropagation();
+  if (to.matches('input:not([type=checkbox]):not([type=radio]),textarea,select')) to.focus(); else hit.closest('button,a,input,label') ? to.click() : hit.click();
+}, true);
+
 /** 选中指示条：只写 CSS 变量，移动交给样式过渡 */
 function syncInd() {
   for (const box of $$('[data-ind]', APP)) {
@@ -151,18 +205,18 @@ const PAGES = { launch: '启动', mods: '模组', save: '存档', lib: '模组�
 const ENTER = {}; // 页面 → 进入时加载数据
 function go(page, opts = {}) {
   if (!PAGES[page]) return;
-  const same = U.page === page;
+  const same = U.page === page, order = Object.keys(PAGES);
+  if (!same) soft('page', order.indexOf(page) - order.indexOf(U.page));
   U.page = page;
-  for (const s of $$('.screen', APP)) {
-    const show = s.dataset.page === page;
-    s.hidden = !show;
-    if (show && !same && APP.classList.contains('live')) { s.classList.remove('fx-in'); void s.offsetWidth; s.classList.add('fx-in'); }
-  }
+  if (!canBlend()) showScreen();
   for (const b of $$('#nav [data-go]')) { if (b.dataset.go === (page === 'setup' ? 'launch' : page)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+  syncInd(); // 选中条先动，页面随后跟上
   closePop();
   if (!same || opts.force) ENTER[page]?.(opts);
   rerender(page, 'shell');
 }
+/** 显示当前页面。切换时由 paint 在拍下旧页面之后调用 */
+function showScreen() { for (const s of $$('.screen', APP)) s.hidden = s.dataset.page !== U.page; }
 on('go', el => go(el.dataset.go, { sub: el.dataset.sub }));
 $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 
@@ -190,32 +244,22 @@ function applyLook() {
   $('#layoutBtn').title = tip; $('#layoutBtn').setAttribute('aria-label', tip);
   $('#layoutBtn use').setAttribute('href', Look.layout === 'top' ? '#i-panel-top' : '#i-panel-left');
 }
-/** 换主题时盖一层旧背景色再淡出，整屏颜色是渐变过去的而不是闪一下 */
-function veil() {
-  if (reduceMotion() || !APP.classList.contains('live')) return;
-  const v = document.createElement('div');
-  v.className = 'veil';
-  v.style.background = getComputedStyle(APP).getPropertyValue('--bg');
-  APP.appendChild(v);
-  setTimeout(() => v.remove(), 340);
+/** 换外观：整个界面从旧样子淡到新样子 */
+function restyle() {
+  const apply = () => { applyLook(); stale.add('*'); paint(); };
+  if (canBlend()) blend([APP], 'look', 0, apply); else apply();
 }
 function syncNativeTheme() {
   try { const r = window.__TAURI__?.window?.getCurrentWindow?.()?.setTheme?.(Look.theme === 'system' ? null : Look.theme); r?.catch?.(() => {}); } catch { /* 浏览器预览 */ }
 }
 function setLook(k, v) {
   if (Look[k] === v) return;
-  if (k === 'theme' || k === 'accent' || k === 'contrast') veil();
-  if (k === 'layout' && APP.classList.contains('live') && !reduceMotion()) {
-    const cls = v === 'top' ? 'lk1' : 'lk2';
-    APP.classList.add(cls); setTimeout(() => APP.classList.remove(cls), 260);
-  }
   Look[k] = v;
   store.set({ theme: 'spt-mm.theme', accent: 'spt-mm.accent', contrast: 'spt-mm.contrast', motion: 'spt-mm.motion', layout: 'spt-mm.layout' }[k], v);
-  applyLook();
+  restyle();
   if (k === 'theme') syncNativeTheme();
-  rerender();
 }
-mqDark.addEventListener('change', () => { if (Look.theme === 'system') { veil(); applyLook(); rerender(); } });
+mqDark.addEventListener('change', () => { if (Look.theme === 'system') restyle(); });
 $('#layoutBtn').addEventListener('click', () => setLook('layout', Look.layout === 'top' ? 'side' : 'top'));
 applyLook();
 if (Look.theme !== 'system') syncNativeTheme();
@@ -299,7 +343,8 @@ function setLogOpen(open) {
 function setLogFilter(f) {
   LG.f = f;
   for (const b of $$('#logFilter [data-lf]')) b.setAttribute('aria-pressed', String(b.dataset.lf === f));
-  redrawLog(); syncInd();
+  if (LG.open && canBlend()) blend([logBody], 'list', 0, redrawLog); else redrawLog();
+  syncInd();
 }
 $('#logToggle').addEventListener('click', () => setLogOpen(!LG.open));
 $('#logLast').addEventListener('click', () => setLogOpen(true));

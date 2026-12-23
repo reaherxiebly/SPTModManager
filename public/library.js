@@ -1,6 +1,6 @@
 'use strict';
 /* 模组库：Forge 搜索与筛选、版本选择安装 / 仅下载 / 关联本地压缩包、前置依赖、跨系列强制安装 */
-const LB = { mode: 'mods', qs: { mods: '', lang: 'Chinese' }, cat: '', spt: null, sort: 'downloads', fika: false, page: 1, last: 1, total: 0, res: null, load: false, err: '', offline: '', cats: [], req: 0, sel: null, dt: null, shown: '', k: 0, inited: false };
+const LB = { mode: 'mods', qs: { mods: '', lang: 'Chinese' }, cat: '', spt: null, sort: 'downloads', fika: false, page: 1, last: 1, total: 0, res: null, load: false, err: '', offline: '', cats: [], req: 0, sel: null, dt: null, shown: '', inited: false };
 const KW = { mods: ['SAIN', 'Bots', 'Questing', 'UI Fixes', 'Fika'], lang: ['Chinese', 'zh', 'Translator', 'Locale', 'Suntion'] };
 /** 简单消毒：去掉脚本、事件和危险标签，保留排版 */
 const sanitizeHtml = html => String(html || '')
@@ -45,7 +45,7 @@ async function browse(page = 1) {
   } catch (e) {
     if (req !== LB.req) return;
     LB.err = e.message; log('读取 Forge 模组列表失败：' + e.message, 'err', { quiet: true });
-  } finally { if (req === LB.req) { LB.load = false; rerender('lib'); } }
+  } finally { if (req === LB.req) { LB.load = false; soft('list'); rerender('lib'); } }
 }
 let browseTimer = 0;
 const browseSoon = () => { clearTimeout(browseTimer); browseTimer = setTimeout(() => browse(1), 380); };
@@ -65,10 +65,10 @@ on('lib-sel', el => selectMod(el.dataset.id));
 async function selectMod(id, quiet) {
   id = String(id);
   if (LB.sel === id && LB.dt) return;
-  LB.sel = id; LB.k++;
+  LB.sel = id;
   const dt = LB.dt = { id, load: true, slow: !LB.shown, err: '', mod: null, vs: [], ver: '', only: true, desc: false, logs: new Set(), link: false, la: '', deps: null, busy: '', note: '', noteK: '' };
   rerender('lib');
-  setTimeout(() => { if (LB.dt === dt && dt.load) { dt.slow = true; rerender('lib'); } }, 180);
+  setTimeout(() => { if (LB.dt === dt && dt.load) { dt.slow = true; soft('side'); rerender('lib'); } }, 180);
   try {
     const r = await api('/api/forge/mod?id=' + encodeURIComponent(id));
     if (LB.dt !== dt) return;
@@ -77,13 +77,13 @@ async function selectMod(id, quiet) {
     dt.ver = (usable[0] || dt.vs[0])?.version || '';
     dt.only = usable.length > 0;
   } catch (e) { if (LB.dt === dt) { dt.err = e.message; if (!quiet) log('读取模组版本失败：' + e.message, 'err', { quiet: true }); } }
-  finally { if (LB.dt === dt) { dt.load = false; rerender('lib'); loadDeps(dt); } }
+  finally { if (LB.dt === dt) { dt.load = false; soft('side'); rerender('lib'); loadDeps(dt); } }
 }
 async function loadDeps(dt) {
   if (!dt.ver) return;
   const ver = dt.ver;
   dt.deps = null;
-  try { const r = await api('/api/forge/dependencies?id=' + dt.id + '&version=' + encodeURIComponent(ver)); if (LB.dt === dt && dt.ver === ver) { dt.deps = r.deps || []; rerender('lib'); } }
+  try { const r = await api('/api/forge/dependencies?id=' + dt.id + '&version=' + encodeURIComponent(ver)); if (LB.dt === dt && dt.ver === ver) { dt.deps = r.deps || []; soft('side'); rerender('lib'); } }
   catch { if (LB.dt === dt) { dt.deps = []; rerender('lib'); } }
 }
 const verLevel = (v, t) => v.compat ? compatLevel(v.compat, targetFamily(t)) : null;
@@ -92,7 +92,7 @@ function verUsable(v) {
   return T.every(t => { const lv = verLevel(v, t); return lv === 'exact' || lv === 'series'; }) && (!LB.fika || v.fika === 'compatible');
 }
 on('ver-pick', el => { const dt = LB.dt; if (!dt) return; dt.ver = el.dataset.v; dt.note = ''; rerender('lib'); loadDeps(dt); });
-on('ver-only', el => { LB.dt.only = el.checked; rerender('lib'); });
+on('ver-only', el => { LB.dt.only = el.checked; soft('side'); rerender('lib'); });
 on('ver-log', el => { const s = LB.dt.logs; s.has(el.dataset.v) ? s.delete(el.dataset.v) : s.add(el.dataset.v); rerender('lib'); });
 on('desc-t', () => { LB.dt.desc = !LB.dt.desc; rerender('lib'); });
 on('link-t', () => { LB.dt.link = !LB.dt.link; rerender('lib'); });
@@ -197,10 +197,9 @@ function openForgeFromMods(forgeId) { go('lib'); LB.sel = null; selectMod(forgeI
 function libDetail() {
   const dt = LB.dt;
   if (!dt) return '<div class="side-in"><p class="dim">从左侧选一个模组，查看版本和安装选项。</p></div>';
-  const k = LB.k ? (LB.k % 2 ? 'fx-a' : 'fx-b') : '';
   if (dt.load && !dt.slow) return LB.shown;
-  if (dt.load) return `<div class="side-in ${k}"><div class="empty"><span class="spin"></span>正在读取版本列表…</div></div>`;
-  if (dt.err) return `<div class="side-in ${k}"><div class="empty" role="alert"><b>读取失败</b><span>${esc(dt.err)}</span><button type="button" class="btn sm" data-act="lib-sel-again">重试</button></div></div>`;
+  if (dt.load) return `<div class="side-in"><div class="empty"><span class="spin"></span>正在读取版本列表…</div></div>`;
+  if (dt.err) return `<div class="side-in"><div class="empty" role="alert"><b>读取失败</b><span>${esc(dt.err)}</span><button type="button" class="btn sm" data-act="lib-sel-again">重试</button></div></div>`;
   const m = dt.mod, T = selectedTargets();
   const list = dt.vs.filter(v => !dt.only || verUsable(v) || v.version === dt.ver);
   const hid = dt.vs.length - dt.vs.filter(verUsable).length;
@@ -222,7 +221,7 @@ function libDetail() {
       ${v.description ? `<button type="button" class="icb bare more-i" data-act="ver-log" data-v="${esc(v.version)}" aria-label="${esc(v.version)} 的更新内容" aria-expanded="${open}" title="更新内容">${ic('chev')}</button>` : ''}
       ${v.description ? fold(open, `<div class="desc" style="margin:0 0 10px 26px">${sanitizeHtml(v.description)}</div>`) : ''}</li>`;
   };
-  return LB.shown = `<div class="side-in ${k}" data-key="${esc(dt.id)}">
+  return LB.shown = `<div class="side-in" data-key="${esc(dt.id)}">
   <div style="display:flex;gap:14px;align-items:center">${thumb(m.thumbnail, m.name, 52)}<div style="min-width:0"><h2 style="font-size:16px">${esc(m.name)}</h2><p class="dim">${esc([m.author, m.category].filter(Boolean).join(' · '))}${m.downloads ? ` · <span class="num">${fmtCount(m.downloads)}</span> 次下载` : ''}</p></div></div>
   <div><p>${esc(trView(m).teaser)}</p>${trBar(m)}${m.description ? `<button type="button" class="more" data-act="desc-t" aria-expanded="${dt.desc}">模组介绍${ic('chev')}</button>${fold(dt.desc, `<div class="desc" style="margin-top:6px">${sanitizeHtml(trView(m).html)}</div>`)}` : ''}</div>
   <div><div class="cap" style="margin-bottom:2px"><span class="dim">版本</span>${hid > 0 ? `<label class="lbl end">${tick(dt.only, 'ver-only', '', '只看适配的')}只看适配的</label>` : ''}</div>
@@ -271,9 +270,9 @@ R.lib = function renderLib() {
   <div class="split lib"><div class="stk"><div class="view">
   <div class="row" style="margin-bottom:10px">${srch('LB.q', LB.mode === 'lang' ? '搜索汉化模组，例如 Chinese' : '搜索模组，例如 SAIN', '搜索模组库', q)}${sel('LB.cat', [['', '全部分类'], ...LB.cats.map(c => [c.id, c.title])], LB.cat, '分类', '', 136)}${sel('LB.spt', sptOptions(), LB.spt ?? '', 'SPT 版本')}${sel('LB.sort', [['downloads', '按下载量'], ['updated', '按更新时间'], ['published', '按发布日期'], ['name', '按名称']], LB.sort, '排序')}<label class="lbl" style="margin-left:4px">${tick(LB.fika, 'lib-fika', '', '仅 Fika 兼容')}仅 Fika 兼容</label></div>
   <div class="row" style="gap:6px;margin-bottom:14px;min-height:28px">${KW[LB.mode].map(k => `<button type="button" class="chip" data-act="lib-kw" data-v="${esc(k)}" aria-pressed="${q === k}">${lb(k === 'zh' ? 'zh / 中文' : k)}</button>`).join('')}${LB.mode === 'lang' ? '<span class="dim push" style="font-size:12.5px">官方中文语言库和汉化文本包在<button type="button" class="lnk" data-act="go" data-go="lang">「汉化」页</button></span>' : TR.page ? '<span class="dim row push" role="status" style="gap:8px"><span class="spin"></span>正在翻译</span>' : canTr ? `<button type="button" class="btn gho sm push" data-act="tr-page">${ic('lang')}翻译本页简介</button>` : ''}</div>
-  ${list}
+  <div data-blend="list">${list}</div>
   </div><div class="pgr">${r?.results?.length ? `<span class="dim">共 <span class="num">${LB.total}</span> 个${LB.spt ? `适配 SPT ${esc(LB.spt)} 的` : ''}模组</span>` : ''}${LB.load ? '<span class="spin dim"></span>' : ''}<span class="row push" style="gap:6px"><button type="button" class="btn sm" data-act="lib-page" data-d="-1"${attr('disabled', LB.page <= 1 || LB.load)}>上一页</button><span class="num pgn" style="${digits(LB.last)}">${LB.page} / ${LB.last}</span><button type="button" class="btn sm" data-act="lib-page" data-d="1"${attr('disabled', LB.page >= LB.last || LB.load || !r?.results?.length)}>下一页</button></span></div></div>
-  <aside class="side" aria-label="模组详情">${libDetail()}</aside></div>`);
+  <aside class="side" data-blend="side" aria-label="模组详情">${libDetail()}</aside></div>`);
 };
 ENTER.lib = () => { initLib(); if (!LB.res) browse(1); };
 // 下载进度变化时，详情里的进度条跟着走

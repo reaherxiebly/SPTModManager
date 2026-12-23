@@ -141,7 +141,7 @@ function sptHtml() {
   <footer class="df">${sptMuted(n.v) ? '' : `<button type="button" class="btn gho" data-act="sg-mute" data-v="${esc(n.v)}">不再提示这个版本</button>`}<span class="end sgf"><span class="dim" role="status">${!rows.length ? '' : un ? `还有 <span class="num">${un}</span> 个没决定` : '都决定好了'}</span><button type="button" class="btn" data-act="dlg-x">以后再说</button><button type="button" class="btn pri" data-act="sg-go" data-af>去安装 <span class="num">${esc(n.v)}</span></button></span></footer>`;
 }
 on('sg-open', el => openSpt(el.dataset.tab || 'mods'));
-on('sg-tab', el => { SG.tab = el.dataset.v; rerender('upgrade'); if (SG.tab === 'mods') sgNeed(); if (SG.tab === 'saves') svUpNeed(); });
+on('sg-tab', el => { SG.tab = el.dataset.v; soft('dlg'); rerender('upgrade'); if (SG.tab === 'mods') sgNeed(); if (SG.tab === 'saves') svUpNeed(); });
 on('sg-f', el => { SG.f = el.dataset.v; rerender('upgrade'); });
 on('sg-again', () => sptCheck());
 on('sg-mute', el => { closeDlg(SG.dlg); muteSpt(el.dataset.v); });

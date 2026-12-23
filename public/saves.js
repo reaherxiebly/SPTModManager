@@ -3,7 +3,7 @@
  * 存档：读取两端的存档，对照现在的或新版的 SPT 检查，修复，从旧目录带过来，换算以后核对。
  * 判断和修改都在后端（saves.rs）。改动前自动备份，服务端运行时不能改。
  */
-const SV = { st: '', err: '', list: [], cur: '', to: 'cur', chk: {}, run: '', baks: {}, bakAll: false, more: false, req: 0, k: 0, act: '' };
+const SV = { st: '', err: '', list: [], cur: '', to: 'cur', chk: {}, run: '', baks: {}, bakAll: false, more: false, req: 0, act: '' };
 bindRoot('SV', SV);
 const saves = (action, body) => post('/api/saves/' + action, body);
 const svKey = s => `${s.end}|${s.id}`;
@@ -65,9 +65,9 @@ async function svCheckAll(req = SV.req) {
   }
 }
 ENTER.save = () => loadSaves(true);
-on('sv-again', async () => { SV.act = 'load'; await loadSaves(); SV.act = ''; if (SV.st === 'ok') toast('存档列表已刷新'); rerender('save'); });
-on('sv-pick', el => { if (el.dataset.k === SV.cur) return; SV.cur = el.dataset.k; SV.bakAll = false; SV.k++; rerender('save'); svRecheck(true); });
-ACT['SV.to'] = () => { rerender('save'); svRecheck(true); };
+on('sv-again', async () => { SV.act = 'load'; await loadSaves(); SV.act = ''; if (SV.st === 'ok') toast('存档列表已刷新'); soft('load'); rerender('save'); });
+on('sv-pick', el => { if (el.dataset.k === SV.cur) return; SV.cur = el.dataset.k; SV.bakAll = false; soft('side'); rerender('save'); svRecheck(true); });
+ACT['SV.to'] = () => { soft('side'); rerender('save'); svRecheck(true); };
 /** quiet：已经有结果就不再查 */
 async function svRecheck(quiet) {
   const s = svCur(), to = SV.to; if (!s || !s.ready || s.error) return;
@@ -150,7 +150,7 @@ R.save = function renderSave() {
     ? `<section class="pan" data-key="move"><div class="svv"><span class="ic">${ic('info')}</span><div><b>还差一步：启动一次服务端</b><p>服务端会把存档换算成新格式。换算完，这里会核对等级、物品和任务有没有少。</p></div><button type="button" class="btn" data-act="sv-start"${attr('disabled', PS.busy || LN.running || grp('server').running)}>${grp('server').running || LN.single === 'server' ? '<span class="spin on"></span>' : ''}启动服务端</button></div></section>`
     : `<section class="pan" data-key="move"><div class="svv${mv.fine ? '' : ' wn'}"><span class="ic">${ic(mv.fine ? 'chk' : 'warn')}</span><div><b>${mv.fine ? '已经带过来，进度没有变少' : '带过来以后有内容变少了'}</b><p>${mv.fine ? '已核对等级、任务、藏身处和成就。' : '先看看差在哪里。旧目录里的存档没有改动，可以重新带一次。'}</p></div><span class="row" style="gap:6px;flex-wrap:nowrap"><button type="button" class="btn" data-act="sv-cmp">前后对比</button><button type="button" class="icb bare" data-act="sv-moved" aria-label="不再显示" title="不再显示">${ic('x')}</button></span></div></section>`;
   morph(el, `${head}<div class="split svp"><div class="svl"><div class="nav" data-ind role="group" aria-label="选择存档">${SV.list.map(row).join('')}</div><button type="button" class="btn" data-act="sv-bring">${ic('download')}从旧版带过来…</button></div>
-  <div class="view"><div class="${SV.k ? SV.k % 2 ? 'fx-a' : 'fx-b' : ''}"><div class="svh"><span class="av2" aria-hidden="true">${esc(svInitial(s))}</span><div><h2>${esc(svName(s))}</h2>${s.ready && !s.error ? `<p class="dim">${esc([svSide(s), svEdition(m.edition), m.level + ' 级'].filter(Boolean).join(' · '))}</p>` : ''}<p class="dim">${sideLabel(s.end)}${s.version ? ` · SPT <span class="num">${esc(s.version)}</span>` : ''} · <span class="num">${fmtSize(s.size)}</span> · ${svWhen(s.mtime)}保存</p></div><button type="button" class="btn gho" data-act="sv-dir">${ic('folder')}打开位置</button><button type="button" class="btn" data-act="sv-bak"${attr('disabled', SV.act === 'bak')}>立即备份</button></div>
+  <div class="view"><div data-blend="side"><div class="svh"><span class="av2" aria-hidden="true">${esc(svInitial(s))}</span><div><h2>${esc(svName(s))}</h2>${s.ready && !s.error ? `<p class="dim">${esc([svSide(s), svEdition(m.edition), m.level + ' 级'].filter(Boolean).join(' · '))}</p>` : ''}<p class="dim">${sideLabel(s.end)}${s.version ? ` · SPT <span class="num">${esc(s.version)}</span>` : ''} · <span class="num">${fmtSize(s.size)}</span> · ${svWhen(s.mtime)}保存</p></div><button type="button" class="btn gho" data-act="sv-dir">${ic('folder')}打开位置</button><button type="button" class="btn" data-act="sv-bak"${attr('disabled', SV.act === 'bak')}>立即备份</button></div>
   <div class="svg2">${s.error ? `<section data-key="broken"><div class="pan"><div class="svv wn"><span class="ic">${ic('warn')}</span><div><b>这个存档读不出来</b><p>${esc(s.error)}。通常是保存时断电或程序被强行结束，用下面的备份恢复最稳妥。</p></div></div></div></section>` : check}${s.error ? '' : move}
   <section class="svs" data-key="ai">${svAiHtml()}</section>
   ${cells && s.ready ? `<section aria-labelledby="h-sv2" data-key="cells"><div class="sec"><h2 id="h-sv2">存档里有什么</h2></div><div class="pan svc">${cells.map(([a, b]) => `<div><small>${a}</small><b>${b}</b></div>`).join('')}</div></section>` : ''}
@@ -185,7 +185,7 @@ on('sv-moved', async () => { const s = svCur(); await saves('moved', { id: s.id,
 /** 没接入模型就带去设置；接入了就开一段新对话 */
 function svAsk(text) {
   while (topDlg() && closeDlg(topDlg()));
-  if (!aiReady()) { if (AI.cfg?.enabled) go('ai'); else { go('set'); requestAnimationFrame(() => requestAnimationFrame(() => ACT['set-toc']({ dataset: { v: 'ai' } }))); } return; }
+  if (!aiReady()) { if (AI.cfg?.enabled) go('ai'); else { go('set'); setTimeout(() => ACT['set-toc']({ dataset: { v: 'ai' } }), 80); } return; }
   go('ai');
   if (AC.run) { toast('AI 正在处理上一件事，做完再问', { k: 'warn' }); return; }
   resetChat(); sendAi(text);
