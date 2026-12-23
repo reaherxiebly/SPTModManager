@@ -38,7 +38,7 @@ node scripts/check-design.js "模组更新"
 |---|---|---|---|---|
 | 启动 | Next-Launch、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
 | 已安装模组 | Next-Mods、Next-Remove | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
-| 压缩包 | Next-Archives、Next-Drop、Next-Install | mods.js | list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
+| 压缩包 | Next-Archives、Next-Folder、Next-Drop、Next-Install | mods.js | save_app_config、browse_directory、list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
 | 安装记录 | Next-History | mods.js | list_mods | 已实现 |
 | 兼容性检查 | Next-Check | mods.js | forge_compat | 已实现 |
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
@@ -46,7 +46,7 @@ node scripts/check-design.js "模组更新"
 | 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
 | 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
 | 安装 SPT | Next-Setup、Next-Setup-Manual | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
-| 设置 | Next-Settings、Next-Folder | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
+| 设置 | Next-Settings | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
 | 日志与上报 | Next-Log、Next-Report、Next-Report-Failed、Next-Report-Done | core.js、env.js | append_client_log、diagnostics_scan、diagnostics_upload、diagnostics_export | 已实现 |
 | 外壳与规范 | Next-Kit、Next-Top | index.html、app.css、core.js | app_state | 已实现 |
 | 模组更新 | Next-Updates、Next-Updating、Next-Detail-Update | updates.js、mods.js、env.js | mod_updates、mod_update_needs、mod_update、set_mod_auto_update | 已实现 |

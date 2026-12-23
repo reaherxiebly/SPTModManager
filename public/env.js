@@ -509,7 +509,7 @@ const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc:
 const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['upd', '模组更新'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['ai', 'AI'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
-  const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录', archiveDir: '选择模组压缩包目录' }[k];
+  const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录' }[k];
   const p = await pickFolder({ title, start: D.state?.[k] || '' });
   if (p) await saveConfig({ [k]: p }, '路径已保存：' + p);
 });
@@ -598,8 +598,7 @@ R.set = function renderSet() {
   <section id="set-dir" aria-labelledby="h-dir"><h2 id="h-dir">目录</h2><div class="pan">
   <div class="opt"><div><b>主端</b><small>游戏和启动器从这里运行。${d.m?.sptVersion ? 'SPT <span class="num">' + esc(d.m.sptVersion) + '</span>' : s.mainPath ? '<span class="bad">目录无效</span>' : ''} ${buildTag(d.m)}</small></div><span class="mono wrap">${esc(s.mainPath || '未设置')}</span><button type="button" class="btn sm" data-act="set-dir" data-k="mainPath">更改…</button></div>
   ${F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off">清除</button></div>`
-    : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}
-  <div class="opt"><div><b>压缩包</b><small>下载的模组保存在这里</small></div><span class="mono wrap">${esc(s.archiveDir || '未设置')}</span><button type="button" class="btn sm" data-act="set-dir" data-k="archiveDir">更改…</button></div></div></section>
+    : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${cur && newest && cmpVer(newest.version.split('.').map(Number), cur.split('.').map(Number)) > 0 ? `有新版本 <span class="num">${esc(newest.version)}</span>${seriesOf(newest.version) === seriesOf(cur) ? '，同系列内升级' : '，跨系列需要全新安装'}` : '安装新版本、换一个目录，或检查运行库'}</small></div><button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
   <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
