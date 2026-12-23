@@ -19,6 +19,10 @@ const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SC
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
+const DEMO = `many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}`;
+/** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
+const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
+
 /** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度 */
 const CASES = [
   ['页面：启动 → 模组', `go('launch')`, `go('mods')`, '#main', { move: 1, ind: 1 }],
@@ -111,16 +115,17 @@ async function open(n, errs) {
   const send = (method, params = {}) => new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
   const ev = async x => { const r = (await send('Runtime.evaluate', { expression: x, awaitPromise: true, returnByValue: true, replMode: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   const until = async (x, ms = 3000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await ev(x).catch(() => 0)) return true; await sleep(40); } return false; };
+  const load = q => send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?${q}` });
   const speed = playbackRate => send('Animation.setPlaybackRate', { playbackRate });
   await send('Page.enable'); await send('Runtime.enable'); await send('Animation.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
-  await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}` });
+  await load(DEMO);
   await until(`typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 8000);
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };
-  for (const pg of ['lib', 'save', 'set', 'mods']) { await ev(`go('${pg}');1`); await calm(); }
-  return { send, ev, until, speed, calm, close: () => proc.kill() };
+  for (const pg of ['lib', 'fika', 'save', 'set', 'mods']) { await ev(`go('${pg}');1`); await calm(); }
+  return { send, ev, until, speed, calm, load, close: () => proc.kill() };
 }
 
 /** 量一种切换，返回一行结果 */
@@ -190,6 +195,41 @@ async function ends(c, prep, run, o) {
   return { bad, text: !info.n && !o.fixed ? '没有等到过渡' : `首帧 ${first}，末帧 ${last}${o.ind && info.ind ? '，选中条没有直接就位' : ''}` };
 }
 
+/** 重新打开程序，第一次进某一页。lag 是每次向后端要数据另外多等的毫秒数 */
+async function fresh(c, page, lag, cold) {
+  await c.send('Emulation.setEmulatedMedia', { features: [] }); // 「点击」那一项最后开了减少动画，不还原就查不出问题
+  await c.load(DEMO); await sleep(150);
+  await c.until(`typeof D!=='undefined'&&!!D.state&&D.unified.length>0&&!!$('#scr-launch .go')`, 8000); await sleep(700);
+  const r = await c.ev(`await (async()=>{
+    setLook('theme','${THEME}');APP.classList.add('live');await new Promise(r=>setTimeout(r,350));
+    ${cold ? "SV.req++;SV.st='';SV.list=[];SV.chk={};SV.baks={};" : ''}window.__lag=${lag};
+    const grow=new Set(),moved=[],spins=[],cuts=[],name=e=>(e.closest('[data-key]')?.dataset.key||e.className||e.tagName)+'「'+(e.textContent||'').trim().replace(/\\s+/g,' ').slice(0,14)+'」';
+    let t0=performance.now(),spin=0,vt=-1e9;
+    const po=new PerformanceObserver(l=>{for(const e of l.getEntries())for(const s of e.sources){const a=s.previousRect,b=s.currentRect;if(!s.node||!a.width||!b.width)continue;const el=s.node.nodeType===1?s.node:s.node.parentElement;if(!el?.closest('.screen[data-page="${page}"]')||el.closest('.hold'))continue;const mv=(p,q)=>p*q>0?Math.sign(p)*Math.min(Math.abs(p),Math.abs(q)):0,dx=mv(b.x-a.x,b.right-a.right),dy=mv(b.y-a.y,b.bottom-a.bottom);/* 两边都往同一个方向动了才是挪动，只有一边动是内容变长变短 */if(Math.abs(dx)+Math.abs(dy)>1.5)moved.push(Math.round(e.startTime-t0)+'ms '+name(el)+' 横'+Math.round(dx)+' 纵'+Math.round(dy))}});
+    po.observe({type:'layout-shift'});
+    go('${page}');t0=performance.now();
+    while(performance.now()-t0<${1500 + lag * 3}){
+      await new Promise(r=>requestAnimationFrame(r));
+      const now=performance.now()-t0,box=$('.screen[data-page="${page}"]');
+      if($('[data-vt]'))vt=now;
+      for(const b of $$('[data-ind]',box)){
+        if(!b.offsetWidth||b.style.getPropertyValue('--o')!=='1')continue;
+        const s=getComputedStyle(b,b.classList.contains('tabs')?'::after':'::before'),w=parseFloat(b.style.getPropertyValue('--w'));
+        if(Math.abs(parseFloat(s.width)-w)>1)grow.add(b.getAttribute('aria-label')||b.textContent.trim().slice(0,12));
+      }
+      const e=$$('.empty>.spin',box).find(x=>x.offsetWidth),seen=e&&Number(getComputedStyle(e.parentElement).opacity)>.05;
+      if(e){spin||={show:0};if(seen&&!spin.show)spin.show=now}
+      else if(spin){if(spin.show)spins.push(Math.round(now-spin.show));if(now-vt>60)cuts.push(Math.round(now));spin=0}
+    }
+    po.disconnect();
+    return{grow:[...grow],moved:[...new Set(moved)],spins,cuts};
+  })()`);
+  const flash = r.spins.filter(x => x < 180), say = [
+    r.grow.length && `选中条从头长出来 ${r.grow.join('、')}`, flash.length && `加载提示一闪而过 ${flash.join('、')} 毫秒`,
+    r.cuts.length && `读取完成时硬切（${r.cuts.join('、')} 毫秒）`, r.moved.length && `内容挪动 ${r.moved.slice(0, 5).join('；')}${r.moved.length > 5 ? ` 等 ${r.moved.length} 处` : ''}`].filter(Boolean);
+  return `${say.length ? '!! ' : ''}首次进入 ${page}${cold ? '（还没提前读好）' : ''}${lag ? `（后端慢 ${lag} 毫秒）` : ''}：${say.join('；') || '没有问题'}`;
+}
+
 /** 用真实鼠标：没放完就点、连着切、减少动画 */
 async function eager(c) {
   const out = [], ok = (n, v) => out.push((v ? '' : '!! ') + n);
@@ -214,6 +254,7 @@ async function main() {
   if (process.env.SHOT) fs.mkdirSync(process.env.SHOT, { recursive: true });
   const only = process.argv.slice(2), errs = new Set(), jobs = CASES.filter(c => !only.length || only.some(k => c[0].includes(k))).map(c => [c[0], tab => measure(tab, c)]);
   if (!only.length || only.some(k => '点击'.includes(k))) jobs.push(['点击', eager]);
+  for (const page of FRESH) for (const lag of [0, 500]) if (!only.length || only.some(k => `首次进入 ${page}`.includes(k))) for (const cold of page === 'save' ? [0, 1] : [0]) jobs.push([`首次进入 ${page}`, tab => fresh(tab, page, lag, cold)]);
   const lines = new Array(jobs.length); let next = 0;
   await Promise.all([0, 1, 2].slice(0, jobs.length).map(async n => {
     const tab = await open(n, errs);

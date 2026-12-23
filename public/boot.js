@@ -16,4 +16,5 @@
   ENTER[U.page]?.({});
   rerender();
   startupCheck();
+  setTimeout(warmSaves, 800);
 })();

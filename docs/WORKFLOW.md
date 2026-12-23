@@ -55,8 +55,8 @@ node scripts/check-design.js "模组更新"
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
 | 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
 | 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
-| 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
-| 安装 SPT | Next-Setup、Next-Setup-Manual | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
+| 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create、Next-Fika-Loading | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
+| 安装 SPT | Next-Setup、Next-Setup-Manual、Next-Setup-Checking | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
 | 设置 | Next-Settings | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
 | 日志与上报 | Next-Log、Next-Report、Next-Report-Failed、Next-Report-Done | core.js、env.js | append_client_log、diagnostics_scan、diagnostics_upload、diagnostics_export | 已实现 |
 | 外壳与规范 | Next-Kit、Next-Top | index.html、app.css、core.js | app_state | 已实现 |

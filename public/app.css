@@ -103,7 +103,7 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .fold{display:grid;grid-template-rows:0fr}.fold>div{overflow:hidden;min-height:0;visibility:hidden}.fold.open{grid-template-rows:1fr}.fold.open>div{visibility:visible}
 .more{display:inline-flex;align-items:center;gap:6px;border:0;background:none;padding:4px 0;color:var(--ink2);font-size:13px;cursor:pointer}.more:hover{color:var(--ink)}.more svg{width:13px;height:13px}.more[aria-expanded=true] svg{transform:rotate(180deg)}
 .empty{display:grid;justify-items:center;gap:12px;padding:44px 20px;text-align:center;color:var(--ink3)}.empty b{color:var(--ink);font-size:14px}
-.opt{display:flex;align-items:center;gap:16px;padding:13px 16px;border-bottom:1px solid var(--line)}.opt:last-child{border-bottom:0}.opt>div:first-child{flex:1;min-width:0}.opt small,.sub{display:block;font-size:12.5px;color:var(--ink3)}
+.opt{display:flex;align-items:center;gap:16px;padding:13px 16px;border-bottom:1px solid var(--line)}.opt:last-child{border-bottom:0}.opt>div:first-child{flex:1;min-width:0}.opt small .num{line-height:1}.opt small,.sub{display:block;font-size:12.5px;color:var(--ink3)}
 .spin{display:inline-block;flex:none;width:14px;height:14px;border:2px solid color-mix(in srgb,currentColor 28%,transparent);border-top-color:currentColor;border-radius:50%;animation:spin .7s linear infinite}
 .prog{margin:0;padding:10px 12px;max-height:150px;overflow:auto;border-radius:4px;background:var(--sunk);color:var(--ink2);font:12px/1.7 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 /* 日志 */
@@ -130,12 +130,18 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .live .btn,.live .icb,.live .ni,.live .tab,.live .chip,.live .fb,.live .last,.live .fld,.live .sel{transition:background-color var(--t1),border-color var(--t1),color var(--t1),box-shadow var(--t1),opacity var(--t1),transform var(--t1) var(--e)}
 .live .sw{transition:background-color var(--t2),border-color var(--t2),opacity var(--t2)}.live .sw::after{transition:transform var(--t2) var(--em),width var(--t1) var(--e),background-color var(--t2)}
 .live .ck{transition:background-color var(--t1),border-color var(--t1)}.live .ck::after{transition:transform var(--t2) cubic-bezier(.3,1.5,.5,1)}
-.live .nav::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em),height var(--t3) var(--em)}.live .tabs[data-m]::after,.live .seg[data-m]::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em)}.live .ni svg,.live .more svg{transition:transform var(--t2) var(--e),color var(--t1)}
+.live .nav[data-m]::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em),height var(--t3) var(--em)}.live .tabs[data-m]::after,.live .seg[data-m]::before{transition:transform var(--t3) var(--em),width var(--t3) var(--em)}.live .ni svg,.live .more svg{transition:transform var(--t2) var(--e),color var(--t1)}
+/* 页面里的加载提示等 0.25 秒才淡入：读得快就不出现，不会一闪而过 */
+.live .stage .empty:has(>.spin){animation:fade var(--t2) .25s both}
+/* 还没读到的内容先占住位置，读完原地换上，下面的不会被推下去 */
+.ph{display:inline-block;width:5ch;height:9px;border-radius:3px;background:var(--line);vertical-align:middle;animation:pulse .8s ease-in-out infinite alternate}
 .live .t tbody tr>*,.live .ll{transition:background-color var(--t1)}.live .bar i{transition:width .25s linear}.live .fold{transition:grid-template-rows var(--t3) var(--em)}.live .fold>div{transition:visibility var(--t3)}.live .log{transition:height var(--t3) var(--em)}.live .log.drag{transition:none}.live .grip::after{transition:width var(--t2) var(--e),opacity var(--t2),background-color var(--t2)}
 /* 切换过渡（blend）：旧内容淡出的同时新内容淡入，两边都有的像素全程不变，所以不会空一拍，也不会闪。data-vt 是种类，切换期间才有；data-dir 是方向，换上新内容时才写，只让新内容挪一小段 */
 /* 淡化结束后要停在最后的样子（fill-mode:both）：少了它，旧画面会在收尾时整个闪回一帧 */
 .stage{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:clip}
 [data-vt]{--vt:var(--t2)}[data-vt=side],[data-vt=list],[data-vt=dlg]{--vt:.14s}[data-vt=look]{--vt:var(--t3)}
+/* 会换内容的区域一直单独成层：位置落在半个像素上时，临时成层的那一帧取整不同，整块会偏一个像素 */
+[data-blend]{will-change:transform,opacity}
 [data-vt]::view-transition{pointer-events:none}[data-vt]::view-transition-group(*){animation:none}
 [data-vt]::view-transition-old(*),[data-vt]::view-transition-new(*){width:auto;height:auto;object-fit:none;object-position:0 0;animation-duration:var(--vt);animation-fill-mode:both;animation-timing-function:ease-in-out}
 /* 页签条放在上层，不参与淡化，选中条照常滑过去 */
@@ -159,7 +165,7 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .seq .n{grid-row:span 2;min-width:24px;font:300 40px/1 var(--num);color:color-mix(in srgb,var(--ink3) 78%,var(--sur))}.seq b{font-size:14px;font-weight:650;min-height:24px}.seq small{grid-column:2/-1;font-size:12px;color:var(--ink3)}.seq .bt{display:flex;gap:4px;height:24px;margin-top:-4px}.seq .sta{grid-column:2/-1;display:flex;align-items:center;gap:7px;min-height:20px;margin-top:8px;font-size:12.5px;color:var(--ink3)}.seq .spin{width:12px;height:12px}
 .seq .on .n,.seq .on .sta{color:var(--ok)}.seq .busy .n,.seq .busy .sta{color:var(--warn)}.seq .skip{opacity:.6}.seq .fail .n,.seq .fail .sta{color:var(--bad)}.seq .fail::before{background:var(--bad);transform:none}.live .seq li,.live .seq .n{transition:color var(--t3),opacity var(--t3)}.live .seq li::before{transition:transform .7s var(--em),background-color var(--t3)}.live .seq .busy::before{transition-duration:2.2s}
 .two{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px}
-.todo li,.need li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}.todo li:last-child,.need li:last-child{border-bottom:0}.todo small,.need small,.way small,.pk small,.plug small{display:block;font-size:12.5px;color:var(--ink3)}.need li{min-height:54px;padding:9px 16px}
+.todo li,.need li{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}.todo li:last-child,.need li:last-child{border-bottom:0}.todo small,.need small,.way small,.pk small,.plug small{display:block;font-size:12.5px;color:var(--ink3)}.need li{min-height:58px;padding:9px 16px}
 .app .t.rec td,.app .t.rec th{height:40px}.app .mods tbody th,.app .mods tbody td{height:46px}
 .mf>.srch{flex:none;width:240px}.mf>.selw{width:160px}.mf .seg button{padding:0 9px}.pth{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .t.fx{table-layout:fixed}.t.fx tr>*{overflow:hidden;text-overflow:ellipsis}.t.fx .c{padding-left:0;padding-right:0;text-overflow:clip}.t.fx .nm>*{flex:none}.t.fx .nm>.tn,.t.fx .nm>b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

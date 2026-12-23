@@ -55,7 +55,8 @@
       return { restored: names.length, safety: 'data', kept: [] };
     },
   };
-  window.__TAURI__.core.invoke = async (cmd, args) => { if (!H[cmd]) return base(cmd, args); window.__calls.push([cmd === 'saves' ? 'saves:' + args.action : cmd, clone(args?.body || args || {})]); await wait(20); return H[cmd](args || {}); };
+  // window.__lag：每次调用多等的毫秒数，用来看后端慢的时候
+  window.__TAURI__.core.invoke = async (cmd, args) => { if (window.__lag) await wait(window.__lag); if (!H[cmd]) return base(cmd, args); window.__calls.push([cmd === 'saves' ? 'saves:' + args.action : cmd, clone(args?.body || args || {})]); await wait(20); return H[cmd](args || {}); };
   Object.assign(window.__mock, { saves: S,
     /** 服务端把存档换算好了；lost：少了东西 */
     async converted(end, lost) { const v = await versionOf(end); for (const s of S[end]) if (s.moved) { s.version = v; s.summary.experience -= 90000; s.summary.items -= 17; if (lost) s.summary.level -= 3; s.moved = { ...s.moved, state: 'done', fine: !lost, after: clone(s.summary) }; } } });

@@ -35,6 +35,7 @@ async function browse(page = 1) {
   if (LB.cat) params.set('category', LB.cat);
   if (LB.spt) params.set('sptVersion', LB.spt);
   if (LB.fika) params.set('fika', '1');
+  const turned = LB.asked !== undefined && LB.asked !== String(params); LB.asked = String(params); // 换了条件或翻了页，列表从头看
   LB.load = true; LB.err = ''; rerender('lib');
   try {
     const r = await api('/api/forge/browse?' + params);
@@ -45,7 +46,7 @@ async function browse(page = 1) {
   } catch (e) {
     if (req !== LB.req) return;
     LB.err = e.message; log('读取 Forge 模组列表失败：' + e.message, 'err', { quiet: true });
-  } finally { if (req === LB.req) { LB.load = false; soft('list'); rerender('lib'); } }
+  } finally { if (req === LB.req) { LB.load = false; arrive('lib', 'list', turned ? 'list' : ''); rerender('lib'); } }
 }
 let browseTimer = 0;
 const browseSoon = () => { clearTimeout(browseTimer); browseTimer = setTimeout(() => browse(1), 380); };
@@ -68,7 +69,7 @@ async function selectMod(id, quiet) {
   LB.sel = id;
   const dt = LB.dt = { id, load: true, slow: !LB.shown, err: '', mod: null, vs: [], ver: '', only: true, desc: false, logs: new Set(), link: false, la: '', deps: null, busy: '', note: '', noteK: '' };
   rerender('lib');
-  setTimeout(() => { if (LB.dt === dt && dt.load) { dt.slow = true; soft('side'); rerender('lib'); } }, 180);
+  setTimeout(() => { if (LB.dt === dt && dt.load) { dt.slow = true; arrive('lib', 'side', 'side'); rerender('lib'); } }, 180);
   try {
     const r = await api('/api/forge/mod?id=' + encodeURIComponent(id));
     if (LB.dt !== dt) return;
@@ -77,13 +78,13 @@ async function selectMod(id, quiet) {
     dt.ver = (usable[0] || dt.vs[0])?.version || '';
     dt.only = usable.length > 0;
   } catch (e) { if (LB.dt === dt) { dt.err = e.message; if (!quiet) log('读取模组版本失败：' + e.message, 'err', { quiet: true }); } }
-  finally { if (LB.dt === dt) { dt.load = false; soft('side'); rerender('lib'); loadDeps(dt); } }
+  finally { if (LB.dt === dt) { dt.load = false; arrive('lib', 'side', 'side'); rerender('lib'); loadDeps(dt); } }
 }
 async function loadDeps(dt) {
   if (!dt.ver) return;
   const ver = dt.ver;
   dt.deps = null;
-  try { const r = await api('/api/forge/dependencies?id=' + dt.id + '&version=' + encodeURIComponent(ver)); if (LB.dt === dt && dt.ver === ver) { dt.deps = r.deps || []; soft('side'); rerender('lib'); } }
+  try { const r = await api('/api/forge/dependencies?id=' + dt.id + '&version=' + encodeURIComponent(ver)); if (LB.dt === dt && dt.ver === ver) { dt.deps = r.deps || []; arrive('lib', 'side'); rerender('lib'); } }
   catch { if (LB.dt === dt) { dt.deps = []; rerender('lib'); } }
 }
 const verLevel = (v, t) => v.compat ? compatLevel(v.compat, targetFamily(t)) : null;

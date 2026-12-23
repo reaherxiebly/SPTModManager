@@ -106,7 +106,7 @@ function renderTags() {
 }
 const tagCur = () => TG.tags.find(t => t.id === TG.sel);
 const modOf = id => D.unified.find(x => x.id === id);
-on('tag-sel', el => { TG.sel = el.dataset.v; TG.q = ''; soft('side'); rerender('mods'); });
+on('tag-sel', el => { TG.sel = el.dataset.v; TG.q = ''; soft('side', 0, 'side'); rerender('mods'); });
 ACT['TG.q'] = () => rerender('mods');
 on('tag-open', el => { const it = modOf(el.dataset.id); if (!it) return; Object.assign(MU, { sub: 'inst', q: '', f: it.anyInstalled ? 'all' : 'no', mc: 'all', sel: it.id, ed: null }); soft('tab', -1); rerender('mods'); });
 on('tag-all', el => { const { cur, list } = tagView(); if (cur) for (const it of list) for (const e of ENDS()) flipEnd(it, e, !!el.dataset.to); });

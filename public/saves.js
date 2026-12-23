@@ -27,26 +27,34 @@ const svStopNote = why => svBusy() ? `<div class="note">${ic('warn')}<div><b>先
 const svDraw = () => rerender('save', 'savedlg', 'upgrade', 'launch');
 
 // ---------------- 读取和检查 ----------------
-async function loadSaves(quiet) {
-  const req = ++SV.req;
+/** quiet：已经有列表时不显示正在读取。warm：启动后先读好放着，不检查，读不到也不提示 */
+async function loadSaves(quiet, warm) {
+  const req = ++SV.req, dirs = `${D.state?.mainPath || ''}|${D.state?.headlessPath || ''}`;
+  if (dirs !== SV.dirs) Object.assign(SV, { dirs, st: '', list: [], chk: {}, baks: {} }); // 换了目录，不能先显示原来那边的
   if (!hasMain()) { SV.st = 'ok'; SV.list = []; svDraw(); return; }
+  const first = !SV.list.length;
   if (!quiet || SV.st !== 'ok') SV.st = 'load';
   svDraw();
   try {
-    const r = await saves('list', {});
+    // 备份和列表一起读，一次显示完整，下面的内容不会晚一拍再往下长
+    const [r] = await Promise.all([saves('list', {}), ...ENDS().map(end => api('/api/profile-backups?project=' + end).then(b => { SV.baks[end] = b.backups || []; }, () => {}))]);
     if (req !== SV.req) return;
     SV.list = r.saves.sort((a, b) => svBot(a) - svBot(b));
     SV.st = 'ok'; SV.err = '';
     if (!SV.list.some(s => svKey(s) === SV.cur)) SV.cur = SV.list[0] ? svKey(SV.list[0]) : '';
   } catch (e) {
     if (req !== SV.req) return;
+    if (warm) { SV.st = ''; return; }
     SV.st = 'err'; SV.err = e.message; log('读取存档失败：' + e.message, 'err', { quiet: true });
   }
+  if (first) arrive('save');
   svDraw();
-  if (SV.st !== 'ok') return;
-  for (const end of ENDS()) api('/api/profile-backups?project=' + end).then(r => { SV.baks[end] = r.backups || []; rerender('save'); }, () => {});
+  if (SV.st !== 'ok' || warm) return;
   await svCheckAll(req);
 }
+/** 上次检查列出了几行。检查期间先把位置占好，结果出来时下面的内容不会往下掉 */
+const svRowsSeen = () => { try { return JSON.parse(store.get('spt-mm.svRows', '{}')); } catch { return {}; } };
+function svRowsKeep(s, to, n) { const m = svRowsSeen(), k = svKey(s) + '|' + to; if ((m[k] || 0) === n) return; if (n) m[k] = n; else delete m[k]; store.set('spt-mm.svRows', JSON.stringify(m)); }
 const svChk = (s, to = 'cur') => SV.chk[svKey(s) + '|' + to];
 async function svCheck(s, to = 'cur') {
   const key = svKey(s) + '|' + to, n = newSpt();
@@ -59,14 +67,18 @@ async function svCheckAll(req = SV.req) {
   const first = svCur(), order = [...SV.list].sort((a, b) => (b === first) - (a === first));
   // 新版的也先查好，切换时马上有结果，下面的内容不会先收起来再展开
   for (const to of !newSpt() ? ['cur'] : SV.to === 'new' ? ['new', 'cur'] : ['cur', 'new']) for (const s of order) {
+    const had = svChk(s, to);
     await svCheck(s, to);
     if (req !== SV.req) return;
+    if (!had && s === svCur() && to === SV.to) arrive('save', 'side');
     svDraw();
   }
 }
 ENTER.save = () => loadSaves(true);
-on('sv-again', async () => { SV.act = 'load'; await loadSaves(); SV.act = ''; if (SV.st === 'ok') toast('存档列表已刷新'); soft('load'); rerender('save'); });
-on('sv-pick', el => { if (el.dataset.k === SV.cur) return; SV.cur = el.dataset.k; SV.bakAll = false; soft('side'); rerender('save'); svRecheck(true); });
+/** 启动后空下来就把列表读好，第一次打开这一页马上有内容 */
+const warmSaves = () => { if (hasMain() && !SV.st) loadSaves(true, true); };
+on('sv-again', async () => { if (SV.act) return; SV.act = 'load'; await loadSaves(); SV.act = ''; if (SV.st === 'ok') toast('存档列表已刷新'); rerender('save'); });
+on('sv-pick', el => { if (el.dataset.k === SV.cur) return; SV.cur = el.dataset.k; SV.bakAll = false; soft('side', 0, 'side'); rerender('save'); svRecheck(true); });
 ACT['SV.to'] = () => { soft('side'); rerender('save'); svRecheck(true); };
 /** quiet：已经有结果就不再查 */
 async function svRecheck(quiet) {
@@ -75,7 +87,7 @@ async function svRecheck(quiet) {
   if (!quiet) SV.run = svKey(s);
   rerender('save');
   await svCheck(s, to);
-  SV.run = ''; svDraw();
+  SV.run = ''; if (s === svCur() && to === SV.to) arrive('save', 'side'); svDraw();
   const c = svChk(s, to);
   if (!quiet && c) log(c.err ? `检查存档 ${svName(s)} 失败：${c.err}` : `检查存档 ${svName(s)}：${c.r.stop ? SVSTOP[c.r.stop][0] : c.r.need ? `${c.r.need} 处需要处理` : '没有问题'}`, c.err || c.r.need || c.r.stop ? 'warn' : 'ok');
 }
@@ -121,8 +133,8 @@ const svAutoRows = r => [...r.auto.map(a => [a.name, a.detail, '自动换算']),
 const svAiHtml = () => { const a = aiReady(); return `${ic('spark')}<div><b>${a ? '让 AI 帮忙看懂和修改这个存档' : '接上 AI，让它帮你看懂和修改存档'}</b><small>说一句想改什么就行，比如「这个任务卡住了」。改之前会给你看清单，并自动备份。</small></div><button type="button" class="btn" data-act="sv-ai">${hold(a ? '让 AI 看看' : '接入 AI…', ['让 AI 看看', '接入 AI…'])}</button>`; };
 R.save = function renderSave() {
   const el = $('#scr-save'), s = svCur();
-  const head = `<header class="head"><h1>存档</h1><span class="dim">角色、物品、任务和藏身处的进度</span><div class="end"><button type="button" class="btn gho" data-act="sv-again"${attr('disabled', SV.act === 'load')}>${ic('refresh')}刷新</button></div></header>`;
-  if (SV.st === '' || (SV.st === 'load' && !SV.list.length) || SV.act === 'load') { morph(el, `${head}<div class="view"><div class="pan empty" role="status" style="padding:90px 20px"><span class="spin"></span><p>正在读取存档…</p></div></div>`); return; }
+  const head = `<header class="head"><h1>存档</h1><span class="dim">角色、物品、任务和藏身处的进度</span><div class="end"><button type="button" class="btn gho" data-act="sv-again"${attr('disabled', SV.act === 'load')}>${SV.act === 'load' ? '<span class="spin"></span>' : ''}${ic('refresh')}刷新</button></div></header>`;
+  if (SV.st === '' || (SV.st === 'load' && !SV.list.length)) { morph(el, `${head}<div class="view" data-key="load"><div class="pan empty" role="status" style="padding:90px 20px"><span class="spin"></span><p>正在读取存档…</p></div></div>`); return; }
   if (SV.st === 'err') { morph(el, `${head}<div class="view"><div class="pan empty" role="alert" style="padding:80px 20px"><b>没有读到存档</b><p>${esc(SV.err)}</p><button type="button" class="btn" data-act="sv-again">重试</button></div></div>`); return; }
   if (!s) { morph(el, `${head}<div class="view"><div class="pan empty" style="padding:80px 20px"><b>还没有存档</b><p style="max-width:46ch">启动游戏并创建角色后，存档会显示在这里。以前在别的 SPT 目录里玩过的话，可以把存档带过来继续玩。</p>${hasMain() ? '<button type="button" class="btn pri" data-act="sv-bring">从旧版带过来…</button>' : '<button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button>'}</div></div>`); return; }
   const two = new Set(SV.list.map(x => x.end)).size > 1;
@@ -137,6 +149,8 @@ R.save = function renderSave() {
   const auto = r && !r.stop ? svAutoRows(r) : [], cross = !!r?.cross && !r.stop;
   const fixable = SV.to === 'cur' ? !!r?.need && !r.stop : !!svChk(s)?.r?.need && !svChk(s).r.stop;
   const rows = r && !r.stop ? [...r.issues.map(i => { const x = SVISSUE[i.id](i.count); return [x[0], x[1], '可以修复']; }), ...r.mods.filter(x => x.stuck).map(x => [`${svMod(x.key)} 留下的内容`, svParts(x), SVMOD[x.state] === '模组关着' ? '模组关着' : '模组没有安装'])] : [];
+  if (r) svRowsKeep(s, SV.to, rows.length);
+  const wait = say?.k === 'busy' && !r ? svRowsSeen()[svKey(s) + '|' + SV.to] || 0 : 0;
   const note = !r || r.stop ? '检查只读取存档，不会改动它' : cross ? `服务端会自动换算 ${r.auto.length} 项${r.mods.some(x => x.state === 'park') ? `，另外收好 ${r.mods.filter(x => x.state === 'park').length} 个模组的内容` : ''}` : '检查了物品、任务、商人、衣服、邮件和藏身处';
   const li = ([a, b, t], c) => `<li><div><b>${esc(a)}</b><small>${esc(b)}</small></div><span class="${c}">${esc(t)}</span></li>`;
   const mv = s.moved, cells = m && [['物品', svN(m.items)], ['卢布', svN(m.rub)], ['美元', svN(m.usd)], ['欧元', svN(m.eur)], ['完成的任务', m.questsDone], ['进行中的任务', m.questsActive],
@@ -144,7 +158,7 @@ R.save = function renderSave() {
   const baks = (SV.baks[s.end] || []).filter(b => b.names?.includes(s.file)), shown = SV.bakAll ? baks : baks.slice(0, 3);
   const check = say && `<section aria-labelledby="h-sv1" data-key="check"><div class="sec"><h2 id="h-sv1">检查</h2><span class="end row" style="gap:8px;flex-wrap:nowrap">${n ? sel('SV.to', [['cur', `现在的 SPT ${targetVer(s.end)}`], ['new', `新版 SPT ${n.v}`]], SV.to, '对照哪个版本') : ''}<button type="button" class="btn sm" data-act="sv-check"${attr('disabled', checking || !s.ready)}>${hold(checking ? '<span class="spin"></span>' : '重新检查', ['重新检查'], true)}</button></span></div>
     <div class="pan"><div class="svv${say.k === 'bad' ? ' wn' : ''}" role="status"><span class="ic">${say.k === 'busy' ? '<span class="spin"></span>' : ic(say.k === 'bad' ? 'warn' : 'chk')}</span><div><b>${esc(say.title)}</b><p>${esc(say.text)}</p></div>${fixable && say.k === 'bad' ? '<button type="button" class="btn pri" data-act="sv-fix">修复…</button>' : ''}</div>
-    ${rows.length ? `<ul class="svr">${rows.map(x => li(x, 'flag')).join('')}</ul>` : ''}
+    ${rows.length ? `<ul class="svr">${rows.map(x => li(x, 'flag')).join('')}</ul>` : wait ? `<ul class="svr" aria-hidden="true">${'<li><div><b><i class="ph" style="width:14ch"></i></b><small><i class="ph" style="width:30ch"></i></small></div></li>'.repeat(wait)}</ul>` : ''}
     <div class="svt"><span>${note}</span>${cross && auto.length ? `<button type="button" class="more" data-act="sv-more" aria-expanded="${SV.more}">看看换算什么${ic('chev')}</button>` : ''}</div>${fold(SV.more && cross, `<ul class="svr">${auto.map(x => li(x, 'dim')).join('')}</ul>`)}</div></section>`;
   const move = !mv ? '' : mv.state === 'wait'
     ? `<section class="pan" data-key="move"><div class="svv"><span class="ic">${ic('info')}</span><div><b>还差一步：启动一次服务端</b><p>服务端会把存档换算成新格式。换算完，这里会核对等级、物品和任务有没有少。</p></div><button type="button" class="btn" data-act="sv-start"${attr('disabled', PS.busy || LN.running || grp('server').running)}>${grp('server').running || LN.single === 'server' ? '<span class="spin on"></span>' : ''}启动服务端</button></div></section>`
@@ -154,12 +168,12 @@ R.save = function renderSave() {
   <div class="svg2">${s.error ? `<section data-key="broken"><div class="pan"><div class="svv wn"><span class="ic">${ic('warn')}</span><div><b>这个存档读不出来</b><p>${esc(s.error)}。通常是保存时断电或程序被强行结束，用下面的备份恢复最稳妥。</p></div></div></div></section>` : check}${s.error ? '' : move}
   <section class="svs" data-key="ai">${svAiHtml()}</section>
   ${cells && s.ready ? `<section aria-labelledby="h-sv2" data-key="cells"><div class="sec"><h2 id="h-sv2">存档里有什么</h2></div><div class="pan svc">${cells.map(([a, b]) => `<div><small>${a}</small><b>${b}</b></div>`).join('')}</div></section>` : ''}
-  <div class="two" data-key="two">${s.error || !s.ready ? '' : `<section aria-labelledby="h-sv3" data-key="mods"><div class="sec"><h2 id="h-sv3">模组带来的内容</h2></div><ul class="pan svr">${!r ? '<li><span class="dim">正在检查…</span></li>' : r.mods.map(x => li([svMod(x.key), svParts(x), SVMOD[x.state]], x.stuck ? 'flag' : x.state === 'maybe' ? 'dim' : 'good')).join('') || '<li><span class="dim">没有模组添加的物品、任务或商人</span></li>'}</ul></section>`}
+  <div class="two" data-key="two">${s.error || !s.ready ? '' : `<section aria-labelledby="h-sv3" data-key="mods"><div class="sec"><h2 id="h-sv3">模组带来的内容</h2></div><ul class="pan svr">${!r ? '<li data-key="wait"><span class="dim">正在检查…</span></li>' : r.mods.map(x => li([svMod(x.key), svParts(x), SVMOD[x.state]], x.stuck ? 'flag' : x.state === 'maybe' ? 'dim' : 'good')).join('') || '<li><span class="dim">没有模组添加的物品、任务或商人</span></li>'}</ul></section>`}
   <section aria-labelledby="h-sv4" data-key="baks"><div class="sec"><h2 id="h-sv4">备份</h2><span class="dim">改动存档前会自动备份</span></div><ul class="pan svr">${shown.map(b => `<li data-key="${esc(b.id)}"><div><b class="num">${esc(svWhen(new Date(b.createdAt)))}</b><small>${esc(b.reason)}</small></div><button type="button" class="btn sm gho" data-act="sv-restore" data-id="${esc(b.id)}">恢复…</button></li>`).join('') || '<li><span class="dim">还没有备份</span></li>'}${baks.length > 3 ? `<li><button type="button" class="more" data-act="sv-baks" aria-expanded="${SV.bakAll}">${SV.bakAll ? '收起' : `全部 ${baks.length} 份`}${ic('chev')}</button></li>` : ''}</ul></section></div>
   </div></div></div></div>`);
 };
 on('sv-more', () => { SV.more = !SV.more; rerender('save'); });
-on('sv-baks', () => { SV.bakAll = !SV.bakAll; rerender('save'); });
+on('sv-baks', () => { SV.bakAll = !SV.bakAll; soft('side'); rerender('save'); });
 on('sv-dir', async () => { try { await post('/api/saves-dir', { end: svCur().end }); } catch (e) { log('打开存档文件夹失败：' + e.message, 'err'); } });
 on('sv-bak', async () => {
   const s = svCur(); SV.act = 'bak'; rerender('save');
@@ -363,7 +377,7 @@ on('br-start', () => { closeDlg(BR.d); go('save'); startOne('server'); });
 // ---------------- 升级窗口里的「存档」 ----------------
 /** 还没读过、或者新版本变了就查一遍 */
 async function svUpNeed() {
-  if (!SV.st) await loadSaves(true);
+  if (SV.st !== 'ok') await loadSaves(true);
   const n = newSpt();
   for (const s of SV.list) if (canMove(s) && svChk(s, 'new')?.v !== n?.v) { await svCheck(s, 'new'); rerender('upgrade'); }
 }
