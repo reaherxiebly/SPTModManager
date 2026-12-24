@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 static PERMITTED: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^(?:BepInEx[\\/](?:plugins|config)[\\/]|(?:SPT_Runtime|SPT)[\\/]user[\\/]mods[\\/]|(?:SPT_Runtime|SPT)[\\/]SPT_Data[\\/]database[\\/]locales[\\/])").unwrap()
+    Regex::new(r"(?i)^(?:BepInEx[\\/](?:plugins|config|plugins_disabled[\\/]zh-cn)[\\/]|(?:SPT_Runtime|SPT)[\\/]user[\\/]mods[\\/]|(?:SPT_Runtime|SPT)[\\/]SPT_Data[\\/]database[\\/]locales[\\/])").unwrap()
 });
 static INVALID_CHARS: Lazy<Regex> = Lazy::new(|| Regex::new(r#"[:*?"<>|\x00-\x1f]"#).unwrap());
 static TRAILING: Lazy<Regex> = Lazy::new(|| Regex::new(r"[. ]$").unwrap());
@@ -34,8 +34,16 @@ pub struct FilePlan {
     pub relative_path: String,
     pub before: Option<String>,
     pub before_hash: Option<String>,
-    pub after: String,
-    pub after_hash: String,
+    /// 没有就是删掉这个文件
+    pub after: Option<String>,
+    pub after_hash: Option<String>,
+}
+
+/// 模组汉化要改的一个文件：相对游戏目录的路径和新内容，没有内容就是删除。
+#[derive(Debug, Clone)]
+pub struct FileChange {
+    pub path: String,
+    pub after: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +51,8 @@ pub struct Plan {
     pub token: String,
     pub root: String,
     pub source: String,
+    /// 空的是社区汉化包；`mods` 装模组汉化，`mods-remove` 卸载模组汉化
+    pub kind: String,
     pub files: Vec<FilePlan>,
     pub created_at: i64,
 }
@@ -147,6 +157,97 @@ impl CommunityLocalization {
             }
         }
         Ok(json!({ "targets": targets }))
+    }
+
+    /// 占住「正在安装」的位置，两次写入不会交错
+    async fn occupy(&self) -> AppResult<()> {
+        let mut busy = self.busy.lock().await;
+        if *busy {
+            return Err(AppError::new("正在安装或恢复另一个汉化包"));
+        }
+        *busy = true;
+        Ok(())
+    }
+
+    /// 直接写入一组文件：先备份原内容并记进安装记录，写到一半失败会还原。返回记录编号。
+    pub async fn change(&self, root: &str, source: &str, kind: &str, changes: Vec<FileChange>) -> AppResult<String> {
+        self.occupy().await?;
+        let result = async {
+            let mut files: Vec<FilePlan> = Vec::new();
+            for change in changes {
+                let relative_path = safe_relative(&change.path)?;
+                let before = Self::read_current(&self.resolve(root, &relative_path)?).await?;
+                if before == change.after {
+                    continue;
+                }
+                files.push(FilePlan {
+                    relative_path,
+                    before_hash: before.as_ref().map(|b| sha256_hex(b)),
+                    before: before.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+                    after_hash: change.after.as_ref().map(|b| sha256_hex(b)),
+                    after: change.after.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+                });
+            }
+            if files.is_empty() {
+                return Ok(String::new());
+            }
+            let mut plan = Plan {
+                token: token32(),
+                root: crate::util::normalize_path(Path::new(root)).to_string_lossy().to_string(),
+                source: source.to_string(),
+                kind: kind.to_string(),
+                files,
+                created_at: chrono::Utc::now().timestamp_millis(),
+            };
+            self.commit(&mut plan, false).await?;
+            Ok(plan.token)
+        }
+        .await;
+        *self.busy.lock().await = false;
+        result
+    }
+
+    /// 改名一组文件（停用、启用汉化）。目标位置已经有同名文件时先把它存到记录目录，不直接覆盖。
+    pub async fn rename_all(&self, moves: &[(PathBuf, PathBuf)]) -> AppResult<()> {
+        self.occupy().await?;
+        let result = async {
+            let mut done: Vec<&(PathBuf, PathBuf)> = Vec::new();
+            for pair in moves {
+                let (from, to) = pair;
+                let step = async {
+                    if let Some(old) = Self::read_current(to).await? {
+                        let dir = self.history_dir.join("replaced");
+                        tokio::fs::create_dir_all(&dir).await?;
+                        let name = to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        tokio::fs::write(dir.join(format!("{}-{name}", token32())), old).await?;
+                    }
+                    tokio::fs::rename(from, to).await?;
+                    AppResult::Ok(())
+                }
+                .await;
+                if let Err(err) = step {
+                    for (from, to) in done.into_iter().rev() {
+                        let _ = tokio::fs::rename(to, from).await;
+                    }
+                    return Err(err);
+                }
+                done.push(pair);
+            }
+            Ok(())
+        }
+        .await;
+        *self.busy.lock().await = false;
+        result
+    }
+
+    /// 这条记录是不是模组汉化。它只动译文文件，游戏开着也能撤销。
+    pub async fn is_mods(&self, id: &str) -> bool {
+        id.len() == 32
+            && id.chars().all(|c| c.is_ascii_hexdigit())
+            && crate::util::read_json_safe(self.history_dir.join(format!("{id}.json")))
+                .await
+                .and_then(|r| r.get("kind").and_then(|k| k.as_str()).map(|k| k.starts_with("mods")))
+                .unwrap_or(false)
     }
 
     async fn read_current(dest: &Path) -> AppResult<Option<Vec<u8>>> {
@@ -317,8 +418,8 @@ impl CommunityLocalization {
                     relative_path: final_rel,
                     before_hash: before.as_ref().map(|b| sha256_hex(b)),
                     before: before.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
-                    after_hash: sha256_hex(&after),
-                    after: base64::engine::general_purpose::STANDARD.encode(after),
+                    after_hash: Some(sha256_hex(&after)),
+                    after: Some(base64::engine::general_purpose::STANDARD.encode(after)),
                 });
             }
             if files.is_empty() {
@@ -340,6 +441,7 @@ impl CommunityLocalization {
                 token: token.clone(),
                 root: crate::util::normalize_path(Path::new(root)).to_string_lossy().to_string(),
                 source: source_label.clone(),
+                kind: String::new(),
                 files: files.clone(),
                 created_at: chrono::Utc::now().timestamp_millis(),
             };
@@ -379,7 +481,7 @@ impl CommunityLocalization {
             let dest = self.resolve(root, &file.relative_path)?;
             let current = Self::read_current(&dest).await?;
             let hash = current.as_ref().map(|c| sha256_hex(c));
-            let expected = if side == "before" { file.before_hash.clone() } else { Some(file.after_hash.clone()) };
+            let expected = if side == "before" { file.before_hash.clone() } else { file.after_hash.clone() };
             if hash != expected {
                 return Err(AppError::new(format!(
                     "目标文件已被修改，请重新预览或先撤销较新的汉化：{}",
@@ -392,11 +494,13 @@ impl CommunityLocalization {
 
     async fn write(&self, root: &str, file: &FilePlan, side: &str) -> AppResult<()> {
         let dest = self.resolve(root, &file.relative_path)?;
-        let payload = if side == "before" { file.before.clone() } else { Some(file.after.clone()) };
+        let payload = if side == "before" { file.before.clone() } else { file.after.clone() };
         match payload {
             None => {
-                let _ = tokio::fs::remove_file(&dest).await;
-                Ok(())
+                match tokio::fs::remove_file(&dest).await {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+                    _ => Ok(()),
+                }
             }
             Some(encoded) => {
                 if let Some(parent) = dest.parent() {
@@ -430,6 +534,7 @@ impl CommunityLocalization {
                 "token": record.token,
                 "root": record.root,
                 "source": record.source,
+                "kind": record.kind,
                 "createdAt": record.created_at,
                 "files": record.files.iter().map(|f| json!({
                     "relativePath": f.relative_path,
@@ -477,13 +582,7 @@ impl CommunityLocalization {
         if chrono::Utc::now().timestamp_millis() - plan.created_at > 1_800_000 {
             return Err(AppError::new("汉化预览已失效，请重新预览"));
         }
-        {
-            let mut busy = self.busy.lock().await;
-            if *busy {
-                return Err(AppError::new("正在安装或恢复另一个汉化包"));
-            }
-            *busy = true;
-        }
+        self.occupy().await?;
         let result = self.commit(&mut plan, false).await;
         *self.busy.lock().await = false;
         self.plans.lock().await.remove(token);
@@ -512,6 +611,7 @@ impl CommunityLocalization {
             records.push(json!({
                 "id": record.get("token"),
                 "source": record.get("source"),
+                "kind": record.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
                 "files": record.get("files").and_then(|v| v.as_array()).map(|f| f.len()).unwrap_or(0),
                 "appliedAt": record.get("appliedAt"),
                 "restoredAt": record.get("restoredAt").cloned().unwrap_or(Value::Null),
@@ -530,13 +630,7 @@ impl CommunityLocalization {
         if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(AppError::new("无效汉化记录"));
         }
-        {
-            let mut busy = self.busy.lock().await;
-            if *busy {
-                return Err(AppError::new("正在安装或恢复另一个汉化包"));
-            }
-            *busy = true;
-        }
+        self.occupy().await?;
         let result = async {
             no_links(&self.history_dir).await?;
             let record_file = self.history_dir.join(format!("{id}.json"));
@@ -559,8 +653,8 @@ impl CommunityLocalization {
                             relative_path: f.get("relativePath").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                             before: f.get("before").and_then(|v| v.as_str()).map(|s| s.to_string()),
                             before_hash: f.get("beforeHash").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                            after: f.get("after").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            after_hash: f.get("afterHash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            after: f.get("after").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                            after_hash: f.get("afterHash").and_then(|v| v.as_str()).map(|s| s.to_string()),
                         })
                         .collect()
                 })
@@ -569,6 +663,7 @@ impl CommunityLocalization {
                 token: id.to_string(),
                 root: root_norm,
                 source: record.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                kind: record.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 files,
                 created_at: chrono::Utc::now().timestamp_millis(),
             };

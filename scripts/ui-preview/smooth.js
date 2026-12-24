@@ -15,11 +15,12 @@
 //   末帧  放完的那一刻和切换后比，变了几个像素。多了就是收尾会跳一下，比如旧画面闪回
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
 const { spawn } = require('child_process');
-const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SCALE = Number(process.env.SCALE || 1.75), [W, H] = (process.env.SIZE || '1460x950').split('x').map(Number), THEME = process.env.THEME || 'light';
+// 一份检查最多开三个窗口，每个占一个调试端口。相邻的 PORT 不能重叠，否则两份检查会操作到对方的窗口
+const PORT = Number(process.env.PORT || 5190), DBG = 9390 + (PORT - 5190) * 4, SLOW = 0.1, SCALE = Number(process.env.SCALE || 1.75), [W, H] = (process.env.SIZE || '1460x950').split('x').map(Number), THEME = process.env.THEME || 'light';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-const DEMO = `many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}`;
+const DEMO = `many=20&svbad=1&spt5=1&tags=1&ai=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
 
@@ -41,6 +42,13 @@ const CASES = [
   ['模组库：搜常用词', `LB.qs.mods='';go('lib');browse(1)`, `$$('[data-act=lib-kw]').find(e=>e.dataset.v==='SAIN').click()`, '#scr-lib .view'],
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
   ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
+  ['汉化：换一个模组', `LZ.tab='mods';LZ.f='all';LZ.sel='';go('lang');rerender('lang')`, `$$('.lzt .tn')[4].click()`, '#scr-lang .side', { ind: 1 }],
+  ['汉化：筛选', `LZ.tab='mods';LZ.f='all';go('lang');rerender('lang')`, `$('[data-act=lz-f][data-v=on]').click()`, '#scr-lang .view'],
+  ['汉化：筛选时准备条不动', `LZ.tab='mods';LZ.f='all';go('lang');rerender('lang')`, `$('[data-act=lz-f][data-v=no]').click()`, '#scr-lang .lzp', { fixed: 1, after: `LZ.f='all'` }],
+  ['汉化：换到 Fika 端', `LZ.tab='mods';LZ.f='all';LT.to='main';go('lang');loadLoc('headless');rerender('lang')`, `$('[data-act=lt-to][data-v=headless]').click()`, '#scr-lang .view', { after: `LT.to='main';rerender('lang')`, move: 1 }],
+  ['页签：模组汉化 → 添加汉化', `LZ.tab='mods';go('lang');rerender('lang')`, `$('[data-act=lz-tab][data-v=add]').click()`, '#main', { move: 1, after: `LZ.tab='mods'` }],
+  ['弹窗：汉化内容的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.V){lzOpen(lzMods('main').find(m=>m.name==='SAIN').id,'main')}LZ.V.f='all';rerender('loc')`, `$('.dlg [data-act=lz-vf][data-v=no]').click()`, '.scrim .dlg', { after: `if(LZ.V)closeDlg()`, move: 1 }],
+  ['弹窗：翻译窗口的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.T)lzPick();LZ.T.only='need';rerender('loc')`, `$('.dlg [data-act=lz-only][data-v=all]').click()`, '.scrim .dlg', { after: `if(LZ.T)closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],

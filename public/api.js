@@ -142,6 +142,12 @@
     if (path === '/api/community-language/preview') return invoke('community_preview', { body });
     if (path === '/api/community-language/apply') return invoke('community_apply', { body });
     if (path === '/api/community-language/restore') return invoke('community_restore', { body });
+    if (path === '/api/mod-loc/list') return invoke('mod_loc_list', { body });
+    if (path === '/api/mod-loc/content') return invoke('mod_loc_content', { body });
+    if (path === '/api/mod-loc/save') return invoke('mod_loc_save', { body });
+    if (path === '/api/mod-loc/install') return invoke('mod_loc_install', { body });
+    if (path === '/api/mod-loc/toggle') return invoke('mod_loc_toggle', { body });
+    if (path === '/api/mod-loc/remove') return invoke('mod_loc_remove', { body });
 
     // 实例 / 任务 / 进程 / 启动
     if (path === '/api/instances/create') return invoke('create_instance_job', { body });

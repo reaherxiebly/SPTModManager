@@ -28,6 +28,7 @@ mod jobs;
 mod library;
 mod links;
 mod localization;
+mod mod_loc;
 mod mod_meta;
 mod modlist;
 mod mods;
@@ -180,6 +181,12 @@ pub fn run() {
             commands::community_preview,
             commands::community_apply,
             commands::community_restore,
+            commands::mod_loc_list,
+            commands::mod_loc_content,
+            commands::mod_loc_save,
+            commands::mod_loc_install,
+            commands::mod_loc_toggle,
+            commands::mod_loc_remove,
             commands::create_instance_job,
             commands::job_state,
             commands::procs,

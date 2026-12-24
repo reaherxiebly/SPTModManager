@@ -237,7 +237,81 @@ let aiDropQueued = () => {};
     },
   });
 
+  // ---------------- 模组汉化（游戏里按 F12 打开的设置界面） ----------------
+  const LOC_END = { ...END, enum: ['main', 'fika'], description: '哪一端，默认主端。Fika 端没有界面，一般不用装' };
+  const locEnd = v => endsOf(v || 'main')[0];
+  /** 把模组名对到汉化列表里的模组；没有设置界面的说清楚 */
+  async function locMods(v, e) {
+    await fresh(); await loadLoc(e);
+    if (LZ.err) throw new Error(LZ.err);
+    const all = lzMods(e);
+    if (!v?.length) return all;
+    return pickMods(v).map(it => { const m = all.find(x => x.it === it); if (!m) throw new Error(`${it.name} 没有 F12 设置界面，或者没有装在${sideLabel(e)}`); return m; });
+  }
+  const locInfo = m => { const x = lzState(m); return { mod: m.name, status: lzText(x), translated: x.done, total: x.n, source: x.by.map(b => LZ_BY[b]).join('、') || undefined }; };
+  tool('list_mod_translations', 'read', '查看汉化情况', '查看各个模组 F12 设置界面的汉化情况：译了多少条、装没装、F12 中文插件有没有装好。汉化分三步：翻译（存在管理器里）、用户看内容、安装到游戏。', { end: LOC_END }, [], {
+    run: async a => {
+      const e = locEnd(a.end), all = await locMods(null, e), f = lzFront(e), n = k => all.filter(m => LZ_G[k](lzState(m))).length;
+      return { s: `${all.length} 个模组，${n('on')} 个已汉化，${n('no')} 个没汉化`, d: { f12_plugin: f.ok ? `正常，${f.t}` : f.t, mods: all.map(locInfo), without_settings_ui: LZ.data[e]?.plain.length || 0 }, list: all.map(m => `${m.name}：${lzText(lzState(m))}`) };
+    },
+  });
+  tool('read_mod_translation', 'read', '查看汉化内容', '列出一个模组设置界面的原文和译文。修改某一条之前先看这个，拿到它的 key。', { mod: MOD, end: LOC_END, untranslated: yes('只看没有译文的'), query: str('只看原文或译文里包含这些字的') }, ['mod'], {
+    label: a => `查看 ${modLabel(a.mod)} 的汉化内容`,
+    run: async a => {
+      const e = locEnd(a.end), [m] = await locMods([a.mod], e), q = String(a.query || '').toLowerCase(), rows = [];
+      for (const p of m.parts.filter(x => x.cfg)) for (const i of (await post('/api/mod-loc/content', { project: e, guid: p.guid })).items) if (i.need && (!a.untranslated || !i.ok) && (!q || [i.a, i.da, i.z, i.dz].some(t => t.toLowerCase().includes(q)))) rows.push({ key: p.guid + '|' + i.id, text: i.a, about: cut(i.da, 300) || undefined, zh: i.z || undefined, about_zh: cut(i.dz, 300) || undefined, source: LZ_BY[i.by] });
+      return { s: `${m.name}，${rows.length} 条`, d: { ...locInfo(m), rows: rows.slice(0, 200), more: Math.max(0, rows.length - 200) || undefined }, list: rows.slice(0, 60).map(r => `${r.text}：${r.zh || '没有译文'}`) };
+    },
+  });
+  tool('translate_mod_settings', 'mark', '翻译模组设置', '用翻译模型把模组 F12 设置界面的名称、说明和选项译成中文，存在管理器里，不动游戏目录。不填 mods 就翻译全部没有中文的。译完提醒用户先到「汉化」页看内容，再安装。', { mods: list('模组的 id 或名称'), end: LOC_END }, [], {
+    plan: async a => {
+      if (LZ.run) throw new Error('正在翻译，等它做完再开始');
+      const e = locEnd(a.end), all = (await locMods(a.mods, e)).map(m => ({ m, x: lzState(m) })), todo = all.filter(r => lzCan(r.x) && (a.mods?.length ? lzCount(r.x) : r.x.left));
+      if (!todo.length) throw new Error(a.mods?.length ? `不用翻译：${all.map(r => `${r.m.name} ${r.x.st === 'cfg' ? '还没有设置文件，要先进一次游戏' : lzText(r.x)}`).join('；')}` : '都已经有中文了');
+      const n = todo.reduce((k, r) => k + lzCount(r.x), 0);
+      return { e, ids: todo.map(r => r.m.id), title: `翻译 ${todo.length} 个模组的设置`, ok: '翻译', list: [['模组', todo.map(r => r.m.name).join('、')], ['内容', `${n} 条，约 ${todo.reduce((k, r) => k + Math.max(1, Math.ceil(lzCount(r.x) / LZ_BATCH)), 0)} 次请求`], ['模型', lzModel()]] };
+    },
+    label: a => a.mods?.length ? `翻译 ${a.mods.length} 个模组的设置` : '翻译没有中文的模组设置',
+    stop: () => lzStop(),
+    run: async (a, p) => {
+      const r = await lzRun(p.ids, p.e, true), got = (r.some || []).map(id => lzMod(id, p.e)).filter(Boolean);
+      if (!got.length) throw new Error(r.err || (r.stopped ? '已停止，还没有译出来的' : '没有译出来'));
+      return { s: `${got.length} 个模组译好了，还没有安装${r.err ? '，没有全部完成' : ''}`, d: { translated: got.map(locInfo), error: r.err || undefined, stopped: r.stopped || undefined, next: '让用户在「汉化」页查看内容，同意后再用 manage_mod_translations 安装' }, list: got.map(m => `${m.name}：${lzState(m).done} / ${lzState(m).n}`) };
+    },
+  });
+  tool('edit_mod_translation', 'mark', '修改汉化内容', '修改某个模组设置界面的几条译文，记成用户自己改的，以后重新翻译不会盖掉。只改管理器里的，装到游戏里还要再更新一次。', { mod: MOD, end: LOC_END, items: { type: 'array', items: { type: 'object', properties: { key: str('来自 read_mod_translation'), zh: str('新的译文，空的表示显示原文'), about_zh: str('说明的新译文，不填就不改') }, required: ['key', 'zh'] }, description: '要改的条目' } }, ['mod', 'items'], {
+    plan: async a => {
+      const e = locEnd(a.end), [m] = await locMods([a.mod], e), by = new Map();
+      for (const p of m.parts.filter(x => x.cfg)) for (const i of (await post('/api/mod-loc/content', { project: e, guid: p.guid })).items) by.set(p.guid + '|' + i.id, { ...i, guid: p.guid });
+      const rows = (a.items || []).slice(0, 100).map(x => { const i = by.get(x.key); if (!i) throw new Error(`没有「${x.key}」这一条，先用 read_mod_translation 查看`); if (i.by === 'pack' || i.by === 'game') throw new Error(`「${i.a}」用的是${LZ_BY[i.by]}，要在游戏的 F12 界面里改`); return { guid: i.guid, id: i.id, a: i.a, z: String(x.zh ?? '').trim(), dz: String(x.about_zh ?? i.dz ?? '').trim() }; });
+      if (!rows.length) throw new Error('没有指定要改的条目');
+      return { e, m, rows, title: `修改 ${m.name} 的 ${rows.length} 条译文`, ok: '修改', list: rows.slice(0, 8).map(r => [r.a, r.z || '显示原文']) };
+    },
+    label: a => `修改 ${modLabel(a.mod)} 的译文`,
+    run: async (a, p) => {
+      for (const guid of new Set(p.rows.map(r => r.guid))) await post('/api/mod-loc/save', { project: p.e, guid, by: 'me', items: p.rows.filter(r => r.guid === guid).map(({ id, z, dz }) => ({ id, z, dz })) });
+      await loadLoc(p.e); log(`已修改 ${p.m.name} 的 ${p.rows.length} 条译文`, 'ok');
+      const m = lzMod(p.m.id, p.e); return { s: `已修改 ${p.rows.length} 条`, d: { ...(m && locInfo(m)), next: m && lzState(m).at ? '装到游戏里还要用 manage_mod_translations 再安装一次' : undefined }, list: p.rows.map(r => `${r.a}：${r.z || '显示原文'}`) };
+    },
+  });
+
   // ---------------- 改动 ----------------
+  tool('manage_mod_translations', 'change', '安装或停用汉化', '把译好的模组汉化装到游戏里，或者启用、停用、卸载。游戏开着也能装，可以在安装记录里撤销。没装 F12 中文插件时会一起装。安装前应该让用户看过内容。', { action: str('做什么', { enum: ['install', 'enable', 'disable', 'uninstall'] }), mods: list('模组的 id 或名称'), end: LOC_END }, ['action', 'mods'], {
+    plan: async a => {
+      const e = locEnd(a.end), E = sideLabel(e), W = { install: '安装', enable: '启用', disable: '停用', uninstall: '卸载' }, w = W[a.action]; if (!w) throw new Error('没有这个操作');
+      if (!a.mods?.length) throw new Error('没有指定模组');
+      const all = await locMods(a.mods, e), list = all.filter(m => a.action === 'install' ? lzState(m).some : lzState(m).at), f = lzFront(e);
+      if (!list.length) throw new Error(a.action === 'install' ? '这些模组还没有译文，先用 translate_mod_settings 翻译' : `这些模组在${E}没有装汉化`);
+      return { e, w, ids: list.map(m => m.id), title: `${w} ${lzOf(list)}`, ok: w, list: [['模组', list.map(m => m.name).join('、')], [a.action === 'install' ? '装到' : '哪一端', E], a.action === 'install' && !f.ok && ['另外', `${f.b} F12 中文插件（ConfigurationManager.zh-cn${f.state === 'off' ? '' : '，从 github.com 下载'}）`]].filter(Boolean) };
+    },
+    label: a => `${{ install: '安装', enable: '启用', disable: '停用', uninstall: '卸载' }[a.action] || '处理'} ${(a.mods || []).length} 个模组的汉化`,
+    run: async (a, p) => {
+      if (LZ.busy) throw new Error('正在处理另一项汉化操作，等一下再试');
+      if (a.action === 'install') await lzInstall(p.ids, p.e, true); else if (a.action === 'uninstall') await lzRemove(p.ids, p.e, true); else await lzToggle(p.ids, a.action === 'enable', p.e, true);
+      const got = p.ids.map(id => lzMod(id, p.e)).filter(Boolean);
+      return { s: `已${p.w} ${got.length} 个模组的汉化`, d: { mods: got.map(locInfo), note: a.action === 'install' ? '游戏里按 F12 查看' : undefined }, list: got.map(m => `${m.name}：${lzText(lzState(m))}`) };
+    },
+  });
   tool('set_mods_enabled', 'change', '开关模组', '开启或关闭已安装的模组，文件会保留。游戏或服务端正在运行时要重启才生效。', { mods: list('模组的 id 或名称'), enabled: yes('true 开启，false 关闭'), end: END }, ['mods', 'enabled'], {
     plan: async a => {
       await fresh();

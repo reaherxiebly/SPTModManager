@@ -17,4 +17,5 @@
   rerender();
   startupCheck();
   setTimeout(warmSaves, 800);
+  setTimeout(() => { for (const e of ENDS()) if (!LZ.data[e]) loadLoc(e); }, 1200);
 })();

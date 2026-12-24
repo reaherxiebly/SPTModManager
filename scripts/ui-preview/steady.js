@@ -104,7 +104,18 @@
       await each(out, '模组 · 输入搜索', scr, [['空', type('')], ['a', type('a')], ['没有结果', type('zzzz')]], { skip: SIDE });
       type('')(); await calm();
     }
-    for (const [p, n] of [['lib', '模组库'], ['lang', '汉化'], ['fika', '联机'], ['set', '设置']]) if (on(p)) { go(p); await nap(250); await calm(); await controls(out, n, { skip: SIDE }); }
+    for (const [p, n] of [['lib', '模组库'], ['fika', '联机'], ['set', '设置']]) if (on(p)) { go(p); await nap(250); await calm(); await controls(out, n, { skip: SIDE }); }
+    if (on('lang')) {
+      go('lang'); await wait(() => document.querySelector('.lzt .tn')); await calm();
+      const tab = v => () => document.querySelector(`#scr-lang .tab[data-v="${v}"]`).click();
+      await each(out, '汉化 · 页签', () => document.querySelector('#scr-lang .head .tabs'), [['模组汉化', tab('mods')], ['添加汉化', tab('add')], ['安装记录', tab('his')]]);
+      await tab('add')(); await calm(); await controls(out, '汉化 · 添加汉化', { skip: SIDE });
+      await tab('mods')(); await calm(); await controls(out, '汉化 · 模组汉化', { skip: SIDE });
+      const q = () => document.querySelector('[data-bind="LZ.q"]'), type = v => () => { q().value = v; q().dispatchEvent(new Event('input', { bubbles: true })); };
+      await each(out, '汉化 · 输入搜索', scr, [['空', type('')], ['sain', type('sain')], ['没有结果', type('zzzz')]], { skip: SIDE }); type('')(); await calm();
+      lzOpen(lzMods().find(m => m.name === 'SAIN').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
+      if (aiReady()) { lzPick(); await calm(); await controls(out, '翻译窗口', { skip: '.lzl' }); closeDlg(); await calm(); }
+    }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作
     if (on('save')) {
       go('save'); await wait(() => SV.list.length && SV.list.every(s => s.error || svChk(s)), 9000); await calm(); await controls(out, '存档', {});
