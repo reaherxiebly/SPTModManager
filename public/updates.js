@@ -165,7 +165,7 @@ async function runUpdates(ids, sure = false) {
   const want = new Set(ids.map(String)), busy = x => ['wait', 'dep', 'work'].includes(runOf(x)?.s);
   const rows = upView().rows.filter(r => want.has(r.id) && !busy(r.id)).map(r => sure && r.kind === 'ask' ? { ...r, news: r.asks, to: uniq(r.asks.map(e => e.target.version)).join(' / ') } : r).filter(r => r.news.length);
   if (!rows.length) return;
-  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: () => control('all', 'stop') }); return; }
+  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
   UP.prep = true; upDraw();
   let deps = [];
   try {
@@ -250,7 +250,7 @@ async function sureUpdate(id) {
   const r = rowOf(id); if (!r?.asks.length) return;
   const e = r.asks[0], v = uniq(r.asks.map(x => x.target.version)).join(' / ');
   if (e.ask.why === 'file') { openLink(r.its[0], r.its[0].links.find(l => String(l.id) === r.id), { newFile: true }); return; }
-  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: () => control('all', 'stop') }); return; }
+  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
   const back = r.from === '版本不明' ? '原来的压缩包' : r.from;
   if (!await ask({ title: `更新 ${r.name} 到 ${v}？`, text: `作者没有写 ${v} 适配哪个 SPT 版本。下载后会先看压缩包里写的版本，发现不适配就不安装。装上后有问题，可以在压缩包里换回 ${back}。`, ok: '下载并更新' })) return;
   if (UP.dlg) UP.tab = 'new';

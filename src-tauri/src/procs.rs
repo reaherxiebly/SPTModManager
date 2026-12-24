@@ -239,11 +239,13 @@ pub fn scan_processes() -> AppResult<Scan> {
 }
 
 /// 按配置目录归类进程；只保留可核验（PID/路径/创建时间齐全）的项。
+/// `server_only`：这台电脑只当服务器，`main_path` 里的客户端是 Headless，不是玩家的游戏。
 pub fn classify(
     rows: &[ProcRow],
     main_path: &str,
     headless_path: &str,
     server_target_path: &str,
+    server_only: bool,
 ) -> AppResult<Vec<Classified>> {
     let main = win_key(main_path);
     let head = win_key(headless_path);
@@ -281,7 +283,10 @@ pub fn classify(
             }
         }
     };
-    add(&main, "EscapeFromTarkov.exe", "game");
+    add(&main, "EscapeFromTarkov.exe", if server_only { "headlessClient" } else { "game" });
+    if server_only {
+        add(&main, "FikaHeadlessManager.exe", "headlessManager");
+    }
     for sub in ["SPT_Runtime", "SPT"] {
         let main_server = if main == active { "server" } else { "inactiveServer" };
         let head_server = if head == active { "server" } else { "inactiveServer" };
@@ -513,4 +518,28 @@ pub fn pid_running(pid: u32) -> bool {
 
 pub fn identity(row: &Classified) -> String {
     format!("{}:{}:{}", row.pid, row.start_ticks, win_key(&row.exe))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(rows: &[&str], main: &str, head: &str, target: &str, server_only: bool) -> Vec<String> {
+        let rows: Vec<ProcRow> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, exe)| ProcRow { pid: i as u32 + 1, parent_pid: 0, exe: exe.to_string(), start_ticks: "1".into(), suspended: false })
+            .collect();
+        classify(&rows, main, head, target, server_only).unwrap().into_iter().map(|p| p.kind).collect()
+    }
+
+    #[test]
+    fn a_server_only_directory_runs_headless_not_the_game() {
+        let exes = [r"D:\NoSuch\SPT_Runtime\SPT.Server.exe", r"D:\NoSuch\FikaHeadlessManager.exe", r"D:\NoSuch\EscapeFromTarkov.exe"];
+        let dir = r"D:\NoSuch";
+        assert_eq!(kinds(&exes, dir, "", dir, true), ["server", "headlessManager", "headlessClient"]);
+        // 平时同一个目录里的客户端是玩家的游戏
+        assert_eq!(kinds(&exes, dir, "", dir, false), ["server", "game"]);
+        assert_eq!(kinds(&exes, r"D:\Play", dir, dir, false), ["server", "headlessManager", "headlessClient"]);
+    }
 }

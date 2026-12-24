@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 
 /// 每个端保留的备份份数
 pub const KEEP: usize = 10;
-const META: &str = "backup.json";
+pub const META: &str = "backup.json";
 const SERVER_EXE: &str = "SPT.Server.exe";
 
 /// 备份和恢复不能交错：备份不会拍到恢复了一半的档案，清理旧备份也不会删掉正在恢复的那份

@@ -312,3 +312,5 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .rd-1a,.rd-1b{animation:sld1 var(--t3) var(--e)}.rd-1b{animation-name:sld1b}.rd-2a,.rd-2b{animation:sld2 var(--t3) var(--e)}.rd-2b{animation-name:sld2b}@keyframes sld1{from{opacity:0;transform:translateX(-10px)}}@keyframes sld1b{from{opacity:0;transform:translateX(-10px)}}@keyframes sld2{from{opacity:0;transform:translateX(10px)}}@keyframes sld2b{from{opacity:0;transform:translateX(10px)}}
 .rdb{display:grid;gap:20px}
 @media (max-width:1300px){.rkh{padding:16px;gap:4px 16px}.rkc>div{padding:8px 6px 8px 14px}.rkc b{font-size:18px}.rkt b{font-size:19px}.rkn b{font-size:19px}.rkr{padding:12px 16px 14px}.rkl dl{gap:14px}}
+/* 服务端在别的电脑上：地址和连接结果 */
+.fld.no{border-color:var(--bad)}.farf{align-items:flex-end}.opt.farf>.fl{flex:1 1 320px;max-width:460px}.farf>.btn{flex:none}.farf:has(+.farr){border-bottom:0;padding-bottom:9px}.opt.farr{min-height:47px;padding-top:0}

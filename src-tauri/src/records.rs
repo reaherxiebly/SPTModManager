@@ -1009,8 +1009,8 @@ impl Records {
             crate::applog::info("records", note);
         }
         let list = sides(config, detected, active);
-        let game = PathBuf::from(&config.main_path);
-        let session = tokio::task::spawn_blocking(move || save_owner::last_session(&game)).await.unwrap_or_default();
+        let owned = config.clone();
+        let session = tokio::task::spawn_blocking(move || save_owner::session(&owned)).await.unwrap_or_default();
         let legacy = detected.values().any(|d| d.legacy_spt) && list.is_empty();
         let mut inner = self.inner.lock().await;
         let mut profiles = Vec::new();

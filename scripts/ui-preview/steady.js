@@ -56,6 +56,7 @@
       const label = b => b.textContent.replace(/[\d\s]+/g, '');
       const steps = [...box().children].map((b, j) => [label(b), at(j)]);
       if (steps.some(s => s[0] === '侧边')) continue; // 切导航位置，整个界面本来就要挪
+      if (steps.some(s => s[0] === '只当服务器')) continue; // 会先弹出选目录的窗口，流程在 flow.js 的 T.srvset
       // 筛选升级检查的结果时，剩下的行本来就要往上挪
       await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : o);
       await at(Math.max(0, first))(); await calm();

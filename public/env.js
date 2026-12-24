@@ -16,7 +16,7 @@ async function loadPrepCatalog(refresh = false, card = '') {
 /** 上次读到的组件名和说明：这次还没读完时先把行占好 */
 const prepSeen = () => { try { return JSON.parse(store.get('spt-mm.prepRows', '[]')); } catch { return []; } };
 const prepItems = card => (PREP.data?.items || prepSeen()).filter(x => !PREP_HIDDEN.has(x.id) && (card === 'fika' ? x.category === 'fika' : x.category !== 'fika'));
-function prepTargetsFor(item) { return HEADLESS_ONLY.has(item.id) ? (hasFika() ? ['headless'] : []) : selectedTargets(); }
+function prepTargetsFor(item) { return HEADLESS_ONLY.has(item.id) ? (srvOnly() || hasFika() ? [hlEnd()] : []) : selectedTargets(); }
 /** 依次处理勾选的组件：install=true 下载并安装（安装器类下载后运行），false 只下载 */
 async function runPrep(card, install) {
   if (PREP.busy || !PREP.data) return;
@@ -62,11 +62,11 @@ function prepTable(card) {
   const n = items.filter(x => PREP.pick.has(x.id)).length, on = PREP.busy === card, busy = on || ld, off = attr('disabled', !n || !!PREP.busy || ld);
   const rows = items.map(x => {
     const local = x.localStatus || '未安装', done = local !== '未下载' && local !== '未安装';
-    const where = HEADLESS_ONLY.has(x.id) ? '只装到 Fika 端' : x.id === 'fika-installer' ? '下载到 Fika 端（没有时为主端）目录后运行' : x.kind === 'exe' ? '下载后直接运行' : '';
+    const where = HEADLESS_ONLY.has(x.id) ? (srvOnly() ? '' : '只装到 Fika 端') : x.id === 'fika-installer' ? (srvOnly() ? '下载到服务器目录后运行' : '下载到 Fika 端（没有时为主端）目录后运行') : x.kind === 'exe' ? '下载后直接运行' : '';
     return `<tr data-key="${esc(x.id)}" data-act="prep-row" data-id="${esc(x.id)}" class="${PREP.pick.has(x.id) ? 'cur' : ''}"><td>${tick(PREP.pick.has(x.id), 'prep-pick', ` data-id="${esc(x.id)}"`, '选择 ' + x.name, { dis: busy })}</td><th scope="row" class="wr">${x.name ? `<b>${esc(x.name)}</b>` : ph(24)} <span class="dim">${esc(x.description || '')}${where ? '。' + esc(where) : ''}</span></th><td class="num">${ld ? ph() : esc(x.remote?.version || '—')}</td><td>${ld ? `<span style="visibility:hidden" aria-hidden="true">${done ? ic('chk') : ''}${esc(x.name ? local : '')}</span>` : done ? `<span class="good">${ic('chk')}${esc(local)}</span>` : `<span class="dim">${esc(local)}</span>`}</td><td class="r num">${x.remote?.size ? fmtSize(x.remote.size) : ''}</td></tr>`;
   }).join('');
   return `<div class="tw"><table class="t pick"><thead><tr><th scope="col" style="width:4%"><br></th><th scope="col" style="width:52%">组件</th><th scope="col" style="width:13%">最新版本</th><th scope="col" style="width:20%">本地</th><th scope="col" class="r" style="width:11%">大小</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">暂时没有可用的组件</td></tr>'}</tbody></table></div>
-  ${card === 'fika' && !hasFika() ? '<p class="dim" style="padding:10px 16px 0;font-size:12.5px">还没有 Fika 端：Fika 服务端和客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里。</p>' : ''}
+  ${card === 'fika' && !hasFika() && !srvOnly() ? '<p class="dim" style="padding:10px 16px 0;font-size:12.5px">还没有 Fika 端：Fika 服务端和客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里。</p>' : ''}
   <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${off}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${off}>${on ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
   ${PREP.prog[card] ? `<pre class="prog" style="margin:0 16px 14px">${esc(PREP.prog[card])}</pre>` : ''}`;
 }
@@ -246,13 +246,13 @@ on('hc-disable', async el => {
   } catch (e) { log('禁用失败：' + e.message, 'err'); }
   checkHeadless();
 });
-on('fk-browse', async () => { const p = await pickFolder({ title: '选择 Fika 端目录', start: D.state?.headlessPath || '', hint: '运行 Fika 服务端和 Headless 的第二个游戏目录' }); if (p) await saveConfig({ headlessPath: p }, '已设置 Fika 端：' + p); });
+on('fk-browse', async () => { const p = await pickGameDir({ title: '选择 Fika 端目录', start: D.state?.headlessPath || '', hint: '运行 Fika 服务端和 Headless 的第二个游戏目录' }); if (p) await saveConfig({ headlessPath: p }, '已设置 Fika 端：' + p); });
 on('fk-off', async () => { if (await ask({ title: '不再使用 Fika 端？', text: '只是不再管理这个目录，不会删除任何文件。之后只管理主端。', ok: '不再使用' })) await saveConfig({ headlessPath: '', headlessEnabled: false }, '已清除 Fika 端目录，之后只管理主端'); });
 ACT['FKX.exit'] = () => saveConfig({ headlessOnGameExit: U.FKX.exit }, '已更新游戏退出后的 Headless 处理方式');
 R.fika = function renderFika() {
   const el = $('#scr-fika');
   if (!D.state) return;
-  const F = hasFika(), d = detected('headless'), h = FK.health;
+  const S = srvOnly(), far = farOn(), F = hasFika(), d = detected(hlEnd()), h = FK.health, hl = S ? hasHl() : F && !far;
   U.FKX = { exit: D.state.headlessOnGameExit || 'stop' };
   let hc;
   if (FK.hb) hc = '<div class="opt"><span class="spin dim"></span><div class="dim">正在检查启动文件、配置和日志</div></div>';
@@ -266,19 +266,20 @@ R.fika = function renderFika() {
   }
   const hn = !h || h.error ? '' : (h.issues.length + h.checks.length) ? `<span class="warn">${h.issues.length + h.checks.length} 项需要处理</span>` : h.status === 'connected' ? '<span class="ok">正常</span>' : '';
   const hlInst = !!d?.isHeadless;
-  morph(el, `<header class="head"><h1>联机</h1><span class="dim">用 Fika 和朋友一起玩。只玩单机可以跳过这一页。</span><div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.project-fika.com/">Fika 文档${ic('ext', 'width:13px;height:13px')}</button></div></header>
+  morph(el, `<header class="head"><h1>联机</h1>${S ? '' : '<span class="dim">用 Fika 和朋友一起玩。只玩单机可以跳过这一页。</span>'}<div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.project-fika.com/">Fika 文档${ic('ext', 'width:13px;height:13px')}</button></div></header>
   <div class="view"><div style="max-width:1080px">
-  ${F ? `<section class="pan ln" aria-label="Fika 端目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>Fika 端</h2><span class="mono wrap">${esc(D.state.headlessPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="fk-browse">更改目录…</button><button type="button" class="btn" data-act="fk-create">从主端创建…</button><button type="button" class="btn gho" data-act="fk-off">不再使用</button></section>`
+  ${S ? `<section class="pan ln" aria-label="服务器目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>这台电脑只当服务器</h2><span class="mono wrap">${esc(D.state.mainPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="srv-pick">更改目录…</button><button type="button" class="btn gho" data-act="srv-off">也在这台电脑上玩…</button></section>${addressPanel()}` : farPanel() + (hosting() ? addressPanel() : '')}
+  ${S || far ? '' : F ? `<section class="pan ln" aria-label="Fika 端目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>Fika 端</h2><span class="mono wrap">${esc(D.state.headlessPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="fk-browse">更改目录…</button><button type="button" class="btn" data-act="fk-create">从主端创建…</button><button type="button" class="btn gho" data-act="fk-off">不再使用</button></section>`
     : `<section class="pan ln" aria-label="设置 Fika 端" style="margin-bottom:26px"><div style="flex:1 1 360px"><h2>还没有 Fika 端</h2><p class="dim">自己开服务器，或者用 Headless 分担运算时，才需要第二个游戏目录。只是加入朋友的服务器，装好下面的客户端插件就行。</p></div><button type="button" class="btn" data-act="fk-browse">选择现有目录…</button><button type="button" class="btn" data-act="fk-create"${attr('disabled', !hasMain())}>从主端创建…</button></section>`}
   <section aria-labelledby="h-comp"><div class="sec"><h2 id="h-comp">组件</h2><span class="dim">Project Fika 联机与 Headless 套件</span><button type="button" class="btn sm gho end" data-act="prep-refresh" data-card="fika"${attr('disabled', !!PREP.refreshing)}>${PREP.refreshing === 'fika' ? '<span class="spin"></span>' : ''}检查最新版本</button></div><div class="pan">${prepTable('fika')}</div></section>
-  ${F ? `<div class="two" style="margin-top:26px">
+  ${hl ? `<div class="two" style="margin-top:26px">
   <section aria-labelledby="h-run"><div class="sec"><h2 id="h-run">Headless 运行</h2></div><div class="pan">
-  <div class="opt"><div><b>随游戏一起启动</b><small>${hlInst || D.state.headlessEnabled ? '服务端就绪后自动启动，和「启动」页的开关是同一个' : 'Fika 端没有检测到 Headless，先在上面安装'}</small></div>${sw(String(!!D.state.headlessEnabled), 'hl-toggle', '随游戏一起启动 Headless', '', { dis: !hlInst && !D.state.headlessEnabled })}</div>
-  <div class="opt"><div><b>退出游戏后</b><small>约 5 秒后处理，当前服务端保持运行</small></div>${sel('FKX.exit', [['stop', '停止 Headless'], ['none', '保持 Headless 运行']], U.FKX.exit, '退出游戏后', '')}</div></div></section>
+  <div class="opt"><div><b>${S ? '随服务端一起启动' : '随游戏一起启动'}</b><small>${hlInst || D.state.headlessEnabled ? '服务端就绪后自动启动，和「启动」页的开关是同一个' : 'Fika 端没有检测到 Headless，先在上面安装'}</small></div>${sw(String(!!D.state.headlessEnabled), 'hl-toggle', S ? '随服务端一起启动 Headless' : '随游戏一起启动 Headless', '', { dis: !hlInst && !D.state.headlessEnabled })}</div>
+  ${S ? '' : `<div class="opt"><div><b>退出游戏后</b><small>约 5 秒后处理，当前服务端保持运行。有朋友连着时，等他们离开再停止</small></div>${sel('FKX.exit', [['stop', '停止 Headless'], ['none', '保持 Headless 运行']], U.FKX.exit, '退出游戏后', '')}</div>`}</div></section>
   <section aria-labelledby="h-chk"><div class="sec"><h2 id="h-chk">健康检查</h2>${hn}<button type="button" class="btn sm gho end" data-act="hc-run"${attr('disabled', FK.hb)}>${FK.hb ? '<span class="spin"></span>' : ''}${h ? '重新检查' : '检查'}</button></div><div class="pan">${hc}</div></section></div>` : ''}
   </div></div>`);
 };
-ENTER.fika = () => { if (!PREP.data) loadPrepCatalog(); };
+ENTER.fika = () => { if (!PREP.data) loadPrepCatalog(); if (!farOn()) loadAddresses(); };
 
 // ---------------- 从主端创建 Fika 端 ----------------
 on('fk-create', () => {
@@ -300,7 +301,7 @@ on('fk-create', () => {
 });
 on('cr-path', el => { const d = topDlg(); d.C.path = el.value; const b = d.box.querySelector('[data-act="cr-go"]'); if (b) b.disabled = !el.value.trim(); });
 on('cr-mode', el => { topDlg().C.mode = el.dataset.v; });
-on('cr-browse', async () => { const d = topDlg(); const p = await pickFolder({ title: '选择一个空文件夹放 Fika 端' }); if (p) { d.C.path = p; drawDlg(d); } });
+on('cr-browse', async () => { const d = topDlg(); const p = await pickGameDir({ title: '选择一个空文件夹放 Fika 端' }); if (p) { d.C.path = p; drawDlg(d); } });
 on('cr-go', async () => {
   const d = topDlg(), C = d.C, target = C.path.trim();
   if (!target) return;
@@ -366,7 +367,7 @@ on('su-pk', el => { SU.pk = el.dataset.v; discardSetup(); rerender('setup'); });
 ACT['SUX.rs'] = () => { SU.rs = U.SUX.rs; if (!relList().some(x => x.version === SU.rv)) SU.rv = relList()[0]?.version || ''; rerender('setup'); loadRuntimes(); };
 ACT['SUX.rv'] = () => { SU.rv = U.SUX.rv; SU.notes = false; rerender('setup'); loadRuntimes(); };
 on('su-txt', el => { SU[el.dataset.k] = el.value; if (SU.plan) { discardSetup(); rerender('setup'); } });
-on('su-browse', async el => { const p = await pickFolder({ title: el.dataset.k === 'dst' ? '选择一个空文件夹安装 SPT' : '选择游戏文件夹' }); if (p) { SU[el.dataset.k] = p; await discardSetup(); rerender('setup'); } });
+on('su-browse', async el => { const p = await (el.dataset.k === 'dst' ? pickGameDir : pickFolder)({ title: el.dataset.k === 'dst' ? '选择一个空文件夹安装 SPT' : '选择游戏文件夹' }); if (p) { SU[el.dataset.k] = p; await discardSetup(); rerender('setup'); } });
 on('su-file', async el => { try { const r = await post('/api/pick-archive', {}); if (r.path) { SU[el.dataset.k] = r.path; await discardSetup(); rerender('setup'); } } catch (e) { log(e.message, 'err'); } });
 on('su-refresh', () => loadReleases(true));
 on('su-notes', () => { SU.notes = !SU.notes; rerender('setup'); });
@@ -386,10 +387,10 @@ on('su-runtime', async el => {
   finally { SU.busy = ''; rerender('setup'); }
 });
 async function afterSptInstalled(r) {
-  SU.preview = r.mainSet ? `SPT 已安装到 ${r.target}，并已设为主端${r.previousMain ? `（原主端 ${r.previousMain} 的文件保持不变）` : ''}。` : `文件已安装到 ${r.target}，但没有识别到 SPT 服务端，没有设为主端。请在「设置 → 目录」里检查。`;
+  SU.preview = r.mainSet ? `SPT 已安装到 ${r.target}，并已设为${SIDE.main}${r.previousMain ? `（原来的 ${r.previousMain} 里的文件保持不变）` : ''}。` : `文件已安装到 ${r.target}，但没有识别到 SPT 服务端，没有设为主端。请在「设置 → 目录」里检查。`;
   await loadState();
-  log(r.mainSet ? `SPT 安装完成，已设为主端：${r.target}` : `SPT 文件已安装到 ${r.target}，没有设为主端`, r.mainSet ? 'ok' : 'warn');
-  if (r.mainSet) toast('SPT 已装好并设为主端', { act: '去启动', run: () => go('launch') });
+  log(r.mainSet ? `SPT 安装完成，已设为${SIDE.main}：${r.target}` : `SPT 文件已安装到 ${r.target}，没有设为主端`, r.mainSet ? 'ok' : 'warn');
+  if (r.mainSet) toast(`SPT 已装好并设为${SIDE.main}`, { act: '去启动', run: () => go('launch') });
 }
 on('su-installer', async el => {
   if (SU.busy) return;
@@ -452,10 +453,10 @@ async function findSpt({ auto = false } = {}) {
   } catch (e) { SU.findErr = e.message; log('查找本机 SPT 失败：' + e.message, 'err', { quiet: true }); }
   finally { SU.finding = false; rerender('setup'); }
 }
-async function adoptMain(path, auto) { await saveConfig({ mainPath: path }, auto ? `已自动把刚安装的 SPT 设为主端：${path}` : `已设为主端：${path}`); rerender('setup'); }
+async function adoptMain(path, auto) { await saveConfig({ mainPath: path }, auto ? `已自动把刚安装的 SPT 设为${SIDE.main}：${path}` : `已设为${SIDE.main}：${path}`); rerender('setup'); }
 on('su-find', () => findSpt());
 on('su-adopt', el => adoptMain(el.dataset.p, false));
-on('su-pick-main', async () => { const p = await pickFolder({ title: '选择装有 SPT 的游戏目录', start: D.state?.mainPath || '' }); if (p) await adoptMain(p, false); });
+on('su-pick-main', async () => { const p = await pickGameDir({ title: '选择装有 SPT 的游戏目录', start: D.state?.mainPath || '' }); if (p) await adoptMain(p, false); });
 // 官方安装器运行期间：回到窗口时、以及每 30 秒找一次刚装好的 SPT（最长 1 小时）
 const installerWatch = () => SU.launchedAt && Date.now() - SU.launchedAt < 3600000 && !(SU.found || []).some(x => !x.legacy && isFresh(x) && pathKey(x.path) === pathKey(D.state?.mainPath));
 window.addEventListener('focus', () => { if (installerWatch()) findSpt({ auto: true }); });
@@ -478,7 +479,7 @@ R.setup = function renderSetup() {
   const way = (v, title, sub, extra, body) => `<div class="way${SU.way === v ? ' open' : ''}"><label><input type="radio" class="ck r" name="way"${attr('checked', SU.way === v)} data-change="su-way" data-v="${v}"><span><b>${title}</b><small>${sub}</small></span><span class="dim">${extra}</span></label>${fold(SU.way === v, `<div class="wb">${body}</div>`)}</div>`;
   const found = (SU.found || []).filter(x => !x.legacy), legacy = (SU.found || []).filter(x => x.legacy);
   const newest = newestStable();
-  morph(el, `<header class="head"><h1>安装 SPT</h1><span class="dim">装好后会自动设为主端，就可以启动游戏和管理模组</span><div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide">官方安装指南${ic('ext', 'width:13px;height:13px')}</button></div></header>
+  morph(el, `<header class="head"><h1>安装 SPT</h1><span class="dim">装好后会自动设为${SIDE.main}，就可以启动${srvOnly() ? '服务端' : '游戏'}和管理模组</span><div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide">官方安装指南${ic('ext', 'width:13px;height:13px')}</button></div></header>
   <div class="view">
   ${setupTop()}
   <section class="st now"><span class="n" aria-hidden="true">1</span><div><div class="sec"><h2>准备</h2>${t ? `<span class="dim">按 SPT ${esc(t.version)} 检查</span>` : ''}<button type="button" class="lnk end dim" data-act="su-reqs">各版本需要什么</button></div><ul class="pan need">
@@ -499,7 +500,7 @@ R.setup = function renderSetup() {
     ${SU.pk === 'online' ? `<div class="row" style="gap:8px"><button type="button" class="btn pri" data-act="su-auto" data-install="1"${attr('disabled', need || !SU.rv || !!SU.busy)}>${SU.busy === 'auto' ? '<span class="spin"></span>' : ''}下载 SPT 并安装</button><button type="button" class="btn gho" data-act="su-auto" data-install="0"${attr('disabled', !SU.rv || !!SU.busy)}>${SU.busy === 'dl' ? '<span class="spin"></span>' : ''}仅下载发布包</button>${need ? '<span class="dim">先选好游戏来源和安装位置</span>' : ''}</div>`
       : `<div class="row" style="gap:8px"><button type="button" class="btn${SU.plan ? '' : ' pri'}" data-act="su-check"${attr('disabled', need || !!SU.busy)}>${SU.busy === 'chk' ? '<span class="spin"></span>' : ''}检查并预览</button>${SU.plan ? `<button type="button" class="btn pri" data-act="su-install"${attr('disabled', !!SU.busy)}>${SU.busy === 'install' ? '<span class="spin"></span>' : ''}确认安装</button><button type="button" class="btn gho" data-act="su-discard"${attr('disabled', !!SU.busy)}>取消</button>` : ''}</div>`}`)}
   ${way('have', '已经装好了', '在本机查找 SPT，或手动选择目录', '', `<div class="row" style="gap:8px"><button type="button" class="btn" data-act="su-find"${attr('disabled', SU.finding)}>${SU.finding ? '<span class="spin"></span>' : ''}在本机查找</button><button type="button" class="btn gho" data-act="su-pick-main">手动选择目录…</button><span class="dim">${SU.found ? (found.length ? `找到 ${found.length} 个` : '没有找到') : ''}</span></div>
-    ${found.length ? `<ul class="pan">${found.map(x => { const cur = pathKey(x.path) === pathKey(D.state?.mainPath), fk = pathKey(x.path) === pathKey(D.state?.headlessPath); return `<li class="opt" style="padding:9px 14px" data-key="${esc(x.path)}"><div><span class="mono">${esc(x.path)}</span> <span class="dim">${x.sptVersion ? '· SPT <span class="num">' + esc(x.sptVersion) + '</span>' : ''}${x.isFika ? ' · Fika' : ''}${x.isHeadless ? ' · Headless' : ''}</span> ${buildTag(x)}${isFresh(x) ? ' <span class="tag ok">刚安装</span>' : ''}</div>${cur ? '<span class="dim">当前主端</span>' : fk ? '<span class="dim">已是 Fika 端</span>' : `<button type="button" class="btn sm" data-act="su-adopt" data-p="${esc(x.path)}">设为主端</button>`}</li>`; }).join('')}</ul>` : SU.found && !SU.finding ? '<p class="dim">在各磁盘根目录、Games / SPT 等文件夹和桌面、下载、文档里都没有找到装有 SPT 4.x 或 5.0 的游戏目录。装在别处时点「手动选择目录」。</p>' : ''}
+    ${found.length ? `<ul class="pan">${found.map(x => { const cur = pathKey(x.path) === pathKey(D.state?.mainPath), fk = pathKey(x.path) === pathKey(D.state?.headlessPath); return `<li class="opt" style="padding:9px 14px" data-key="${esc(x.path)}"><div><span class="mono">${esc(x.path)}</span> <span class="dim">${x.sptVersion ? '· SPT <span class="num">' + esc(x.sptVersion) + '</span>' : ''}${x.isFika ? ' · Fika' : ''}${x.isHeadless ? ' · Headless' : ''}</span> ${buildTag(x)}${isFresh(x) ? ' <span class="tag ok">刚安装</span>' : ''}</div>${cur ? `<span class="dim">当前${SIDE.main}</span>` : fk ? '<span class="dim">已是 Fika 端</span>' : `<button type="button" class="btn sm" data-act="su-adopt" data-p="${esc(x.path)}">设为${SIDE.main}</button>`}</li>`; }).join('')}</ul>` : SU.found && !SU.finding ? '<p class="dim">在各磁盘根目录、Games / SPT 等文件夹和桌面、下载、文档里都没有找到装有 SPT 4.x 或 5.0 的游戏目录。装在别处时点「手动选择目录」。</p>' : ''}
     ${legacy.length ? `<p class="dim" style="font-size:12.5px">另有 ${legacy.length} 个 SPT 3.x 旧版目录（${esc(legacy.map(x => x.path).join('、'))}）：本管理器只支持 SPT 4.0 及以上。</p>` : ''}`)}
   </div>
   ${SU.preview ? `<div class="note info" style="margin-top:10px">${ic('info')}<div><p>${esc(SU.preview)}</p></div>${hasMain() ? '<button type="button" class="btn sm" data-act="go" data-go="launch">去启动</button>' : ''}</div>` : ''}
@@ -512,11 +513,13 @@ ENTER.setup = opts => { if (opts?.method) SU.way = { existing: 'have', manual: '
 
 // ---------------- 设置 ----------------
 const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc: 'dir' };
+/** 只当服务器的电脑上不玩游戏，没有「画面」 */
+const tocNow = () => TOC.filter(([k]) => k !== 'gfx' || !srvOnly());
 const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['upd', '模组更新'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['ai', 'AI'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
 on('set-dir', async el => {
   const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录' }[k];
-  const p = await pickFolder({ title, start: D.state?.[k] || '' });
+  const p = await pickGameDir({ title, start: D.state?.[k] || '' });
   if (p) await saveConfig({ [k]: p }, '路径已保存：' + p);
 });
 ACT['SEX.disp'] = () => { const v = U.SEX.disp, label = { '': '跟随游戏内设置', fullscreen: '独占全屏', borderless: '无边框窗口化', windowed: '窗口化' }[v]; saveConfig({ displayMode: v }, v ? `显示模式已设为「${label}」，下次启动主端生效` : '显示模式已改为跟随游戏内设置'); };
@@ -545,7 +548,7 @@ on('log-dir', async () => { try { const r = await post('/api/logs/open-dir', {})
 on('look', el => setLook(el.dataset.k, el.dataset.v));
 // 档案备份：装、卸服务端模组前自动备份，这里列出并恢复
 const BAK = { main: null, headless: null, err: {}, busy: false };
-const bakLabel = p => (p === 'headless' ? 'Fika 端' : '主端');
+const bakLabel = sideLabel;
 async function loadBackups() {
   for (const p of ['main', ...(hasFika() ? ['headless'] : [])]) {
     try { BAK[p] = await api('/api/profile-backups?project=' + p); BAK.err[p] = ''; }
@@ -600,21 +603,22 @@ R.set = function renderSet() {
   const lookSeg = (k, items) => `<div class="seg" data-ind role="group">${items.map(([v, t]) => `<button type="button" data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${Look[k] === v}">${t}</button>`).join('')}</div>`;
   const cur = d.m?.sptVersion;
   morph(el, `<header class="head"><h1>设置</h1></header>
-  <div class="view" id="setView"><div class="set"><nav class="toc" aria-label="设置分区">${TOC.map(([v, t]) => `<button type="button" data-act="set-toc" data-v="${v}"${SE.toc === v ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav><div>
+  <div class="view" id="setView"><div class="set"><nav class="toc" aria-label="设置分区">${tocNow().map(([v, t]) => `<button type="button" data-act="set-toc" data-v="${v}"${SE.toc === v ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav><div>
   <section id="set-dir" aria-labelledby="h-dir"><h2 id="h-dir">目录</h2><div class="pan">
-  <div class="opt"><div><b>主端</b><small>游戏和启动器从这里运行。${d.m?.sptVersion ? 'SPT <span class="num">' + esc(d.m.sptVersion) + '</span>' : s.mainPath ? '<span class="bad">目录无效</span>' : ''} ${buildTag(d.m)}</small></div><span class="mono wrap">${esc(s.mainPath || '未设置')}</span><button type="button" class="btn sm" data-act="set-dir" data-k="mainPath">更改…</button></div>
-  ${F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off">清除</button></div>`
+  <div class="opt"><div><b>这台电脑用来</b><small>${srvOnly() ? '只管理服务端和 Headless，不出现启动器和游戏' : '不在这台电脑上玩、只给大家开服务器时，选「只当服务器」'}</small></div>${seg([['play', '玩游戏'], ['srv', '只当服务器']], srvOnly() ? 'srv' : 'play', 'role')}</div>
+  <div class="opt"><div><b>${sideLabel('main')}</b><small>${!srvOnly() ? '游戏和启动器从这里运行' : hasHl() ? '服务端和 Headless 从这里运行' : '服务端从这里运行'}。${d.m?.sptVersion ? 'SPT <span class="num">' + esc(d.m.sptVersion) + '</span>' : s.mainPath ? '<span class="bad">目录无效</span>' : ''} ${buildTag(d.m)}</small></div><span class="mono wrap">${esc(s.mainPath || '未设置')}</span><button type="button" class="btn sm" ${srvOnly() ? 'data-act="srv-pick"' : 'data-act="set-dir" data-k="mainPath"'}>更改…</button></div>
+  ${srvOnly() ? '' : F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off">清除</button></div>`
     : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${newSpt() ? '<button type="button" class="btn sm" data-act="sg-open">查看新版…</button>' : ''}<button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
-  <div class="opt"><div><b>.NET 运行库</b><small>服务端和启动器需要</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good" data-key="${k}">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn" data-key="${k}">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim" data-key="wait">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
+  <div class="opt"><div><b>.NET 运行库</b><small>${srvOnly() ? '服务端需要' : '服务端和启动器需要'}</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good" data-key="${k}">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn" data-key="${k}">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim" data-key="wait">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
   <section id="set-upd" aria-labelledby="h-upd"><h2 id="h-upd">模组更新</h2><div class="pan">
   <div class="opt"><div><b>启动时检查模组更新</b><small>只检查已经关联 Forge 或 GitHub 的模组，<span class="num">6</span> 小时内检查过就不再联网</small></div>${sw(String(s.checkModUpdates !== false), 'upd-start', '启动时检查模组更新')}</div>
   <div class="opt"><div><b>自动更新</b><small>已关联 <span class="num">${lkd.length}</span> 个模组，其中 <span class="num">${lkd.filter(it => it.links.some(l => l.auto)).length}</span> 个检查到新版本后会自动装好</small></div><button type="button" class="btn sm" data-act="up-open" data-tab="ok">管理…</button></div></div></section>
   <section id="set-bak" aria-labelledby="h-bak"><h2 id="h-bak">档案备份</h2><div class="pan">${bakRow('main')}${F ? bakRow('headless') : ''}</div></section>
-  <section id="set-gfx" aria-labelledby="h-gfx"><h2 id="h-gfx">画面</h2><div class="pan">
+  ${srvOnly() ? '' : `<section id="set-gfx" aria-labelledby="h-gfx"><h2 id="h-gfx">画面</h2><div class="pan">
   <div class="opt"><div><b>显示模式</b><small>选择后立即写入，下次启动主端生效，优先于快照</small></div>${sel('SEX.disp', [['', '跟随游戏内设置'], ['fullscreen', '独占全屏'], ['borderless', '无边框窗口化'], ['windowed', '窗口化']], s.displayMode || '', '显示模式')}</div>
-  <div class="opt"><div><b>画面设置快照</b><small>退出游戏时自动保存画质、音量、语言等设置；${F ? '启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动' : '设置了 Fika 端时，启动主端前会自动恢复'}</small></div><span class="dim">${s.prefsSnapshot ? `已保存 <span class="num">${s.prefsSnapshot.keys}</span> 项` : '还没有快照'}</span><button type="button" class="btn sm" data-act="set-snap"${attr('disabled', SE.sb)}>${SE.sb ? '<span class="spin"></span>' : ''}立即保存</button></div></div></section>
+  <div class="opt"><div><b>画面设置快照</b><small>退出游戏时自动保存画质、音量、语言等设置；${F ? '启动主端前自动恢复，撤销 Headless 端对全屏和分辨率的改动' : '设置了 Fika 端时，启动主端前会自动恢复'}</small></div><span class="dim">${s.prefsSnapshot ? `已保存 <span class="num">${s.prefsSnapshot.keys}</span> 项` : '还没有快照'}</span><button type="button" class="btn sm" data-act="set-snap"${attr('disabled', SE.sb)}>${SE.sb ? '<span class="spin"></span>' : ''}立即保存</button></div></div></section>`}
   <section id="set-net" aria-labelledby="h-net"><h2 id="h-net">网络与下载</h2><div class="pan">
   <div class="opt"><div><b>下载代理</b><small>留空跟随系统；direct 为直连。填加速器的 HTTP 端口，例如 127.0.0.1:7890，不支持 SOCKS</small></div><input type="text" class="fld mono" style="width:320px" placeholder="127.0.0.1:7890" aria-label="下载代理" spellcheck="false" data-bind="SEX.px" data-input="net-in" data-k="px" value="${esc(SE.px ?? s.downloadProxy ?? '')}"></div>
   <div class="opt"><div><b>GitHub 镜像</b><small>第三方提供，只在直连 GitHub 失败后使用。不确定时留空</small></div><input type="text" class="fld mono" style="width:320px" placeholder="https://镜像域名/" aria-label="GitHub 镜像" spellcheck="false" data-bind="SEX.mi" data-input="net-in" data-k="mi" value="${esc(SE.mi ?? s.githubMirror ?? '')}"></div>
@@ -634,7 +638,7 @@ R.set = function renderSet() {
     v.addEventListener('scroll', () => {
       if (Date.now() - (SE.lock || 0) < 700) return;
       let curS = TOC[0][0];
-      for (const [k] of TOC) { const s = $('#set-' + k); if (s && s.offsetTop - v.offsetTop - 40 <= v.scrollTop) curS = k; }
+      for (const [k] of tocNow()) { const s = $('#set-' + k); if (s && s.offsetTop - v.offsetTop - 40 <= v.scrollTop) curS = k; }
       if (v.scrollTop + v.clientHeight >= v.scrollHeight - 4) curS = TOC.at(-1)[0];
       if (curS !== SE.toc) { SE.toc = curS; rerender('set'); }
     });

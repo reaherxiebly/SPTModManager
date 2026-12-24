@@ -1,4 +1,7 @@
 //! 配置读写：固定两端（main / headless），含旧版 projects[] 迁移。
+//!
+//! 这台电脑只当服务器时（`server_only`）只有一个目录，放在 `main_path` 里：服务端和 Headless 都从那里运行，
+//! 界面上叫「服务器」，没有启动器和游戏。
 
 use crate::error::AppResult;
 use crate::paths::Paths;
@@ -34,6 +37,15 @@ pub struct Config {
     /// 启动时检查已关联 Forge 的模组有没有新版本。
     #[serde(rename = "checkModUpdates", default = "default_true")]
     pub check_mod_updates: bool,
+    /// 这台电脑只当服务器，不在上面玩：`main_path` 是服务器目录，没有 Fika 端。
+    #[serde(rename = "serverOnly", default)]
+    pub server_only: bool,
+    /// 启动游戏时连别的电脑上的服务端，不在本机启动。
+    #[serde(rename = "remoteServer", default)]
+    pub remote_server: bool,
+    /// 那台服务端的地址（`主机:端口`）。关掉 `remote_server` 后仍留着，下次不用重填。
+    #[serde(rename = "remoteAddress", default)]
+    pub remote_address: String,
 }
 
 fn default_true() -> bool {
@@ -52,7 +64,17 @@ impl Default for Config {
             download_proxy: String::new(),
             github_mirror: String::new(),
             check_mod_updates: true,
+            server_only: false,
+            remote_server: false,
+            remote_address: String::new(),
         }
+    }
+}
+
+impl Config {
+    /// 正在连的别的电脑上的服务端；服务端在本机时为空
+    pub fn remote(&self) -> &str {
+        if self.remote_server { &self.remote_address } else { "" }
     }
 }
 
@@ -99,6 +121,7 @@ pub async fn load_config(paths: &Paths) -> Config {
                     download_proxy: String::new(),
                     github_mirror: String::new(),
                     check_mod_updates: true,
+                    ..Config::default()
                 }
             } else {
                 serde_json::from_value(value).unwrap_or_default()
@@ -117,7 +140,18 @@ pub async fn load_config(paths: &Paths) -> Config {
     }
     config.download_proxy = crate::download::normalize_proxy(&config.download_proxy).unwrap_or_default();
     config.github_mirror = crate::download::normalize_mirror(&config.github_mirror).unwrap_or_default();
+    config.remote_address = crate::remote::parse_address(&config.remote_address).unwrap_or_default();
+    settle_role(&mut config);
     config
+}
+
+/// 几个互斥的设置只留一个：只当服务器时没有 Fika 端，也不会去连别的服务端
+fn settle_role(config: &mut Config) {
+    config.server_only &= !config.main_path.is_empty();
+    if config.server_only {
+        config.headless_path.clear();
+        config.remote_server = false;
+    }
 }
 
 pub async fn save_config(paths: &Paths, config: &Config) -> AppResult<()> {
@@ -132,7 +166,7 @@ pub fn project_from_config(config: &Config, which: &str) -> Option<Project> {
     if which == "main" && !config.main_path.is_empty() {
         return Some(Project {
             id: "main".to_string(),
-            name: "主端".to_string(),
+            name: if config.server_only { "服务器" } else { "主端" }.to_string(),
             path: config.main_path.clone(),
             kind: "main".to_string(),
         });
@@ -165,6 +199,11 @@ pub fn require_project(config: &Config, which: &str) -> AppResult<Project> {
     })
 }
 
+/// Headless 从哪个目录运行：只当服务器时就是服务器目录，否则是 Fika 端。
+pub fn headless_host(config: &Config) -> AppResult<Project> {
+    require_project(config, if config.server_only { "main" } else { "headless" })
+}
+
 pub fn display_mode_value(config: &Config) -> Option<u32> {
     DISPLAY_MODES
         .iter()
@@ -177,5 +216,31 @@ pub fn other_which(which: &str) -> &'static str {
         "headless"
     } else {
         "main"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_only_computer_has_one_directory() {
+        let mut config = Config {
+            main_path: r"D:\SPT-Server".into(),
+            headless_path: r"D:\Fika".into(),
+            server_only: true,
+            remote_server: true,
+            remote_address: "192.168.1.20:6969".into(),
+            ..Default::default()
+        };
+        settle_role(&mut config);
+        assert_eq!((config.headless_path.as_str(), config.remote()), ("", ""));
+        assert_eq!(list_projects(&config).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["服务器"]);
+        assert_eq!(headless_host(&config).unwrap().path, r"D:\SPT-Server");
+        // 目录没设好就不算只当服务器，否则首次使用的界面出不来
+        config.main_path.clear();
+        settle_role(&mut config);
+        assert!(!config.server_only);
+        assert!(headless_host(&config).is_err());
     }
 }

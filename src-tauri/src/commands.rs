@@ -81,6 +81,9 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "downloadProxy": config.download_proxy,
         "githubMirror": config.github_mirror,
         "checkModUpdates": config.check_mod_updates,
+        "serverOnly": config.server_only,
+        "remoteServer": config.remote_server,
+        "remoteAddress": config.remote_address,
         "main": main.map(|d| json!({ "path": config.main_path, "detected": d })),
         "headless": headless.map(|d| json!({ "path": config.headless_path, "detected": d })),
         "recoveryNotices": state.recovery.take(),
@@ -96,6 +99,7 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
             return Err(AppError::new(format!("目录不存在: {}", path.display())));
         }
         if !value.is_empty() {
+            crate::remote::refuse_share(&path)?;
             let detected = detect_project(&path.to_string_lossy()).await;
             if let Some(problem) = crate::detect::game_dir_problem(&detected, "主端") {
                 return Err(AppError::new(problem));
@@ -109,6 +113,10 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
             return Err(AppError::new(format!("目录不存在: {}", path.display())));
         }
         if !value.is_empty() {
+            if config.server_only {
+                return Err(AppError::new("这台电脑只当服务器，只用一个目录，不需要 Fika 端"));
+            }
+            crate::remote::refuse_share(&path)?;
             let detected = detect_project(&path.to_string_lossy()).await;
             if let Some(problem) = crate::detect::game_dir_problem(&detected, "Fika 端") {
                 return Err(AppError::new(problem));
@@ -159,16 +167,26 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
     if let Some(value) = body.get("checkModUpdates").and_then(|v| v.as_bool()) {
         config.check_mod_updates = value;
     }
+    if let Some(value) = body.get("remoteAddress").and_then(|v| v.as_str()) {
+        config.remote_address = crate::remote::parse_address(value)?;
+    }
+    if let Some(value) = body.get("remoteServer").and_then(|v| v.as_bool()) {
+        if value && config.server_only {
+            return Err(AppError::new("这台电脑只当服务器，不连别的服务端"));
+        }
+        config.remote_server = value;
+    }
     save_config(&state.paths, &config).await?;
     state.net.apply(crate::download::settings_from_config(&config));
     crate::applog::info(
         "config",
         format!(
-            "已保存配置: main={} headless={} headlessEnabled={} displayMode={}",
+            "已保存配置: main={} headless={} headlessEnabled={} displayMode={} remoteServer={}",
             !config.main_path.is_empty(),
             !config.headless_path.is_empty(),
             config.headless_enabled,
-            config.display_mode
+            config.display_mode,
+            config.remote_server
         ),
     );
     if body.get("displayMode").is_some() && !config.display_mode.is_empty() {
@@ -179,6 +197,63 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         });
     }
     Ok(json!({ "ok": true }))
+}
+
+/// 选好的文件夹是不是在别的电脑上。`share` 是它的网络路径，在本机时为空。
+#[tauri::command]
+pub async fn check_game_folder(path: String) -> AppResult<Value> {
+    let share = tokio::task::spawn_blocking(move || crate::remote::share_of(&crate::util::normalize_path(Path::new(&path))))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?;
+    Ok(json!({ "share": share.unwrap_or_default() }))
+}
+
+/// 看看选的目录能不能当服务器，里面有什么。只读。
+#[tauri::command]
+pub async fn inspect_server_folder(path: String) -> AppResult<Value> {
+    Ok(crate::role::inspect(&path).await)
+}
+
+/// 换这台电脑的用途。`role`：server 只当服务器（`path` 是服务器目录）/ play 玩游戏（`path` 是主端）。
+#[tauri::command]
+pub async fn set_role(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let mut config = load_config(&state.paths).await;
+    let (role, path) = (text_of(&body, "role"), text_of(&body, "path"));
+    if path.is_empty() {
+        return Err(AppError::new("没有选目录"));
+    }
+    ensure_stopped(&state, &config, "再更改这台电脑的用途").await?;
+    match role {
+        "server" => crate::role::to_server(&state.paths, &mut config, path).await?,
+        "play" => crate::role::to_play(&state.paths, &mut config, path).await?,
+        _ => return Err(AppError::new("无效的用途")),
+    }
+    save_config(&state.paths, &config).await?;
+    crate::applog::info("config", format!("已更改这台电脑的用途: {}", crate::role::describe(&config)));
+    Ok(json!({ "ok": true }))
+}
+
+/// 试着连一下别的电脑上的服务端，顺便看版本是不是和主端一样。
+#[tauri::command]
+pub async fn remote_test(state: tauri::State<'_, AppState>, address: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let local = if config.main_path.is_empty() { String::new() } else { detect_project(&config.main_path).await.spt_version };
+    crate::remote::test(&address, &local).await
+}
+
+/// 朋友能用来连这台电脑的地址。
+#[tauri::command]
+pub async fn server_addresses(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (target, _) = runtime_context(&config).await;
+    let root = PathBuf::from(target.get("path").and_then(Value::as_str).unwrap_or(""));
+    let (candidates, log) = crate::server_probe::server_address_candidates(&state.sessions, &root).await;
+    let port = candidates.first().map_or(crate::remote::PORT as u32, |c| c.port);
+    // 4.0 起默认用 https；日志里写着 http 的（装了改协议的模组）照它写
+    let proto = log.address.as_ref().and_then(|a| a.get("proto")).and_then(Value::as_str).unwrap_or("https").to_lowercase();
+    let list = tokio::task::spawn_blocking(crate::remote::reaches).await.map_err(|e| AppError::new(e.to_string()))?;
+    let rows: Vec<Value> = list.iter().map(|r| json!({ "name": r.name, "who": r.who, "ip": r.ip, "url": format!("{proto}://{}:{port}", r.ip) })).collect();
+    Ok(json!({ "addresses": rows }))
 }
 
 #[tauri::command]
@@ -2302,6 +2377,7 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
     }
     save_config(paths, &config).await?;
     summary["mainSet"] = json!(true);
+    summary["mainName"] = json!(crate::config::project_from_config(&config, "main").map_or("主端".into(), |p| p.name));
     summary["previousMain"] = json!(if changed { previous } else { String::new() });
     Ok(())
 }
@@ -2334,9 +2410,11 @@ fn main_adopted_message(summary: &Value) -> String {
     if summary.get("mainSet").and_then(|v| v.as_bool()) != Some(true) {
         return format!("文件已安装到 {target}，但没有识别到 SPT 服务端，未设为主端。请在「设置 → 目录」中检查。");
     }
+    // 只当服务器的电脑上叫「服务器」
+    let name = summary.get("mainName").and_then(|v| v.as_str()).unwrap_or("主端");
     match summary.get("previousMain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        Some(previous) => format!("已把主端从 {previous} 切换为 {target}。原目录的文件保持不变。"),
-        None => format!("已设为主端：{target}"),
+        Some(previous) => format!("已把{name}从 {previous} 切换为 {target}。原目录的文件保持不变。"),
+        None => format!("已设为{name}：{target}"),
     }
 }
 
@@ -2582,10 +2660,14 @@ pub async fn create_instance_job(state: tauri::State<'_, AppState>, body: Value)
     if config.main_path.is_empty() {
         return Err(AppError::new("未设置主端目录"));
     }
+    if config.server_only {
+        return Err(AppError::new("这台电脑只当服务器，只用一个目录，不需要 Fika 端"));
+    }
     let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if target.is_empty() {
         return Err(AppError::new("未选择目标文件夹"));
     }
+    crate::remote::refuse_share(Path::new(&target))?;
     let mode = if body.get("mode").and_then(|v| v.as_str()) == Some("copy") {
         "copy".to_string()
     } else {
@@ -2713,7 +2795,7 @@ pub async fn server_ready_state(state: tauri::State<'_, AppState>) -> AppResult<
 #[tauri::command]
 pub async fn headless_issues(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let project = require_project(&config, "headless")?;
+    let project = crate::config::headless_host(&config)?;
     collect_headless_issues(&project).await
 }
 
@@ -2723,7 +2805,7 @@ pub async fn disable_headless_issues(
     body: Value,
 ) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let project = require_project(&config, "headless")?;
+    let project = crate::config::headless_host(&config)?;
     crate::headless::disable_issues(&project, &body).await
 }
 

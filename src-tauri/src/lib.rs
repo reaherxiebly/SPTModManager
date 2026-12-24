@@ -38,6 +38,8 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod records;
+mod remote;
+mod role;
 mod save_owner;
 mod savefile;
 mod saves;
@@ -192,6 +194,11 @@ pub fn run() {
             commands::pick_archive,
             commands::pick_folder,
             commands::open_external,
+            commands::remote_test,
+            commands::server_addresses,
+            commands::check_game_folder,
+            commands::inspect_server_folder,
+            commands::set_role,
             commands::ping_server,
             commands::app_paths,
             commands::append_client_log,

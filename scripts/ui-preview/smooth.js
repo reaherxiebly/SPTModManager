@@ -15,7 +15,7 @@
 //   末帧  放完的那一刻和切换后比，变了几个像素。多了就是收尾会跳一下，比如旧画面闪回
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib');
 const { spawn } = require('child_process');
-const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SCALE = Number(process.env.SCALE || 1.75), [W, H] = (process.env.SIZE || '1460x950').split('x').map(Number), THEME = process.env.THEME || 'light';
+const PORT = Number(process.env.PORT || 5190), DBG = 9390 + (PORT - 5190) * 10, SLOW = 0.1, SCALE = Number(process.env.SCALE || 1.75), [W, H] = (process.env.SIZE || '1460x950').split('x').map(Number), THEME = process.env.THEME || 'light';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
@@ -23,7 +23,7 @@ const DEMO = `many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
 
-/** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度；turn 是换导航位置，滑动而不是淡化 */
+/** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度；dir 是换了游戏目录，导航栏上的模组数量会跟着变，不算；turn 是换导航位置，滑动而不是淡化 */
 const CASES = [
   ['页面：启动 → 模组', `go('launch')`, `go('mods')`, '#main', { move: 1, ind: 1, fly: 1 }],
   ['启动页：侧边，缩到导航栏', `setLook('layout','side');go('launch')`, `go('mods')`, '#app', { move: 1, fly: 1 }],
@@ -42,6 +42,10 @@ const CASES = [
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
   ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
+  ['联机：这台电脑 → 别的电脑', `if(farOn())await farSet(false);go('fika')`, `$('[data-act=far-set][data-v=far]').click()`, '#scr-fika .view', { after: `if(farOn())await farSet(false);`, move: 1 }],
+  ['联机：别的电脑 → 这台电脑', `if(!farOn())await farSet(true);go('fika')`, `$('[data-act=far-set][data-v=here]').click()`, '#scr-fika .view', { move: 1 }],
+  ['用途：玩游戏 → 只当服务器', `if(srvOnly())await setRole('play','E:\\\\Games\\\\SPT');go('set')`, `setRole('server','D:\\\\SPT-Server')`, '#main', { after: `if(srvOnly())await setRole('play','E:\\\\Games\\\\SPT');`, move: 1, dir: 1 }],
+  ['用途：只当服务器 → 玩游戏', `if(!srvOnly())await setRole('server','D:\\\\SPT-Server');go('set')`, `setRole('play','E:\\\\Games\\\\SPT')`, '#main', { move: 1, dir: 1 }],
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
   ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1, turn: 1 }],
@@ -186,7 +190,7 @@ async function ends(c, prep, run, o) {
   await sleep(150);
   // 前后都没选中的导航项和标题一直不该变；正在过渡的区域第一刻还是旧样子。页签条、分段按钮和运行状态是马上换的，不算；进出启动页（fly）时导航的选中项也是
   const s = await shot(), now = await rects(idle), still = was.filter(p => now.some(q => p.every((v, i) => Math.abs(v - q[i]) < 1)));
-  const zone = o.fixed || o.look ? [] : await rects('[data-vt]'), skip = [...await rects('.tabs,.seg,.run'), ...cur, ...o.fly ? await rects('.ni[aria-current]') : []];
+  const zone = o.fixed || o.look ? [] : await rects('[data-vt]'), skip = [...await rects('.tabs,.seg,.run'), ...cur, ...o.fly ? await rects('.ni[aria-current]') : [], ...o.dir ? await rects('#navModsN') : []];
   await c.ev('for(const a of __held)a.currentTime=a.effect.getComputedTiming().endTime;1'); await sleep(150);
   const e = await shot();
   await c.ev('for(const a of __held){a.currentTime=Math.max(0,a.effect.getComputedTiming().endTime-1);a.play()}1');
@@ -196,6 +200,7 @@ async function ends(c, prep, run, o) {
   if (o.after) { await c.ev(`${o.after};1`); await c.calm(); }
   const first = o.turn ? far(a, s) : o.look ? 0 : far(a, s, [...still, ...zone], skip), last = far(e, z);
   const bad = info.n ? first > 60 || last > 60 || (o.ind && info.ind) : !o.fixed;
+  if (process.env.SHOT && first > 60) console.log('首帧不同的位置', where(a, s).map(v => Math.round(v / SCALE)).join('，'), run);
   if (process.env.SHOT && last > 60) console.log('末帧不同的位置', where(e, z).map(v => Math.round(v / SCALE)).join('，'), run);
   return { bad, text: !info.n && !o.fixed ? '没有等到过渡' : `首帧 ${first}，末帧 ${last}${o.ind && info.ind ? '，选中条没有直接就位' : ''}` };
 }

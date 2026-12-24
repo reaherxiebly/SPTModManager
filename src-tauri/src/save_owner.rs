@@ -6,10 +6,11 @@
 //! - 连别人的服务端时，进度存在那台电脑的 `user\profiles`，本机没有。
 //! - 同一个服务端上每个玩家一个文件，都是有效存档。
 
+use crate::config::Config;
+use crate::remote::is_here;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
-use std::net::{IpAddr, UdpSocket};
 use std::path::Path;
 
 /// 玩家正在用的
@@ -58,6 +59,19 @@ pub struct Session {
     pub profile: String,
 }
 
+/// 现在玩的是哪个服务端：设置了连别的电脑就是那一台，否则看上次连的是谁。
+/// 只当服务器的电脑上，客户端日志是 Headless 写的，和玩家无关
+pub fn session(config: &Config) -> Session {
+    if config.server_only {
+        return Session::default();
+    }
+    let mut last = last_session(Path::new(&config.main_path));
+    if !config.remote().is_empty() {
+        last.remote = config.remote().to_string();
+    }
+    last
+}
+
 /// 从客户端日志（`Logs\log_*`）里看上次连的是哪个服务端、用的哪个存档
 pub fn last_session(game: &Path) -> Session {
     let mut runs: Vec<_> = std::fs::read_dir(game.join("Logs"))
@@ -101,23 +115,11 @@ fn head(file: &Path, max: u64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// 这个地址是不是本机。局域网和虚拟局域网的地址，看系统会不会用它自己来连（只选路，不发数据）
-fn is_here(host: &str) -> bool {
-    let host = host.trim_matches(|c| c == '[' || c == ']');
-    let Ok(ip) = host.parse::<IpAddr>() else {
-        return host.eq_ignore_ascii_case("localhost") || std::env::var("COMPUTERNAME").is_ok_and(|n| n.eq_ignore_ascii_case(host));
-    };
-    if ip.is_loopback() || ip.is_unspecified() {
-        return true;
-    }
-    let any = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    UdpSocket::bind(any).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr())).is_ok_and(|a| a.ip() == ip)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::net::UdpSocket;
 
     fn save(name: &str, category: i64, exp: i64) -> Value {
         json!({ "info": { "username": name }, "characters": { "pmc": { "Info": { "Nickname": name, "MemberCategory": category, "Experience": exp } } } })
@@ -161,6 +163,13 @@ mod tests {
         log("log_1", "a application.log", "SelectProfile ProfileId:6A0000000000000000000A01 AccountId:1\n");
         let far = Session { remote: "203.0.113.7:6969".into(), profile: "6a0000000000000000000a01".into() };
         assert_eq!(last_session(&root), far);
+        // 设置里写明连哪台的，以设置为准；服务器电脑上不看这些日志
+        let mut config = Config { main_path: root.to_string_lossy().to_string(), remote_address: "10.0.0.2:6969".into(), ..Default::default() };
+        assert_eq!(session(&config), far);
+        config.remote_server = true;
+        assert_eq!(session(&config).remote, "10.0.0.2:6969");
+        config.server_only = true;
+        assert_eq!(session(&config), Session::default());
         log("log_2", "b_backend.log", &ask("127.0.0.1:6969"));
         assert_eq!(last_session(&root), far, "没连上的不算");
         log("log_3", "c backend.log", &answer("127.0.0.1:6969"));

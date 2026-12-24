@@ -317,6 +317,8 @@ pub async fn server_ready(sessions: &Sessions, root: &Path) -> Value {
 ///
 /// 不使用 Fika / Headless 的用户、以及把 Fika 直接装在主端目录（单目录）的用户，
 /// 都直接启动主端服务端，不要求另设 Fika 目录。
+///
+/// 连别的电脑上的服务端时（`remote` 是它的地址），本机的只用来看存档和日志，缺服务端也不算出错。
 pub async fn resolve_server_target(config: &Config, detected: &HashMap<String, crate::detect::Detected>) -> Value {
     let main = detected.get("main");
     let fika = detected.get("headless");
@@ -329,11 +331,11 @@ pub async fn resolve_server_target(config: &Config, detected: &HashMap<String, c
     let which = if use_head { "headless" } else { "main" };
     let root = if use_head { config.headless_path.clone() } else { config.main_path.clone() };
     let detected_target = if use_head { fika } else { main };
-    let label = if use_head { "Fika 端服务端" } else { "主端服务端" };
+    let label = if config.server_only { "服务端" } else if use_head { "Fika 端服务端" } else { "主端服务端" };
     let mut error = String::new();
     if root.is_empty() {
         error = "未设置主端目录".to_string();
-    } else if !detected_target.map(|d| d.has_server_exe).unwrap_or(false) {
+    } else if config.remote().is_empty() && !detected_target.map(|d| d.has_server_exe).unwrap_or(false) {
         error = format!("{label}目录缺少 SPT.Server.exe");
     }
     let base = detected_target
@@ -351,6 +353,7 @@ pub async fn resolve_server_target(config: &Config, detected: &HashMap<String, c
         "isFika": uses_fika,
         "error": error,
         "exe": exe,
+        "remote": config.remote(),
     })
 }
 
@@ -396,6 +399,9 @@ pub async fn resolve_launch_spec(
             if !error.is_empty() {
                 return Err(AppError::new(error));
             }
+            if !config.remote().is_empty() {
+                return Err(AppError::new(format!("现在连的是 {} 的服务端，不在这台电脑上启动。要改回来，到「联机」页选「这台电脑」。", config.remote())));
+            }
             Ok(json!({
                 "exe": server_target.get("exe"),
                 "root": server_target.get("path"),
@@ -403,6 +409,9 @@ pub async fn resolve_launch_spec(
             }))
         }
         "launcher" => {
+            if config.server_only {
+                return Err(AppError::new("这台电脑只当服务器，不启动游戏"));
+            }
             let project = project_from_config(config, "main")
                 .ok_or_else(|| AppError::new("未设置主端目录"))?;
             let base = server_base_name(Path::new(&project.path)).await;
@@ -420,8 +429,7 @@ pub async fn resolve_launch_spec(
             if !config.headless_enabled {
                 return Err(AppError::new("未启用 Headless 客户端"));
             }
-            let project = project_from_config(config, "headless")
-                .ok_or_else(|| AppError::new("未启用或未设置 Headless 端"))?;
+            let project = crate::config::headless_host(config)?;
             let exe = Path::new(&project.path)
                 .join("FikaHeadlessManager.exe")
                 .to_string_lossy()
@@ -556,5 +564,32 @@ mod target_tests {
         detected.insert("headless".to_string(), det(false));
         let t = resolve_server_target(&config, &detected).await;
         assert_eq!((t["which"].as_str(), t["error"].as_str()), (Some("main"), Some("")));
+    }
+
+    #[tokio::test]
+    async fn joining_a_remote_server_needs_no_local_one() {
+        let mut config = Config { main_path: r"C:\NoSuch\SPT".into(), remote_address: "192.168.1.20:6969".into(), ..Default::default() };
+        // 只装了客户端的目录
+        let detected = HashMap::from([("main".to_string(), Detected { valid: true, ..Default::default() })]);
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["remote"].as_str(), t["error"].as_str()), (Some(""), Some("主端服务端目录缺少 SPT.Server.exe")));
+        config.remote_server = true;
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["remote"].as_str(), t["error"].as_str()), (Some("192.168.1.20:6969"), Some("")));
+        assert!(resolve_launch_spec(&config, &t, "server").await.unwrap_err().error.contains("192.168.1.20:6969"));
+    }
+
+    #[tokio::test]
+    async fn a_server_only_computer_starts_headless_from_the_same_directory() {
+        let base = std::env::temp_dir().join(format!("spt-target-{}", crate::util::uid()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("FikaHeadlessManager.exe"), b"").unwrap();
+        let config = Config { main_path: base.to_string_lossy().to_string(), server_only: true, headless_enabled: true, ..Default::default() };
+        let detected = HashMap::from([("main".to_string(), det(true))]);
+        let t = resolve_server_target(&config, &detected).await;
+        assert_eq!((t["which"].as_str(), t["label"].as_str()), (Some("main"), Some("服务端")));
+        assert!(resolve_launch_spec(&config, &t, "headless").await.unwrap()["exe"].as_str().unwrap().starts_with(&config.main_path));
+        assert!(resolve_launch_spec(&config, &t, "launcher").await.is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
