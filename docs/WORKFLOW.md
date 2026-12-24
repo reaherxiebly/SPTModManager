@@ -54,6 +54,7 @@ node scripts/check-design.js "模组更新"
 | 安装记录 | Next-History | mods.js | list_mods | 已实现 |
 | 兼容性检查 | Next-Check | mods.js | forge_compat | 已实现 |
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
+| AI 命名与整理目录 | Next-Name-Pick、Next-Name-Run、Next-Name-Arcs、Next-Name-Tidy、Next-Name-Err、Next-Name-Mods、Next-Name-Done、Next-Name-One、Next-Name-Manual、Next-Name-Drop、Next-Name-Fix、Next-Name-Chat | names.js、mods.js、ai-tools.js | rename_archives、mod_tags_apply、tidy_scan、tidy_plan、tidy_apply、tidy_undo、github_about、ai_chat | 已实现 |
 | 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
 | 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
 | 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create、Next-Fika-Loading | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |

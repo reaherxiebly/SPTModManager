@@ -24,6 +24,11 @@
 //   T.svremote /?remote=1          上次连的是别的电脑上的服务端
 //   T.record   /                   战绩：切换存档、对局详情、打完一局后自动出现
 //   T.recordless /?rec=err         没读到存档时重试（rec=none / old / new 看其他状态）
+//   T.names    /?names=1           给压缩包和模组命名：AI 起名、手动修改、重名、撤销、单个改名、对话里改名
+//   T.nametidy /?names=1&tdtwice=1 整理目录结构：批量、撤销、拖进来装不上时整理再安装
+//   T.nameoff  /?names=1&noai=1    没接入 AI 时手动改名、整理
+//   T.namefail /?names=1&nmweb=1&nmmiss=1&locked=1&fmt=claude  上网搜索失败、漏掉一个、有文件被占用
+//   T.namebad  /?names=1&nmbad=1&fmt=openai  模型回答不对、接口没有自带搜索
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
   const clock = window.__clock ||= (() => {
@@ -38,6 +43,9 @@
   const txt = s => (typeof s === 'string' ? $(s) : s)?.textContent.replace(/\s+/g, ' ').trim() || '';
   const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
   const calls = c => __calls.filter(x => x[0] === c).map(x => x[1]);
+  // 命名窗口里某一行、它的输入框和内容
+  const row = n => $$('.nmr').find(r => r.dataset.key.includes(n) || r.querySelector('.cu')?.textContent.includes(n)), inp = n => row(n)?.querySelector('.fld'), val = n => inp(n)?.value, arcs = async () => { MU.sub = 'arc'; go('mods'); rerender('mods'); await w(() => $$('[data-act=arc-row]').length === 9 && (!aiReady() || $('.head [data-act=nm-arc]'))); };
+  const undo = () => $$('.toasts .ta').findLast(b => b.textContent === '撤销');
   const top = () => topDlg()?.box, inTop = s => $(s, top());
   const suite = fn => async () => { const out = []; const ok = (n, v) => out.push((v ? '' : '!! ') + n + (v && v !== true ? '：' + v : '')); try { await fn(ok); } catch (e) { out.push('!! 中断：' + e.stack.split('\n').slice(0, 3).join(' | ')); } return out.join('\n'); };
   const ready = async () => { await w(() => D.state && D.unified.length); go('mods'); await w(() => $('[data-act=mods-sub]')); await sleep(200); };
@@ -451,6 +459,89 @@
       await ready(); go('launch'); ok('没有读到', await w(() => /没有读到存档/.test(txt('.rke'))) && LOGS.some(l => /读取存档失败/.test(l.m)));
       $('[data-act=rec-again]').click(); ok('重试时显示读取中', await w(() => /正在读取存档/.test(txt('.rke')), 1000)); ok('仍然失败', await w(() => /没有读到存档/.test(txt('.rke'))));
       REC.fix(); ok('恢复后自动出现', await w(() => $('.rkc'), 8000));
+    }),
+    /* ?names=1 */
+    names: suite(async ok => {
+      await ready(); await arcs();
+      $('[data-act=nm-arc]').click(); ok('打开后只列没改过的，全部勾上', await w(() => $$('.nmr').length === 7) && $$('.nmr .ck:checked').length === 7 && txt('.df [role=status]') === '已选 7 个' && $('[data-act=nm-go]').disabled);
+      $('[data-act=nm-only][data-v=all]').click(); ok('全部里有已经命名的，没有勾', await w(() => $$('.nmr').length === 9) && !row('配装').querySelector('.ck').checked && $('[data-change=nm-all]').indeterminate);
+      $('[data-act=nm-only][data-v=new]').click(); await w(() => $$('.nmr').length === 7);
+      $('[data-act=nm-run]').click(); ok('显示进度，运行时能停', await w(() => /正在查资料和起名，0 \/ 7/.test(txt('.df [role=status]')) && $('[data-act=nm-stop]') && $('.nmr .spin')));
+      $('[data-act=nm-stop]').click(); ok('停止后回到原样', await w(() => $('[data-act=nm-run]') && !$('.nmr .spin') && val('SAIN') === ''));
+      $('[data-act=nm-run]').click(); ok('起好名字', await w(() => val('SAIN') === 'AI 战斗系统-SAIN v4.1.2' && val('BigBrain') === 'AI 决策框架-BigBrain'));
+      const sent = calls('ai_chat').at(-1), input = JSON.parse(sent.messages[0].parts[0].text);
+      ok('让服务商上网搜，资料和已有名称一起给', sent.web === true && input.items[0].library.name.startsWith('SAIN') && input.items[1].github.length === 1 && input.examples.includes('动态地图-Dynamic Maps v1.0.6') && !JSON.stringify(input.items[4].versions).includes('4.1'));
+      ok('依据和提醒', txt(row('SAIN').querySelector('.by')) === '模组库' && row('BigBrain').querySelector('.by.w') && txt(row('xpack').querySelector('.by')) === '推测' && txt('.df [role=status]') === '有 3 个建议看一眼');
+      ok('版本号只从资料里选', !/v/.test(val('CombatSounds')));
+      set($('.nmt select'), 'c'); ok('换连接方式', await w(() => val('SAIN') === 'AI 战斗系统_SAIN_4.1.2')); set($('.nmt select'), 'ai'); await w(() => val('SAIN') === 'AI 战斗系统-SAIN v4.1.2');
+      set(inp('xpack'), 'a?b'); ok('不能用的字符', await w(() => row('xpack').querySelector('.by.b') && $('[data-act=nm-go]').disabled));
+      set(inp('xpack'), '动态地图-Dynamic Maps v1.0.6'); ok('扩展名不同不算重名', await w(() => !row('xpack').querySelector('.by.b')));
+      set(inp('BigBrain'), '动态地图-Dynamic Maps v1.0.6'); ok('重名', await w(() => txt(row('BigBrain').querySelector('.by')) === '重名' && $('[data-act=nm-go]').disabled));
+      set(inp('BigBrain'), 'AI 决策框架-BigBrain'); row('xpack').querySelector('.ck').click(); ok('不勾的不改', await w(() => txt('[data-act=nm-go]') === '改名 6 个' && !$('[data-act=nm-go]').disabled)); await w(() => !nmBusy(), 15000);
+      $('[data-act=nm-go]').click(); ok('改好后关闭并提示', await w(() => !DLG.length && /已改名 6 个压缩包/.test(txt('.toasts'))) && __names.list().includes('AI 战斗系统-SAIN v4.1.2.7z') && __names.list().includes('xpack_final.rar'));
+      ok('列表跟着更新', await w(() => /AI 战斗系统-SAIN v4\.1\.2\.7z/.test(txt('.arcs'))));
+      undo().click(); ok('撤销', await w(() => __names.list().includes('SAIN-4.1.2.7z') && /SAIN-4\.1\.2\.7z/.test(txt('.arcs'))));
+      await w(() => $$('[data-act=arc-row]').length === 9); $$('[data-change=arc-pick]')[0].click(); $$('[data-change=arc-pick]')[2].click(); await w(() => $('.act')); $('.act [data-act=nm-arc]').click();
+      ok('只处理选中的', await w(() => $$('.nmr').length === 2 && !$('[data-act=nm-only]')) && $$('.nmr .ck:checked').length === 2); $('[data-act=dlg-x]').click(); await w(() => !DLG.length);
+
+      $('.tab[data-v=inst]').click(); await w(() => $('[data-act=nm-mod]')); const total = D.unified.filter(x => x.anyInstalled).length;
+      $('[data-act=nm-mod]').click(); ok('已安装的模组', await w(() => $$('.nmr').length === total && !$('[data-change=nm-tidy]') && !$('.nmf .ext')));
+      $('[data-act=nm-run]').click(); ok('名称里不写版本号', await w(() => val('SAIN') === 'AI 战斗系统-SAIN')); await w(() => !$('[data-act=nm-go]').disabled); $('[data-act=nm-go]').click();
+      ok('列表显示新名称', await w(() => !DLG.length && $$('.tn').some(x => x.textContent === 'AI 战斗系统-SAIN')) && /个模组/.test(txt('.toasts')));
+      const it = () => D.unified.find(x => x.rawName === 'SAIN' || x.archive?.name === 'SAIN-4.1.2.7z' && x.anyInstalled); ok('原名还在', it().rawName !== it().name && it().name === 'AI 战斗系统-SAIN');
+      set($('[data-bind="MU.q"]'), it().rawName); ok('用原名也能搜到', await w(() => $$('.tn').some(x => x.textContent === 'AI 战斗系统-SAIN'))); $$('.tn').find(x => x.textContent === 'AI 战斗系统-SAIN').click();
+      ok('详情里写原名', await w(() => /原名/.test(txt('.side')) && txt('.side h2') === 'AI 战斗系统-SAIN'));
+      $('[data-act=nm-one]').click(); ok('单个改名', await w(() => $('.dlg.n [data-act=n1-raw]')) && $('[data-act=n1-ok]').disabled);
+      $('[data-act=n1-raw]').click(); await w(() => !$('[data-act=n1-ok]').disabled); $('[data-act=n1-ok]').click(); ok('恢复原名', await w(() => !DLG.length && it().name === it().rawName && !/原名/.test(txt('.side'))));
+      $('[data-act=nm-one]').click(); await w(() => $('[data-act=n1-ai]')); $('[data-act=n1-ai]').click(); ok('AI 起一个', await w(() => $('.dlg.n .fld').value === 'AI 战斗系统-SAIN' && /模组库/.test(txt('.dlg.n'))));
+      $('.dlg.n .fld').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); ok('回车保存', await w(() => !DLG.length && it().name === 'AI 战斗系统-SAIN'));
+      ok('提示带撤销', await w(() => /已改名为 AI 战斗系统-SAIN/.test(txt('.toasts')))); undo().click(); ok('撤销单个', await w(() => it().name === it().rawName)); set($('[data-bind="MU.q"]'), '');
+
+      const t = AIT.get('rename_archives'), p = await t.plan({ items: [{ archive: 'SAIN-4.1.2.7z', name: 'AI 战斗系统-SAIN v4.1.2' }] }); ok('对话里改压缩包：确认卡列出新旧名称', p.title === '给 1 个压缩包改名' && p.list[0].join() === 'SAIN-4.1.2.7z,AI 战斗系统-SAIN v4.1.2.7z');
+      const no = async (n, a) => { try { await AIT.get(n).plan(a); return ''; } catch (e) { return e.message; } };
+      ok('重名和非法字符会拒绝', /都叫/.test(await no('rename_archives', { items: [{ archive: 'BigBrain', name: '动态地图-Dynamic Maps v1.0.6' }] })) && /不能当文件名/.test(await no('rename_archives', { items: [{ archive: 'BigBrain', name: 'a:b' }] })));
+      ok('执行', (await t.run({}, p)).s === '1 个' && __names.list().includes('AI 战斗系统-SAIN v4.1.2.7z'));
+      const t2 = AIT.get('rename_mods'), p2 = await t2.plan({ items: [{ mod: 'Raid Timer', name: '战局倒计时-Raid Timer' }] }); await t2.run({}, p2); ok('对话里改模组', D.unified.some(x => x.name === '战局倒计时-Raid Timer')); await t2.run({}, await t2.plan({ items: [{ mod: '战局倒计时-Raid Timer', name: '' }] })); ok('对话里恢复原名', D.unified.some(x => x.name === 'Raid Timer'));
+      const t3 = AIT.get('tidy_archive'); ok('对话里整理：规范的跳过', (await t3.plan({ archive: 'BigBrain' })).skip); const p3 = await t3.plan({ archive: 'CombatSounds' }); ok('对话里整理：先列出要调整的', p3.title === '整理 CombatSounds-main.zip 的目录' && p3.list.filter(Boolean).length === 5); await t3.run({}, p3); ok('整理完成', __names.list().includes('CombatSounds-main.zip'));
+      ok('没有错误', !LOGS.some(l => l.c === 'err' && !/分析失败/.test(l.m)));
+    }),
+    /* ?names=1&tdtwice=1 */
+    nametidy: suite(async ok => {
+      await ready(); await arcs(); $('[data-act=nm-arc]').click(); await w(() => $('[data-change=nm-tidy]'));
+      $('[data-change=nm-tidy]').click(); ok('逐个看目录，看完才能改', await w(() => /正在看目录，还有/.test(txt('.df [role=status]')) && $('[data-act=nm-go]').disabled));
+      ok('AI 第一次安排得不对，按原因再来一次', await w(() => /目录要调整 4 处/.test(txt(row('CombatSounds')))) && calls('tidy_plan').length === 2 && JSON.parse(calls('ai_chat').at(-1).messages[0].parts[0].text).problem);
+      ok('规范的和要改扩展名的', await w(() => /目录已经规范/.test(txt(row('SAIN'))) && /目录要调整 1 处/.test(txt(row('xpack')))) && txt(row('xpack').querySelector('.ext')) === '.zip');
+      row('CombatSounds').querySelector('.more').click(); ok('展开前后对比', await w(() => row('CombatSounds').querySelector('.fold.open') && /SPT\\user\\mods\\CombatSounds/.test(txt(row('CombatSounds').querySelector('.mvs')))));
+      await w(() => !$('[data-act=nm-go]').disabled); ok('可以只整理不改名', txt('[data-act=nm-go]') === '整理 2 个');
+      $('[data-act=nm-run]').click(); await w(() => /战斗音效/.test(val('CombatSounds'))); ok('一起处理', txt('[data-act=nm-go]') === '改名 7 个，整理 2 个');
+      $('[data-act=nm-go]').click(); ok('整理进度，处理中不能关', await w(() => /正在整理目录，1 \/ 2/.test(txt('.df [role=status]')) && !closeDlg())); ok('完成', await w(() => !DLG.length && /已改名 7 个压缩包，已整理 2 个压缩包的目录/.test(txt('.toasts'))));
+      ok('存成 zip', __names.list().includes('xpack.zip') && __names.list().includes('战斗音效-Combat Sounds.zip')); undo().click(); ok('一起撤销', await w(() => __names.list().includes('xpack_final.rar') && __names.list().includes('CombatSounds-main.zip') && __names.list().includes('SAIN-4.1.2.7z')));
+      ok('关掉窗口后清理临时文件', (await (async () => { const n = calls('cancel_upload').length; $('[data-act=nm-arc]').click(); await w(() => $('[data-change=nm-tidy]')); $('[data-change=nm-tidy]').click(); await w(() => /目录要调整 1 处/.test(txt(row('xpack')))); closeDlg(); return w(() => calls('cancel_upload').length > n); })()));
+
+      await handleFiles(['D:\\下载\\CombatSounds-main.zip']); ok('装不上时可以整理', await w(() => $('[data-act=td-open]'))); $('[data-act=td-open]').click();
+      ok('先看内容，再让 AI 安排', await w(() => /正在看压缩包里的内容/.test(txt('.dlg'))) && await w(() => /AI 正在按安装规范/.test(txt('.dlg'))) && await w(() => /要调整 4 处/.test(txt('.dlg'))));
+      ok('起好保存的名称', $('.dlg .nmf .fld').value === '战斗音效-Combat Sounds'); set($('.dlg .nmf .fld'), 'a/b'); ok('名称不能用', await w(() => $('[data-act=td-go]').disabled)); set($('.dlg .nmf .fld'), '战斗音效-Combat Sounds'); await w(() => !$('[data-act=td-go]').disabled);
+      $('[data-act=td-go]').click(); ok('存好以后接着安装', await w(() => $('[data-act=inst-go]') && /战斗音效-Combat Sounds\.zip/.test(txt('.dlg'))) && !MU.dropErr && __names.list().includes('战斗音效-Combat Sounds.zip')); closeDlg(); await w(() => !DLG.length);
+      await handleFiles(['D:\\下载\\empty.zip']); await w(() => $('[data-act=td-open]')); $('[data-act=td-open]').click(); ok('没有模组文件', await w(() => /里面没有模组文件/.test(txt('.dlg')))); closeDlg();
+      ok('没有错误', !LOGS.some(l => l.c === 'err' && !/分析失败|识别失败/.test(l.m)));
+    }),
+    /* ?names=1&noai=1 */
+    nameoff: suite(async ok => {
+      await ready(); await arcs(); ok('没接 AI 时头部没有入口', !$('.head [data-act=nm-arc]')); $$('[data-change=arc-pick]')[0].click(); await w(() => $('.act')); $('.act [data-act=nm-arc]').click();
+      ok('可以手动改', await w(() => $('[data-act=nm-set]') && !$('[data-act=nm-run]') && val('SAIN') === 'SAIN-4.1.2')); set(inp('SAIN'), 'AI 战斗-SAIN v4.1.2'); await w(() => !$('[data-act=nm-go]').disabled); $('[data-act=nm-go]').click(); ok('改好', await w(() => !DLG.length && __names.list().includes('AI 战斗-SAIN v4.1.2.7z')));
+      $('.tab[data-v=inst]').click(); await w(() => $('[data-act=nm-one]')); ok('已安装页也没有批量入口', !$('[data-act=nm-mod]')); $('[data-act=nm-one]').click(); ok('单个改名没有 AI 按钮', await w(() => $('.dlg.n .fld')) && !$('[data-act=n1-ai]')); closeDlg(); await w(() => !DLG.length);
+      await handleFiles(['D:\\下载\\CombatSounds-main.zip']); await w(() => $('[data-act=td-open]')); $('[data-act=td-open]').click(); ok('规则认不出时说明要接 AI', await w(() => /自动规则认不出/.test(txt('.dlg')))); $('[data-act=nm-set]').click(); ok('去设置', await w(() => !DLG.length && U.page === 'set'));
+    }),
+    /* ?names=1&nmweb=1&nmmiss=1&locked=1 */
+    namefail: suite(async ok => {
+      await ready(); await arcs(); $('[data-act=nm-arc]').click(); await w(() => $('[data-act=nm-run]')); set(inp('SAIN'), 'SAIN 新名'); row('MoreBots').querySelector('.ck').click(); $('[data-act=nm-run]').click();
+      ok('搜索失败时改用资料，漏掉的说明', await w(() => /1 个没有起好：模型漏掉了 1 个/.test(txt('.dlg .note.bad'))) && calls('ai_chat').map(x => !!x.web).join() === 'true,false' && LOGS.some(l => /改用模组库/.test(l.m)));
+      ok('自己填的不动', val('SAIN') === 'SAIN 新名'); $('[data-act=nm-go]').click(); ok('改不了的留下并说明原因', await w(() => /没有改成的：SAIN-4\.1\.2\.7z/.test(txt('.dlg .note.bad'))) && $$('.nmr').length < 7); closeDlg(); ok('关掉后仍能撤销', await w(() => !DLG.length && undo()));
+    }),
+    /* ?names=1&nmbad=1&fmt=openai */
+    namebad: suite(async ok => {
+      await ready(); await arcs(); $('[data-act=nm-arc]').click(); ok('接口没有自带搜索', await w(() => /参考模组库和 GitHub 的资料/.test(txt('.nmt'))) && !$('[data-change=nm-web]')); $('[data-act=nm-run]').click();
+      ok('回答不对时说明', await w(() => /没有按要求返回/.test(txt('.dlg .note.bad')))); ok('没有带搜索', calls('ai_chat').every(x => !x.web));
     }),
   };
   return Object.keys(T).join(' ');

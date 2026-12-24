@@ -242,7 +242,8 @@ function archiveInstallState(rec, targets = selectedTargets()) {
 // ---------------- 合并模组列表：已下载的压缩包 + 两端已安装的组件 ----------------
 const SLOTS = ['main-server', 'main-client', 'headless-server', 'headless-client'];
 const normModKey = s => String(s || '').toLowerCase().replace(/\.(dll|disabled)$/g, '').replace(/[^a-z0-9\u4e00-\u9fff]/g, '');
-function buildUnifiedMods() {
+const buildUnifiedMods = () => titled(mergeMods());
+function mergeMods() {
   const pool = [];
   for (const which of ['main', 'headless']) {
     const mc = modsAt(which);
@@ -328,8 +329,14 @@ function buildUnifiedMods() {
     it.forgeSure = gh ? null : it.link?.id || (['exact', 'manual'].includes(it.archive?.forge?.confidence) ? it.archive.forge.id
       : ['main', 'headless'].flatMap(manifests).find(x => x.forgeId && x.forgeVersion && (it.archive ? x.archive === it.archive.name : arcs.has(x.archive)))?.forgeId || null);
   }
-  items.sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   return items;
+}
+/** 换上用户改过的名称并排序。rawName 是模组自己的名称，拿来认模组、查资料；name 只用来显示 */
+function titled(items) {
+  for (const it of items) it.rawName ??= it.name;
+  const map = matchEntries(items);
+  for (const it of items) it.name = map.get(it.id)?.title || it.rawName;
+  return [...items].sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 }
 /** 某个模组在某一端的组件：[{ part(服务端/客户端), mod }] */
 const endParts = (it, end) => ['server', 'client'].flatMap(side => it.slots[`${end}-${side}`].installed.map(mod => ({ side: mod.component || side, mod })));

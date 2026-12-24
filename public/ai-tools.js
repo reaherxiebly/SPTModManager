@@ -31,7 +31,7 @@ let aiDropQueued = () => {};
   let freshAt = 0, freshing = null;
   /** 模组列表 15 秒内读过就不再读；几个查询同时进行时只读一次，也不和操作队列抢着读 */
   const fresh = () => freshing ||= (async () => { try { await until(() => !MODQ.running); if (Date.now() - freshAt > 15000) { await refreshMods(); freshAt = Date.now(); } } finally { freshing = null; } })();
-  const namesOf = it => [it.name, it.forgeName, it.archive?.name, ...SLOTS.flatMap(s => it.slots[s].installed.map(m => m.key))].filter(Boolean);
+  const namesOf = it => [it.name, it.rawName, it.forgeName, it.archive?.name, ...SLOTS.flatMap(s => it.slots[s].installed.map(m => m.key))].filter(Boolean);
   function pickMod(q, installed = true) {
     const s = String(q ?? '').trim();
     if (!s) throw new Error('没有指定模组');
@@ -45,7 +45,7 @@ let aiDropQueued = () => {};
   }
   const pickMods = (v, installed) => { const all = [...new Set([].concat(v || []).map(q => pickMod(q, installed)))]; if (!all.length) throw new Error('没有指定模组'); return all; };
   const brief = it => {
-    const c = modCompatOf(it), o = { id: it.id, name: it.name, version: it.version || undefined, author: it.author || undefined };
+    const c = modCompatOf(it), o = { id: it.id, name: it.name, original_name: it.name !== it.rawName ? it.rawName : undefined, version: it.version || undefined, author: it.author || undefined };
     for (const e of ENDS()) o[e === 'main' ? 'main' : 'fika'] = STATE[endState(it, e)] || '没装';
     return { ...o, components: compText(it), spt: c?.label || it.compatLabel || '未标注', fit: FIT[itemLevel(it)] || '未知', tags: tagsOf(it).map(t => t.name), forge_id: it.forgeId || undefined, required: it.protected || undefined };
   };
@@ -325,6 +325,53 @@ let aiDropQueued = () => {};
       if (r.analyzed && !r.consistent && !a.force) throw new Error(`压缩包内容和 ${p.m.name} ${p.v.version} 对不上${r.analysis?.name ? `，识别为 ${r.analysis.name}` : ''}。请先和用户确认，再加 force: true`);
       await loadArchives(); log(`已把 ${p.name} 关联到 ${p.m.name} ${p.v.version}`, 'ok');
       return { s: `${p.m.name} ${p.v.version}`, d: { ok: true } };
+    },
+  });
+  const nameLock = () => { const why = nmBusy(); if (why) throw new Error(why); };
+  tool('rename_archives', 'change', '给压缩包改名', '给压缩包目录里的压缩包改文件名，安装记录、来源和标签会跟着更新，可以撤销。用户要整理压缩包名称时用：先用 list_archives 看文件名、识别出的名称和版本，再用模组库查清楚是什么，起成「中文名-英文名 v版本号」，例如「AI 战斗系统-SAIN v4.5.1」；用户已有的名称有固定写法时照着写。版本号只用查到的，查不到就不写。一次把要改的都放进来。', { items: { type: 'array', description: '要改的压缩包', items: { type: 'object', properties: { archive: str('现在的文件名，以 list_archives 返回的为准'), name: str('新名称，不带扩展名') }, required: ['archive', 'name'] } } }, ['items'], {
+    plan: async a => {
+      await loadArchives(); nameLock();
+      const rows = (a.items || []).map(x => { const from = pickArc(x.archive), ext = arcExt(from), name = String(x.name || '').trim(); return { from, to: (name.toLowerCase().endsWith(ext.toLowerCase()) ? name.slice(0, -ext.length) : name).trim() + ext }; }).filter(x => x.to !== x.from);
+      if (!rows.length) throw new Error('没有要改的，名称和现在一样');
+      for (const x of rows) if (!arcStem(x.to) || /[\\/:*?"<>|]/.test(x.to)) throw new Error(`「${x.to}」不能当文件名，不能为空，也不能有 \\ / : * ? " < > |`);
+      const from = new Set(rows.map(x => x.from.toLowerCase())), used = new Set(D.archives.map(f => f.name.toLowerCase()).filter(n => !from.has(n)));
+      for (const x of rows) { if (used.has(x.to.toLowerCase())) throw new Error(`会有两个压缩包都叫「${x.to}」，换一个名称`); used.add(x.to.toLowerCase()); }
+      return { rows, title: `给 ${rows.length} 个压缩包改名`, ok: '改名', list: rows.map(x => [x.from, x.to]) };
+    },
+    label: a => `给 ${(a.items || []).length} 个压缩包改名`,
+    run: async (a, p) => {
+      nameLock();
+      const r = await renameArchives(p.rows); await refreshMods(); freshAt = 0;
+      if (r.renamed.length) toast(`已改名 ${r.renamed.length} 个压缩包`, { act: '撤销', ms: 8000, run: () => undoArchives([...r.renamed].reverse()) });
+      if (!r.renamed.length) throw new Error(r.failed.map(x => `${x.from}：${x.error}`).join('；'));
+      return { s: `${r.renamed.length} 个${r.failed.length ? `，${r.failed.length} 个没有改成` : ''}`, d: r, list: r.renamed.map(x => `${x.from} → ${x.to}`) };
+    },
+  });
+  tool('rename_mods', 'change', '给模组改名', '改已安装模组在管理器里显示的名称，不动游戏目录里的文件，可以撤销。起成「中文名-英文名」，例如「AI 战斗系统-SAIN」，不写版本号（列表里另外显示）；用户已有的名称有固定写法时照着写。先用模组库查清楚模组是做什么的，不要凭名称猜。', { items: { type: 'array', description: '要改的模组', items: { type: 'object', properties: { mod: MOD, name: str('新名称，空的表示恢复原名') }, required: ['mod', 'name'] } } }, ['items'], {
+    plan: async a => {
+      await fresh();
+      const rows = (a.items || []).map(x => ({ it: pickMod(x.mod, false), to: String(x.name || '').replace(/\s+/g, ' ').trim() })).filter(x => (x.to || x.it.rawName) !== x.it.name);
+      if (!rows.length) throw new Error('没有要改的，名称和现在一样');
+      return { rows, title: `给 ${rows.length} 个模组改名`, ok: '改名', list: rows.map(x => [x.it.name, x.to || `${x.it.rawName}（恢复原名）`]) };
+    },
+    label: a => `给 ${(a.items || []).length} 个模组改名`,
+    run: async (a, p) => { const names = p.rows.map(x => `${x.it.name} → ${x.to || x.it.rawName}`), undo = await renameMods(p.rows); toast(`已改名 ${p.rows.length} 个模组`, { act: '撤销', ms: 8000, run: undo }); return { s: `${p.rows.length} 个`, d: { ok: true, renamed: names }, list: names }; },
+  });
+  tool('tidy_archive', 'change', '整理压缩包目录', '压缩包因为目录结构不规范装不上（无法识别、文件放错位置）时用：按安装规范重新摆放里面的文件，存成新的 zip，原来的压缩包移到「整理前的压缩包」文件夹。只处理压缩包目录里的。', { archive: str('压缩包文件名') }, ['archive'], {
+    plan: async a => {
+      await loadArchives(); nameLock();
+      const name = pickArc(a.archive), td = await tdPlan({ name });
+      if (td.state === 'ok') return { skip: { s: '目录已经规范', d: { ok: true, note: '目录已经符合安装规范，不需要整理' } } };
+      if (td.state !== 'fix') throw new Error(td.state === 'none' ? '里面没有插件 DLL，也没有服务端模组，整理不了' : td.msg || '没能整理好');
+      return { name, td, drop: () => tdDrop(td.id), title: `整理 ${name} 的目录`, ok: '整理', list: [...td.moves.slice(0, 20).map(m => [m.from + (m.files > 1 ? `（${m.files} 个文件）` : ''), m.to]), td.moves.length > 20 && ['其他', `还有 ${td.moves.length - 20} 处`], ['说明', '原来的压缩包会保留在「整理前的压缩包」文件夹']] };
+    },
+    label: a => `整理 ${a.archive} 的目录`,
+    run: async (a, p) => {
+      nameLock();
+      const r = await post('/api/tidy/apply', { name: p.name, id: p.td.id, to: arcStem(p.name) + '.zip' });
+      log(`已整理目录：${p.name} → ${r.name}，原来的移到了「${r.kept}」`, 'ok'); await refreshMods(); freshAt = 0;
+      toast(`已整理 ${r.name} 的目录`, { act: '撤销', ms: 8000, run: () => undoArchives([{ from: p.name, to: r.name, kept: r.kept }]) });
+      return { s: `调整 ${p.td.moves.length} 处`, d: { ok: true, archive: r.name, original_kept_at: r.kept } };
     },
   });
   tool('copy_mod', 'change', '复制模组到另一端', '把已安装的模组从一端复制到另一端。', { mod: MOD, to: { ...END, enum: ['main', 'fika'] } }, ['mod', 'to'], {

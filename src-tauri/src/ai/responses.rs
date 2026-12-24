@@ -79,6 +79,9 @@ pub fn build(req: &Req) -> Value {
             .map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.schema(), "strict": false }))
             .collect();
     }
+    if req.web {
+        super::fix::add_tool(&mut body, json!({ "type": "web_search" }));
+    }
     if !req.effort.is_empty() {
         body["reasoning"] = json!({ "effort": req.effort });
         if req.effort != "none" {

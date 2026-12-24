@@ -81,6 +81,8 @@ pub struct Req<'a> {
     pub system: &'a str,
     pub messages: &'a [Msg],
     pub tools: &'a [Tool],
+    /// 让模型用服务商自带的联网搜索（OpenAI 兼容格式没有统一写法，不加）
+    pub web: bool,
     /// 原样回放的标记，见 `Raw::tag`
     pub tag: &'a str,
     /// 参数调整的记忆键

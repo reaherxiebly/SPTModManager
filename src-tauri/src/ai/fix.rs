@@ -23,6 +23,8 @@ pub enum Fix {
     /// Gemini：换过模型的对话里没有思考签名，用官方约定的占位值
     DummySignature,
     NoTools,
+    /// 服务商自带的联网搜索用不了，只去掉它，不影响其他工具
+    NoWeb,
     NoCache,
     /// 不支持系统提示的模型：并进第一条用户消息
     SystemAsUser,
@@ -42,6 +44,22 @@ impl Fix {
     pub fn once(&self) -> bool {
         matches!(self, Fix::DropThinking(_) | Fix::DropReasoning)
     }
+}
+
+/// Claude 基础版联网搜索的类型名
+pub const CLAUDE_SEARCH: &str = "web_search_20250305";
+const NO_WEB: &str = "这个模型或服务不能上网搜索，已改用模组库和 GitHub 的资料";
+
+pub fn add_tool(body: &mut Value, tool: Value) {
+    match body.get_mut("tools").and_then(Value::as_array_mut) {
+        Some(list) => list.push(tool),
+        None => body["tools"] = json!([tool]),
+    }
+}
+
+/// 是不是我们加的联网搜索工具。
+fn is_search(tool: &Value) -> bool {
+    tool["type"] == CLAUDE_SEARCH || tool["type"] == "web_search" || tool.get("google_search").is_some()
 }
 
 const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -99,6 +117,12 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
     let assistants_with_calls = || {
         body["messages"].as_array().into_iter().flatten().filter(|m| m.get("tool_calls").is_some())
     };
+
+    let searching = has("/tools") && body["tools"].as_array().is_some_and(|l| l.iter().any(is_search));
+    // 起名这类带搜索的请求没有别的工具，说到工具或搜索就是它的问题
+    if searching && says(&["tool", "search", "grounding", "工具", "搜索", "联网"]) {
+        return Some((Fix::NoWeb, NO_WEB));
+    }
 
     if format == Format::Openai && says(&["reasoning_content"]) {
         if assistants_with_calls().any(|m| m.get("reasoning_content").is_none()) {
@@ -203,7 +227,9 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
     if refused && says(&["system role", "system message", "developer instruction", "system instruction", "role 'system'", "role \"system\""]) {
         return Some((Fix::SystemAsUser, ""));
     }
-    None
+    // 有的中转只说「请求无效」：先去掉不是哪里都有的搜索再试
+    let other = says(&["api key", "api_key", "quota", "credit", "balance", "does not exist", "not found"]);
+    (searching && !other).then_some((Fix::NoWeb, NO_WEB))
 }
 
 fn remove(body: &mut Value, path: &str) {
@@ -298,6 +324,15 @@ pub fn apply(body: &mut Value, fix: &Fix) {
             remove(body, "/tools");
             remove(body, "/tool_choice");
         }
+        Fix::NoWeb => {
+            let empty = body.get_mut("tools").and_then(Value::as_array_mut).is_some_and(|list| {
+                list.retain(|t| !is_search(t));
+                list.is_empty()
+            });
+            if empty {
+                remove(body, "/tools");
+            }
+        }
         Fix::NoCache => {
             fn strip(value: &mut Value) {
                 match value {
@@ -376,6 +411,29 @@ mod tests {
         assert_eq!(super::next_fix(Format::Openai, &plain, both, None).map(|f| f.0), Some(Fix::EffortOff));
         apply(&mut plain, &Fix::EffortOff);
         assert_eq!(plain, json!({ "tools": [1], "reasoning_effort": "none" }));
+    }
+
+    #[test]
+    fn web_search_is_dropped_without_touching_other_tools() {
+        let claude = json!({ "tools": [{ "name": "find" }, { "type": CLAUDE_SEARCH, "name": "web_search" }] });
+        for error in ["tools.1: Input tag 'web_search_20250305' found using 'type' does not match any of the expected tags", "Web search is not enabled for this organization", "bad request"] {
+            assert_eq!(fix(Format::Claude, claude.clone(), error), Some(Fix::NoWeb), "{error}");
+        }
+        let mut body = claude;
+        apply(&mut body, &Fix::NoWeb);
+        assert_eq!(body, json!({ "tools": [{ "name": "find" }] }));
+        assert_eq!(fix(Format::Claude, body, "bad request"), None);
+        assert_eq!(fix(Format::Gemini, json!({ "tools": [{ "google_search": {} }] }), "API key not valid"), None);
+        let mut gemini = json!({ "tools": [{ "google_search": {} }] });
+        assert_eq!(fix(Format::Gemini, gemini.clone(), "Search Grounding is not supported."), Some(Fix::NoWeb));
+        apply(&mut gemini, &Fix::NoWeb);
+        assert_eq!(gemini, json!({}));
+        let mut responses = json!({ "tools": [{ "type": "web_search" }], "reasoning": { "effort": "minimal" } });
+        assert_eq!(fix(Format::Responses, responses.clone(), "The following tools cannot be used with reasoning.effort 'minimal': web_search."), Some(Fix::NoWeb));
+        apply(&mut responses, &Fix::NoWeb);
+        assert!(responses.get("tools").is_none());
+        // 没开搜索的请求不受影响
+        assert_eq!(fix(Format::Responses, json!({ "tools": [{ "type": "function" }] }), "tools are not supported"), Some(Fix::NoTools));
     }
 
     #[test]

@@ -337,7 +337,7 @@ on('up-auto', el => setAuto(el.dataset.id, el.getAttribute('aria-checked') !== '
 
 // ---------------- 关联：同名提示、一步关联、取消与撤销 ----------------
 const linkParts = it => ENDS().flatMap(end => endParts(it, end).filter(p => !p.mod.protected).map(p => ({ project: end, component: p.mod.component, key: p.mod.key })));
-const itemNames = it => uniq([it.name, ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.name, m.key]))]);
+const itemNames = it => uniq([it.rawName, ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.name, m.key]))]);
 const itemVers = it => uniq([...SLOTS.flatMap(s => it.slots[s].installed.map(m => m.version)), it.version]);
 const nameKey = s => normModKey(String(s || '').replace(/\(.*?\)|\[.*?\]/g, ''));
 const alike = (names, other) => { const b = nameKey(other); return names.map(nameKey).some(a => a && b && (a === b || (a.length > 3 && b.includes(a)) || (b.length > 3 && a.includes(b)))); };
@@ -350,7 +350,7 @@ async function loadGuesses(items) {
   for (let i = 0; i < want.length; i += 12) {
     const part = want.slice(i, i + 12);
     let found = {}, github = {};
-    try { ({ found = {}, github = {} } = await post('/api/links/suggest', { items: part.map(it => ({ tag: it.id, name: it.name, key: linkParts(it)[0]?.key || '', parts: linkParts(it) })) })); }
+    try { ({ found = {}, github = {} } = await post('/api/links/suggest', { items: part.map(it => ({ tag: it.id, name: it.rawName, key: linkParts(it)[0]?.key || '', parts: linkParts(it) })) })); }
     catch (e) { log('查找同名模组失败：' + e.message, 'warn'); }
     for (const it of part) {
       const f = found[it.id], repo = github[it.id];

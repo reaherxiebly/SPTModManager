@@ -686,6 +686,83 @@ pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> A
     Ok(json!({ "ok": true, "name": name }))
 }
 
+/// 批量给压缩包改名，安装记录、下载记录、标签都跟着改。
+#[tauri::command]
+pub async fn rename_archives(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let items: Vec<crate::rename::Rename> = serde_json::from_value(body.get("items").cloned().unwrap_or_else(|| json!([])))?;
+    crate::rename::rename_archives(&state.paths, &state.library, &config.archive_dir, &items).await
+}
+
+/// 要整理的是压缩包目录里的文件（`name`），还是从别处拖进来的（`path`）。
+fn tidy_source(config: &Config, body: &Value) -> AppResult<(PathBuf, String)> {
+    let name = text_of(body, "name");
+    if name.is_empty() {
+        let path = crate::util::normalize_path(Path::new(text_of(body, "path")));
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !is_archive_name(&name) {
+            return Err(AppError::new("只能整理 zip / 7z / rar / tar 压缩包"));
+        }
+        return Ok((path, name));
+    }
+    let dir = Path::new(&config.archive_dir);
+    let file = assert_inside(dir, &dir.join(name))?;
+    if config.archive_dir.is_empty() || !is_archive_name(name) || Path::new(name).file_name().is_none_or(|n| n != name) {
+        return Err(AppError::new("无效的压缩包名"));
+    }
+    Ok((file, name.to_string()))
+}
+
+/// 看一个压缩包的目录要不要整理。
+#[tauri::command]
+pub async fn tidy_scan(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (file, name) = tidy_source(&config, &body)?;
+    let origin = state.library.origin(&file).await.unwrap_or(name);
+    crate::tidy::scan(&state.paths, &file, &strip_archive_ext(&origin)).await
+}
+
+/// 检查 AI 安排的目录。
+#[tauri::command]
+pub async fn tidy_plan(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let moves: Vec<crate::tidy::Move> = serde_json::from_value(body.get("moves").cloned().unwrap_or_else(|| json!([])))?;
+    crate::tidy::plan(&state.paths, text_of(&body, "id"), &moves).await
+}
+
+/// 按排好的目录重新打包，保存到压缩包目录。
+#[tauri::command]
+pub async fn tidy_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (file, _) = tidy_source(&config, &body)?;
+    let known = state.library.analysis(&file, None).await.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
+    let (saved, kept) =
+        crate::tidy::apply(&state.paths, &state.library, &config.archive_dir, text_of(&body, "id"), &file, text_of(&body, "to")).await?;
+    let name = saved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // 已经整理好了，分析失败不算失败：列表里可以再分析一次
+    let cached = analyze_file(&state, &config, &saved, &name, false, known).await.unwrap_or(Value::Null);
+    Ok(json!({ "name": name, "kept": kept, "path": saved.to_string_lossy(), "cached": cached }))
+}
+
+/// 撤销整理，换回原来的压缩包。
+#[tauri::command]
+pub async fn tidy_undo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let known = state.library.analysis(&Path::new(&config.archive_dir).join(text_of(&body, "name")), None).await;
+    let known = known.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
+    let file =
+        crate::tidy::undo(&state.paths, &state.library, &config.archive_dir, text_of(&body, "name"), text_of(&body, "kept"), text_of(&body, "old")).await?;
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let cached = analyze_file(&state, &config, &file, &name, false, known).await.unwrap_or(Value::Null);
+    Ok(json!({ "name": name, "cached": cached }))
+}
+
+/// 在 GitHub 上找项目简介，给 AI 起名时参考。
+#[tauri::command]
+pub async fn github_about(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let queries: Vec<String> = serde_json::from_value(body.get("queries").cloned().unwrap_or_else(|| json!([])))?;
+    Ok(state.github.about(&queries).await)
+}
+
 #[tauri::command]
 pub async fn archives_status(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
@@ -739,14 +816,16 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             return Ok(cached);
         }
     }
-    let (tmp_id, _dir, analysis) = match extract_and_analyze(&state.paths, &file, &name).await {
-        Ok(value) => value,
-        Err(err) => return Err(err),
-    };
+    analyze_file(&state, &config, &file, &name, enrich, Value::Null).await
+}
+
+/// 解压分析压缩包目录里的一个文件，结果写进缓存。`forge` 是已经知道的 Forge 信息，没有就传空。
+async fn analyze_file(state: &AppState, config: &Config, file: &Path, name: &str, enrich: bool, mut forge: Value) -> AppResult<Value> {
+    let (tmp_id, _dir, analysis) = extract_and_analyze(&state.paths, file, name).await?;
     let outcome = async {
         let root_parts = root_parts_of(&analysis).await;
         let installed = installed_status(
-            &config,
+            config,
             &analysis.server_keys,
             &analysis.client_keys,
             &analysis.patcher_keys,
@@ -755,10 +834,10 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             &mut HashMap::new(),
         )
         .await;
-        let mut forge = Value::Null;
         if enrich {
+            forge = Value::Null;
             let probe_name = if analysis.name.is_empty() {
-                name.clone()
+                name.to_string()
             } else {
                 analysis.name.clone()
             };
@@ -807,7 +886,7 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
         summary["rootKeys"] = json!(root_keys);
         // 从 GitHub 下载或手动关联过的，重新分析后仍然记得
         let downloads = state.library.downloads(&config.archive_dir).await;
-        let github = record_of(&downloads, &name).and_then(link_of).filter(|l| l.id.forge_id().is_none());
+        let github = record_of(&downloads, name).and_then(link_of).filter(|l| l.id.forge_id().is_none());
         let result = json!({
             "name": name,
             "analysis": summary,
@@ -815,7 +894,7 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             "forge": if github.is_some() { Value::Null } else { forge },
             "github": github.map(|l| json!({ "id": l.id, "name": l.name, "version": l.version, "file": l.file })),
         });
-        let _ = state.library.analysis(&file, Some(result.clone())).await;
+        let _ = state.library.analysis(file, Some(result.clone())).await;
         Ok(result)
     }
     .await;

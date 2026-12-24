@@ -60,7 +60,7 @@ async function sptCheck(quiet = false) {
   sgDraw();
   try {
     const items = sgMods().map(it => ({
-      tag: sgTag(it), name: it.name, key: linkParts(it)[0]?.key || '', id: sgSource(it)?.id ?? null, compat: modCompatOf(it) || null,
+      tag: sgTag(it), name: it.rawName, key: linkParts(it)[0]?.key || '', id: sgSource(it)?.id ?? null, compat: modCompatOf(it) || null,
       version: it.link?.version && it.link.version !== '?' ? it.link.version : itemVers(it)[0] || '',
     }));
     const r = await post('/api/spt/upgrade-check', { version: n.v, from: n.cur, fika: usesFika(), items });

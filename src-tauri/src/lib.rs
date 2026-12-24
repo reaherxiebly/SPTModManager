@@ -38,6 +38,7 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod records;
+mod rename;
 mod save_owner;
 mod savefile;
 mod saves;
@@ -45,6 +46,7 @@ mod server_probe;
 mod source;
 mod spt_upgrade;
 mod state;
+mod tidy;
 mod updates;
 mod upgrade;
 mod util;
@@ -124,6 +126,12 @@ pub fn run() {
             commands::copy_mod_to_project,
             commands::list_archives,
             commands::delete_archive,
+            commands::rename_archives,
+            commands::tidy_scan,
+            commands::tidy_plan,
+            commands::tidy_apply,
+            commands::tidy_undo,
+            commands::github_about,
             commands::archives_status,
             commands::analyze_archive,
             commands::install_archives,

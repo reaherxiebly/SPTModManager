@@ -808,6 +808,39 @@ impl GitHub {
         }
     }
 
+    /// 按名称找项目，或者读已知项目的简介，给 AI 起名时参考。只用搜索接口：它的次数单独算，
+    /// 不占用检查更新的那 60 次。被限制时停下，已经查到的照样返回。
+    pub async fn about(&self, queries: &[String]) -> Value {
+        let mut out = serde_json::Map::new();
+        let mut warning = String::new();
+        for query in queries.iter().map(|q| q.trim()).filter(|q| !q.is_empty()).take(8) {
+            let words = if is_repo(query) { format!("repo:{query}") } else { format!("\"{}\" spt in:name,description,readme", query.replace('"', " ")) };
+            let path = format!("/search/repositories?per_page=4&q={}", crate::forge::urlencode(&words));
+            match self.get(&path).await {
+                Answer::Ok(value) => {
+                    let field = |r: &Value, name: &str| r.get(name).and_then(Value::as_str).unwrap_or("").chars().take(300).collect::<String>();
+                    let list = value.get("items").and_then(Value::as_array).into_iter().flatten();
+                    let found: Vec<Value> = list
+                        .map(|r| json!({ "name": field(r, "full_name"), "description": field(r, "description"), "stars": r.get("stargazers_count") }))
+                        .collect();
+                    out.insert(query.to_string(), json!(found));
+                }
+                Answer::Missing => {
+                    out.insert(query.to_string(), json!([]));
+                }
+                Answer::Limited(_) => {
+                    warning = "GitHub 暂时限制了搜索次数，有些没有查到".into();
+                    break;
+                }
+                Answer::Failed(why) => {
+                    warning = why;
+                    break;
+                }
+            }
+        }
+        json!({ "results": out, "warning": warning })
+    }
+
     /// 取得这些项目的发布。`max_age_ms` 以内查过的直接用缓存。
     pub async fn repos(&self, names: &BTreeSet<String>, max_age_ms: i64) -> Found {
         let now = chrono::Utc::now().timestamp_millis();
