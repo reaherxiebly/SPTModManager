@@ -34,7 +34,7 @@
     const name = ['Bot Placement', 'Classic Movement', 'Cooking Grenades', 'Dynamic Maps', "Acid's Very Long Progressive Bot System"][i % 5] + ' ' + i;
     MODS.main.push(row(i % 3 ? 'client' : 'server', name.replace(/\W/g, ''), name, i % 4 ? `1.${i}.0` : '', { enabled: i % 6 > 0, author: i % 2 ? 'acidphantasm' : '', managed: i % 2 > 0, ...(i % 7 ? {} : { compat: '~4.0.0', compatRange: SptCompat.parseSptRange('~4.0.0') }) }));
   }
-  let running = has('running'), checkedAt = Date.now() - 3 * 3600e3, start = true, tasks = [], pathF = 'E:\\Games\\SPT-Headless';
+  let running = has('running'), oldOn = false, checkedAt = Date.now() - 3 * 3600e3, start = true, tasks = [], pathF = 'E:\\Games\\SPT-Headless';
   const ARCS = ['MoreBots-1.2.0.zip', 'SAIN-4.1.2.7z', 'LootingBots-1.4.2.zip'].map((name, i) => ({ name, size: 2400000 * (i + 1), mtime: i + 1 }));
   const arcLinks = {};
   const each = fn => { for (const end of ['main', 'headless']) for (const m of MODS[end]) fn(m, end); };
@@ -43,10 +43,10 @@
   // clash=1：安装会覆盖其他模组的文件
   window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
-    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.25.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
+    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.26.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
-    procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; return p; },
-    procs_control: async () => { running = false; return { state: await H.procs() }; },
+    procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; if (oldOn) p.groups.inactiveServer = p.groups.all = onn; return p; },
+    procs_control: async () => { running = oldOn = false; return { state: await H.procs() }; },
     launch: () => { running = true; return { alreadyRunning: false }; },
     list_mods: async ({ project }) => { await wait(Number(Q.get('scan') || 0)); const l = clone(MODS[project] || []); return { server: l.filter(m => m.component === 'server'), client: l.filter(m => m.component !== 'server'), manifests: l.filter(m => m.managed && m.archive).map(m => ({ id: m.key, name: m.name, version: m.version, archive: m.archive, files: 4, installedAt: m.installedAt, forgeId: m.link?.id })) }; },
     list_archives: () => ({ dir: 'E:\\Games\\SPT\\downloads', files: clone(ARCS) }),
@@ -123,7 +123,7 @@
     if (H[cmd]) { await new Promise(r => setTimeout(r, 25)); return H[cmd](args || {}); }
     return base(cmd, args);
   };
-  window.__mock = { MODS, FORGE, setRunning: v => { running = v; },
+  window.__mock = { MODS, FORGE, setRunning: v => { running = v; }, running: () => running, setOld: v => { oldOn = v; },
     // 假装已经把 SPT 装到新文件夹：主端换成新版本，只剩 SPT 自带的组件
     async upgraded(version, mainPath, keep = []) {
       const s = await H.app_state(); s.mainPath = mainPath; s.main.detected.sptVersion = version;

@@ -9,6 +9,7 @@ use crate::compat::{compat_label, compat_level, norm_ver, project_family, Compat
 use crate::config::{
     list_projects, load_config, other_which, project_from_config, require_project, save_config,
     Config,
+    Project,
 };
 use crate::conflicts::{OnConflict, Scan};
 use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
@@ -81,6 +82,9 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "downloadProxy": config.download_proxy,
         "githubMirror": config.github_mirror,
         "checkModUpdates": config.check_mod_updates,
+        "serverOnly": config.server_only,
+        "remoteServer": config.remote_server,
+        "remoteAddress": config.remote_address,
         "main": main.map(|d| json!({ "path": config.main_path, "detected": d })),
         "headless": headless.map(|d| json!({ "path": config.headless_path, "detected": d })),
         "recoveryNotices": state.recovery.take(),
@@ -90,12 +94,14 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
 #[tauri::command]
 pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let mut config = load_config(&state.paths).await;
+    let before = config.clone();
     if let Some(value) = body.get("mainPath").and_then(|v| v.as_str()) {
         let path = crate::util::normalize_path(Path::new(value));
         if !value.is_empty() && !path.exists() {
             return Err(AppError::new(format!("目录不存在: {}", path.display())));
         }
         if !value.is_empty() {
+            crate::remote::refuse_share(&path)?;
             let detected = detect_project(&path.to_string_lossy()).await;
             if let Some(problem) = crate::detect::game_dir_problem(&detected, "主端") {
                 return Err(AppError::new(problem));
@@ -109,6 +115,10 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
             return Err(AppError::new(format!("目录不存在: {}", path.display())));
         }
         if !value.is_empty() {
+            if config.server_only {
+                return Err(AppError::new("这台电脑只当服务器，只用一个目录，不需要 Fika 端"));
+            }
+            crate::remote::refuse_share(&path)?;
             let detected = detect_project(&path.to_string_lossy()).await;
             if let Some(problem) = crate::detect::game_dir_problem(&detected, "Fika 端") {
                 return Err(AppError::new(problem));
@@ -159,16 +169,32 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
     if let Some(value) = body.get("checkModUpdates").and_then(|v| v.as_bool()) {
         config.check_mod_updates = value;
     }
+    if let Some(value) = body.get("remoteAddress").and_then(|v| v.as_str()) {
+        config.remote_address = crate::remote::parse_address(value)?;
+    }
+    if let Some(value) = body.get("remoteServer").and_then(|v| v.as_bool()) {
+        if value && config.server_only {
+            return Err(AppError::new("这台电脑只当服务器，不连别的服务端"));
+        }
+        config.remote_server = value;
+    }
+    if let Err(err) = crate::save_sync::leaving(&state.paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     save_config(&state.paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(&state.paths, &state.records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     state.net.apply(crate::download::settings_from_config(&config));
     crate::applog::info(
         "config",
         format!(
-            "已保存配置: main={} headless={} headlessEnabled={} displayMode={}",
+            "已保存配置: main={} headless={} headlessEnabled={} displayMode={} remoteServer={}",
             !config.main_path.is_empty(),
             !config.headless_path.is_empty(),
             config.headless_enabled,
-            config.display_mode
+            config.display_mode,
+            config.remote_server
         ),
     );
     if body.get("displayMode").is_some() && !config.display_mode.is_empty() {
@@ -179,6 +205,76 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         });
     }
     Ok(json!({ "ok": true }))
+}
+
+/// 选好的文件夹是不是在别的电脑上。`share` 是它的网络路径，在本机时为空。
+#[tauri::command]
+pub async fn check_game_folder(path: String) -> AppResult<Value> {
+    let share = tokio::task::spawn_blocking(move || crate::remote::share_of(&crate::util::normalize_path(Path::new(&path))))
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?;
+    Ok(json!({ "share": share.unwrap_or_default() }))
+}
+
+/// 看看选的目录能不能当服务器，里面有什么。只读。
+#[tauri::command]
+pub async fn inspect_server_folder(path: String) -> AppResult<Value> {
+    Ok(crate::role::inspect(&path).await)
+}
+
+/// 换这台电脑的用途。`role`：server 只当服务器（`path` 是服务器目录）/ play 玩游戏（`path` 是主端）。
+#[tauri::command]
+pub async fn set_role(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let mut config = load_config(&state.paths).await;
+    let before = config.clone();
+    let (role, path) = (text_of(&body, "role"), text_of(&body, "path"));
+    if path.is_empty() {
+        return Err(AppError::new("没有选目录"));
+    }
+    ensure_stopped(&state, &config, "再更改这台电脑的用途").await?;
+    // 改成服务器以后就没有 Fika 端了。趁档案备份还记在原来那一端名下，先把两端的存档同步好
+    if role == "server" && !before.headless_path.is_empty() {
+        if let Err(err) = crate::save_sync::auto_sync(&state.paths, &state.records, &before, true).await {
+            crate::applog::warn("saves", format!("更改用途前没能自动同步存档：{}", err.error));
+        }
+    }
+    match role {
+        "server" => crate::role::to_server(&state.paths, &mut config, path).await?,
+        "play" => crate::role::to_play(&state.paths, &mut config, path).await?,
+        _ => return Err(AppError::new("无效的用途")),
+    }
+    if let Err(err) = crate::save_sync::leaving(&state.paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
+    save_config(&state.paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(&state.paths, &state.records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
+    crate::applog::info("config", format!("已更改这台电脑的用途: {}", crate::role::describe(&config)));
+    Ok(json!({ "ok": true }))
+}
+
+/// 试着连一下别的电脑上的服务端，顺便看版本是不是和主端一样。
+#[tauri::command]
+pub async fn remote_test(state: tauri::State<'_, AppState>, address: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let local = if config.main_path.is_empty() { String::new() } else { detect_project(&config.main_path).await.spt_version };
+    crate::remote::test(&address, &local).await
+}
+
+/// 朋友能用来连这台电脑的地址。
+#[tauri::command]
+pub async fn server_addresses(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (target, _) = runtime_context(&config).await;
+    let root = PathBuf::from(target.get("path").and_then(Value::as_str).unwrap_or(""));
+    let (candidates, log) = crate::server_probe::server_address_candidates(&state.sessions, &root).await;
+    let port = candidates.first().map_or(crate::remote::PORT as u32, |c| c.port);
+    // 4.0 起默认用 https；日志里写着 http 的（装了改协议的模组）照它写
+    let proto = log.address.as_ref().and_then(|a| a.get("proto")).and_then(Value::as_str).unwrap_or("https").to_lowercase();
+    let list = tokio::task::spawn_blocking(crate::remote::reaches).await.map_err(|e| AppError::new(e.to_string()))?;
+    let rows: Vec<Value> = list.iter().map(|r| json!({ "name": r.name, "who": r.who, "ip": r.ip, "url": format!("{proto}://{}:{port}", r.ip) })).collect();
+    Ok(json!({ "addresses": rows }))
 }
 
 #[tauri::command]
@@ -686,6 +782,83 @@ pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> A
     Ok(json!({ "ok": true, "name": name }))
 }
 
+/// 批量给压缩包改名，安装记录、下载记录、标签都跟着改。
+#[tauri::command]
+pub async fn rename_archives(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let items: Vec<crate::rename::Rename> = serde_json::from_value(body.get("items").cloned().unwrap_or_else(|| json!([])))?;
+    crate::rename::rename_archives(&state.paths, &state.library, &config.archive_dir, &items).await
+}
+
+/// 要整理的是压缩包目录里的文件（`name`），还是从别处拖进来的（`path`）。
+fn tidy_source(config: &Config, body: &Value) -> AppResult<(PathBuf, String)> {
+    let name = text_of(body, "name");
+    if name.is_empty() {
+        let path = crate::util::normalize_path(Path::new(text_of(body, "path")));
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !is_archive_name(&name) {
+            return Err(AppError::new("只能整理 zip / 7z / rar / tar 压缩包"));
+        }
+        return Ok((path, name));
+    }
+    let dir = Path::new(&config.archive_dir);
+    let file = assert_inside(dir, &dir.join(name))?;
+    if config.archive_dir.is_empty() || !is_archive_name(name) || Path::new(name).file_name().is_none_or(|n| n != name) {
+        return Err(AppError::new("无效的压缩包名"));
+    }
+    Ok((file, name.to_string()))
+}
+
+/// 看一个压缩包的目录要不要整理。
+#[tauri::command]
+pub async fn tidy_scan(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (file, name) = tidy_source(&config, &body)?;
+    let origin = state.library.origin(&file).await.unwrap_or(name);
+    crate::tidy::scan(&state.paths, &file, &strip_archive_ext(&origin)).await
+}
+
+/// 检查 AI 安排的目录。
+#[tauri::command]
+pub async fn tidy_plan(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let moves: Vec<crate::tidy::Move> = serde_json::from_value(body.get("moves").cloned().unwrap_or_else(|| json!([])))?;
+    crate::tidy::plan(&state.paths, text_of(&body, "id"), &moves).await
+}
+
+/// 按排好的目录重新打包，保存到压缩包目录。
+#[tauri::command]
+pub async fn tidy_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (file, _) = tidy_source(&config, &body)?;
+    let known = state.library.analysis(&file, None).await.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
+    let (saved, kept) =
+        crate::tidy::apply(&state.paths, &state.library, &config.archive_dir, text_of(&body, "id"), &file, text_of(&body, "to")).await?;
+    let name = saved.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // 已经整理好了，分析失败不算失败：列表里可以再分析一次
+    let cached = analyze_file(&state, &config, &saved, &name, false, known).await.unwrap_or(Value::Null);
+    Ok(json!({ "name": name, "kept": kept, "path": saved.to_string_lossy(), "cached": cached }))
+}
+
+/// 撤销整理，换回原来的压缩包。
+#[tauri::command]
+pub async fn tidy_undo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let known = state.library.analysis(&Path::new(&config.archive_dir).join(text_of(&body, "name")), None).await;
+    let known = known.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
+    let file =
+        crate::tidy::undo(&state.paths, &state.library, &config.archive_dir, text_of(&body, "name"), text_of(&body, "kept"), text_of(&body, "old")).await?;
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let cached = analyze_file(&state, &config, &file, &name, false, known).await.unwrap_or(Value::Null);
+    Ok(json!({ "name": name, "cached": cached }))
+}
+
+/// 在 GitHub 上找项目简介，给 AI 起名时参考。
+#[tauri::command]
+pub async fn github_about(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let queries: Vec<String> = serde_json::from_value(body.get("queries").cloned().unwrap_or_else(|| json!([])))?;
+    Ok(state.github.about(&queries).await)
+}
+
 #[tauri::command]
 pub async fn archives_status(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
@@ -739,14 +912,16 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             return Ok(cached);
         }
     }
-    let (tmp_id, _dir, analysis) = match extract_and_analyze(&state.paths, &file, &name).await {
-        Ok(value) => value,
-        Err(err) => return Err(err),
-    };
+    analyze_file(&state, &config, &file, &name, enrich, Value::Null).await
+}
+
+/// 解压分析压缩包目录里的一个文件，结果写进缓存。`forge` 是已经知道的 Forge 信息，没有就传空。
+async fn analyze_file(state: &AppState, config: &Config, file: &Path, name: &str, enrich: bool, mut forge: Value) -> AppResult<Value> {
+    let (tmp_id, _dir, analysis) = extract_and_analyze(&state.paths, file, name).await?;
     let outcome = async {
         let root_parts = root_parts_of(&analysis).await;
         let installed = installed_status(
-            &config,
+            config,
             &analysis.server_keys,
             &analysis.client_keys,
             &analysis.patcher_keys,
@@ -755,10 +930,10 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             &mut HashMap::new(),
         )
         .await;
-        let mut forge = Value::Null;
         if enrich {
+            forge = Value::Null;
             let probe_name = if analysis.name.is_empty() {
-                name.clone()
+                name.to_string()
             } else {
                 analysis.name.clone()
             };
@@ -807,7 +982,7 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
         summary["rootKeys"] = json!(root_keys);
         // 从 GitHub 下载或手动关联过的，重新分析后仍然记得
         let downloads = state.library.downloads(&config.archive_dir).await;
-        let github = record_of(&downloads, &name).and_then(link_of).filter(|l| l.id.forge_id().is_none());
+        let github = record_of(&downloads, name).and_then(link_of).filter(|l| l.id.forge_id().is_none());
         let result = json!({
             "name": name,
             "analysis": summary,
@@ -815,7 +990,7 @@ pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> 
             "forge": if github.is_some() { Value::Null } else { forge },
             "github": github.map(|l| json!({ "id": l.id, "name": l.name, "version": l.version, "file": l.file })),
         });
-        let _ = state.library.analysis(&file, Some(result.clone())).await;
+        let _ = state.library.analysis(file, Some(result.clone())).await;
         Ok(result)
     }
     .await;
@@ -2279,7 +2454,7 @@ pub async fn spt_prepare(state: tauri::State<'_, AppState>, body: Value) -> AppR
 ///
 /// 以前安装流程只在日志里写「已设为主端」，配置里的主端目录并没有更新，
 /// 「设置 → 目录」仍显示未设置，概览、模组管理等也都读不到新装的 SPT。
-pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &mut Value) -> AppResult<()> {
+pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, records: &crate::records::Records, summary: &mut Value) -> AppResult<()> {
     let target = summary.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if target.is_empty() {
         return Ok(());
@@ -2290,6 +2465,7 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
         return Ok(());
     }
     let mut config = load_config(paths).await;
+    let before = config.clone();
     let previous = config.main_path.clone();
     let changed = previous.is_empty() || !crate::util::same_location(Path::new(&previous), Path::new(&target));
     config.main_path = crate::util::normalize_path(Path::new(&target)).to_string_lossy().to_string();
@@ -2300,8 +2476,15 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
         config.headless_path.clear();
         config.headless_enabled = false;
     }
+    if let Err(err) = crate::save_sync::leaving(paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     save_config(paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(paths, records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     summary["mainSet"] = json!(true);
+    summary["mainName"] = json!(crate::config::project_from_config(&config, "main").map_or("主端".into(), |p| p.name));
     summary["previousMain"] = json!(if changed { previous } else { String::new() });
     Ok(())
 }
@@ -2310,6 +2493,7 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
 pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let installer = state.installer.clone();
     let paths = state.paths.clone();
+    let records = state.records.clone();
     let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         let mut summary = installer
@@ -2321,7 +2505,7 @@ pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppR
                 }
             })
             .await?;
-        adopt_installed_main(&paths, &mut summary).await?;
+        adopt_installed_main(&paths, &records, &mut summary).await?;
         crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
         Ok(summary)
     })
@@ -2334,9 +2518,11 @@ fn main_adopted_message(summary: &Value) -> String {
     if summary.get("mainSet").and_then(|v| v.as_bool()) != Some(true) {
         return format!("文件已安装到 {target}，但没有识别到 SPT 服务端，未设为主端。请在「设置 → 目录」中检查。");
     }
+    // 只当服务器的电脑上叫「服务器」
+    let name = summary.get("mainName").and_then(|v| v.as_str()).unwrap_or("主端");
     match summary.get("previousMain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        Some(previous) => format!("已把主端从 {previous} 切换为 {target}。原目录的文件保持不变。"),
-        None => format!("已设为主端：{target}"),
+        Some(previous) => format!("已把{name}从 {previous} 切换为 {target}。原目录的文件保持不变。"),
+        None => format!("已设为{name}：{target}"),
     }
 }
 
@@ -2388,6 +2574,7 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let net = state.net.clone();
     let paths = state.paths.clone();
+    let records = state.records.clone();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         let log = {
             let job = job.clone();
@@ -2420,7 +2607,7 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
             .await;
         installer.discard(&token).await;
         let mut summary = result?;
-        adopt_installed_main(&paths, &mut summary).await?;
+        adopt_installed_main(&paths, &records, &mut summary).await?;
         crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
         Ok(summary)
     })
@@ -2549,11 +2736,140 @@ pub async fn community_restore(state: tauri::State<'_, AppState>, body: Value) -
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    ensure_stopped(&state, &config, "再修改语言文件").await?;
-    state
-        .community
-        .restore(&target.path, body.get("id").and_then(|v| v.as_str()).unwrap_or(""))
-        .await
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if !state.community.is_mods(id).await {
+        ensure_stopped(&state, &config, "再修改语言文件").await?;
+    }
+    state.community.restore(&target.path, id).await
+}
+
+// ---------------------------------------------------------------- 模组汉化（F12 设置界面）
+
+async fn loc_project(state: &tauri::State<'_, AppState>, body: &Value) -> AppResult<Project> {
+    let config = load_config(&state.paths).await;
+    require_project(&config, body.get("project").and_then(|v| v.as_str()).unwrap_or("main"))
+}
+
+/// 请求里的 `project` 对应的游戏目录
+async fn loc_root(state: &tauri::State<'_, AppState>, body: &Value) -> AppResult<String> {
+    Ok(loc_project(state, body).await?.path)
+}
+
+fn str_field<'a>(body: &'a Value, key: &str) -> &'a str {
+    body.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn list_field<T: serde::de::DeserializeOwned>(body: &Value, key: &str) -> AppResult<Vec<T>> {
+    let list = body.get(key).cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value(list).map_err(|e| AppError::new(format!("请求内容不对：{e}")))
+}
+
+#[tauri::command]
+pub async fn mod_loc_list(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let partners = crate::mod_loc::find::partners(&state.paths, &project).await;
+    crate::mod_loc::list(&state.paths, &project.path, partners).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_content(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::mod_loc::content(&state.paths, &loc_root(&state, &body).await?, str_field(&body, "guid")).await
+}
+
+/// 译文存进管理器，不动游戏目录
+#[tauri::command]
+pub async fn mod_loc_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let items = list_field(&body, "items")?;
+    crate::mod_loc::save(&state.paths, &root, str_field(&body, "guid"), &items, str_field(&body, "by"), str_field(&body, "model")).await
+}
+
+/// 装到某一端。只写译文文件，F12 中文插件会自己读取，所以游戏开着也能装。
+#[tauri::command]
+pub async fn mod_loc_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let targets = list_field(&body, "items")?;
+    crate::mod_loc::install(&state.paths, &state.community, &root, &targets, str_field(&body, "label")).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_toggle(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let guids: Vec<String> = list_field(&body, "guids")?;
+    crate::mod_loc::toggle(&state.community, &root, &guids, body.get("on").and_then(|v| v.as_bool()).unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_remove(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let guids: Vec<String> = list_field(&body, "guids")?;
+    crate::mod_loc::remove(&state.paths, &state.community, &root, &guids, str_field(&body, "label")).await
+}
+
+/// 查一个模组有没有现成的中文。正在看哪个地方逐条发给界面。
+#[tauri::command]
+pub async fn mod_loc_find(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+    on_event: tauri::ipc::Channel<Value>,
+) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let want = serde_json::from_value(body)?;
+    let net = state.net.settings();
+    let tools = crate::mod_loc::find::Tools { paths: &state.paths, net: &net, forge: &state.forge, github: &state.github };
+    let mut step = |n: u8| {
+        let _ = on_event.send(json!({ "step": n }));
+    };
+    crate::mod_loc::find::find(tools, &project, &want, &mut step).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_find_stop(run_id: String) -> AppResult<Value> {
+    crate::mod_loc::find::stop(&run_id);
+    Ok(json!({ "ok": true }))
+}
+
+/// 看看选的文件或链接是哪一种汉化，不动游戏目录
+#[tauri::command]
+pub async fn mod_loc_read(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let (guid, source, token) = (str_field(&body, "guid"), str_field(&body, "source"), str_field(&body, "token"));
+    crate::mod_loc::import::read(&state.paths, &state.net, &project, guid, source, token).await
+}
+
+/// 装上认出来的汉化。译文游戏开着也能装，带程序文件的要先退出
+#[tauri::command]
+pub async fn mod_loc_import(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let token = str_field(&body, "token");
+    if crate::mod_loc::import::needs_stop(token).await {
+        ensure_stopped(&state, &load_config(&state.paths).await, "再安装带程序文件的汉化").await?;
+    }
+    crate::mod_loc::import::install(&state.paths, &state.community, &project, token, str_field(&body, "label")).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_patch_toggle(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再开关汉化插件").await?;
+    let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+    crate::mod_loc::patch::toggle(&state.paths, &state.community, &project, str_field(&body, "guid"), on).await
+}
+
+/// 卸载汉化插件，或者把替换掉的模组本体换回来
+#[tauri::command]
+pub async fn mod_loc_patch_remove(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再改动汉化插件").await?;
+    crate::mod_loc::patch::remove(&state.paths, &state.community, &root, str_field(&body, "guid"), str_field(&body, "label")).await
+}
+
+/// 撤销过的记录重新装上：撤销「换回原版」时用
+#[tauri::command]
+pub async fn community_redo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再修改模组文件").await?;
+    state.community.redo(&root, str_field(&body, "id")).await
 }
 
 async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config, then: &str) -> AppResult<()> {
@@ -2582,10 +2898,14 @@ pub async fn create_instance_job(state: tauri::State<'_, AppState>, body: Value)
     if config.main_path.is_empty() {
         return Err(AppError::new("未设置主端目录"));
     }
+    if config.server_only {
+        return Err(AppError::new("这台电脑只当服务器，只用一个目录，不需要 Fika 端"));
+    }
     let target = body.get("targetPath").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if target.is_empty() {
         return Err(AppError::new("未选择目标文件夹"));
     }
+    crate::remote::refuse_share(Path::new(&target))?;
     let mode = if body.get("mode").and_then(|v| v.as_str()) == Some("copy") {
         "copy".to_string()
     } else {
@@ -2713,7 +3033,7 @@ pub async fn server_ready_state(state: tauri::State<'_, AppState>) -> AppResult<
 #[tauri::command]
 pub async fn headless_issues(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let project = require_project(&config, "headless")?;
+    let project = crate::config::headless_host(&config)?;
     collect_headless_issues(&project).await
 }
 
@@ -2723,7 +3043,7 @@ pub async fn disable_headless_issues(
     body: Value,
 ) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let project = require_project(&config, "headless")?;
+    let project = crate::config::headless_host(&config)?;
     crate::headless::disable_issues(&project, &body).await
 }
 
@@ -2922,7 +3242,7 @@ pub async fn restore_profile_backup(state: tauri::State<'_, AppState>, body: Val
     let target = require_project(&config, body.get("project").and_then(Value::as_str).unwrap_or("main"))?;
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let only = body.get("file").and_then(Value::as_str).unwrap_or("");
-    crate::profile_backup::restore(&state.paths, &target.id, Path::new(&target.path), id, only).await
+    crate::save_sync::restore_backup(&state.paths, &state.records, &config, &target, id, only).await
 }
 
 /// 在资源管理器中打开某个端的档案备份目录。
@@ -2942,19 +3262,28 @@ pub async fn open_profile_backup_dir(state: tauri::State<'_, AppState>, project:
 }
 
 /// 存档管理。`action`：list 列出、check 检查、fix 修复、bring 从旧目录带过来、moved 核对完收起、
-/// backup 手动备份、peek 查看一块、edit 按路径修改。各自的参数见 `saves.rs`。
+/// backup 手动备份、peek 查看一块、edit 按路径修改；compare 比较两端、sync 同步、unsync 换回同步前、
+/// remove 删除（进回收站）、restore 从回收站恢复、purge 彻底删除。各自的参数见 `saves.rs` 和 `save_sync.rs`。
 #[tauri::command]
 pub async fn saves(state: tauri::State<'_, AppState>, action: String, body: Value) -> AppResult<Value> {
     let paths = &state.paths;
     match action.as_str() {
         "list" => crate::saves::list(paths, &body).await,
         "check" => crate::saves::check(paths, &body).await,
-        "fix" => crate::saves::fix(paths, &body).await,
-        "bring" => crate::saves::bring(paths, &body).await,
+        "fix" => crate::saves::fix(paths, &state.records, &body).await,
+        "bring" => crate::saves::bring(paths, &state.records, &body).await,
         "moved" => crate::saves::forget_move(paths, &body).await,
         "backup" => crate::saves::backup(paths, &body).await,
         "peek" => crate::saves::peek(paths, &body).await,
-        "edit" => crate::saves::edit(paths, &body).await,
+        "edit" => crate::saves::edit(paths, &state.records, &body).await,
+        "compare" => crate::save_sync::compare(paths, &body).await,
+        "sync" => crate::save_sync::sync(paths, &state.records, &body).await,
+        "auto" => crate::save_sync::auto_sync(paths, &state.records, &load_config(paths).await, true).await,
+        "follow" => crate::save_sync::follow(paths, &body).await,
+        "unsync" => crate::save_sync::unsync(paths, &state.records, &body).await,
+        "remove" => crate::save_sync::remove(paths, &state.records, &body).await,
+        "restore" => crate::save_sync::restore(paths, &state.records, &body).await,
+        "purge" => crate::save_sync::purge(paths, &body).await,
         _ => Err(AppError::new("不认识的存档操作")),
     }
 }
@@ -3137,7 +3466,7 @@ mod adopt_tests {
 
         // 没有主端 → 设为主端
         let mut summary = json!({ "target": first.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert_eq!(summary["mainSet"], json!(true));
         assert_eq!(summary["previousMain"], json!(""));
         let config = load_config(&paths).await;
@@ -3149,7 +3478,7 @@ mod adopt_tests {
         config.headless_path = second.to_string_lossy().to_string();
         save_config(&paths, &config).await.unwrap();
         let mut summary = json!({ "target": second.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert!(summary["previousMain"].as_str().unwrap().ends_with("SPT-A"));
         let config = load_config(&paths).await;
         assert!(crate::util::same_location(Path::new(&config.main_path), &second));
@@ -3160,7 +3489,7 @@ mod adopt_tests {
         let bare = base.join("NoServer");
         std::fs::create_dir_all(&bare).unwrap();
         let mut summary = json!({ "target": bare.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert_eq!(summary["mainSet"], json!(false));
         assert!(crate::util::same_location(Path::new(&load_config(&paths).await.main_path), &second));
         assert!(main_adopted_message(&summary).contains("未设为主端"));

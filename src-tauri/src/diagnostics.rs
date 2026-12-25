@@ -762,13 +762,15 @@ async fn build_environment_json(
         }
     };
 
-    let main_mods = build_side("main", "主端", &config.main_path, &main_det).await;
+    let main_mods = build_side("main", if config.server_only { "服务器" } else { "主端" }, &config.main_path, &main_det).await;
     let headless_mods = build_side("headless", "Fika 端", &config.headless_path, &headless_det).await;
 
     let env = json!({
         "appVersion": APP_VERSION,
         "portableMode": paths.app_dir.join("data").is_dir(),
         "osVersion": detect_os_version(),
+        "serverOnly": config.server_only,
+        "remoteServer": !config.remote().is_empty(),
         "main": {
             "configured": !config.main_path.trim().is_empty(),
             "valid": main_det.valid,

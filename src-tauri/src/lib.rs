@@ -28,6 +28,7 @@ mod jobs;
 mod library;
 mod links;
 mod localization;
+mod mod_loc;
 mod mod_meta;
 mod modlist;
 mod mods;
@@ -38,13 +39,20 @@ mod prep;
 mod procs;
 mod profile_backup;
 mod records;
+mod rename;
+mod remote;
+mod role;
+mod save_bin;
 mod save_owner;
+mod save_sync;
+mod save_versions;
 mod savefile;
 mod saves;
 mod server_probe;
 mod source;
 mod spt_upgrade;
 mod state;
+mod tidy;
 mod updates;
 mod upgrade;
 mod util;
@@ -124,6 +132,12 @@ pub fn run() {
             commands::copy_mod_to_project,
             commands::list_archives,
             commands::delete_archive,
+            commands::rename_archives,
+            commands::tidy_scan,
+            commands::tidy_plan,
+            commands::tidy_apply,
+            commands::tidy_undo,
+            commands::github_about,
             commands::archives_status,
             commands::analyze_archive,
             commands::install_archives,
@@ -180,6 +194,19 @@ pub fn run() {
             commands::community_preview,
             commands::community_apply,
             commands::community_restore,
+            commands::mod_loc_list,
+            commands::mod_loc_content,
+            commands::mod_loc_save,
+            commands::mod_loc_install,
+            commands::mod_loc_toggle,
+            commands::mod_loc_remove,
+            commands::mod_loc_find,
+            commands::mod_loc_find_stop,
+            commands::mod_loc_read,
+            commands::mod_loc_import,
+            commands::mod_loc_patch_toggle,
+            commands::mod_loc_patch_remove,
+            commands::community_redo,
             commands::create_instance_job,
             commands::job_state,
             commands::procs,
@@ -192,6 +219,11 @@ pub fn run() {
             commands::pick_archive,
             commands::pick_folder,
             commands::open_external,
+            commands::remote_test,
+            commands::server_addresses,
+            commands::check_game_folder,
+            commands::inspect_server_folder,
+            commands::set_role,
             commands::ping_server,
             commands::app_paths,
             commands::append_client_log,

@@ -527,6 +527,18 @@ pub async fn catalog_status(
     let head_srv = if config.headless_path.is_empty() { Vec::new() } else { scan_server_mods(&config.headless_path).await };
     let head_cli = if config.headless_path.is_empty() { Vec::new() } else { scan_client_mods(&config.headless_path).await };
     let tools_dir = paths.data_dir.join("tools");
+    // 只当服务器时只有一个目录，Headless 也装在那里
+    let one = config.server_only;
+    let (host_det, host_path) = if one { (&main_det, &config.main_path) } else { (&headless_det, &config.headless_path) };
+    let installed = |main: bool, fika: bool| -> String {
+        let sides: Vec<&str> = [(main, "主端"), (fika, "Fika 端")].into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+        match sides.is_empty() {
+            true => "未安装".to_string(),
+            false if one => "已安装".to_string(),
+            false => format!("已安装（{}）", sides.join(" / ")),
+        }
+    };
+    let on_host = |on: bool| if !on { "未安装" } else if one { "已安装" } else { "已在 Fika 端安装" }.to_string();
 
     let has_mod = |list: &[crate::detect::ModRow], needle: &str| -> bool {
         let n = needle.to_lowercase();
@@ -548,7 +560,7 @@ pub async fn catalog_status(
                     if in_dir(&config.headless_path) {
                         "已下载到 Fika 端目录".to_string()
                     } else if in_dir(&config.main_path) {
-                        "已下载到主端目录".to_string()
+                        if one { "已下载到服务器目录" } else { "已下载到主端目录" }.to_string()
                     } else if tools_dir.join("Fika-Installer.exe").is_file() {
                         "已下载到本地工具目录".to_string()
                     } else {
@@ -556,10 +568,8 @@ pub async fn catalog_status(
                     }
                 }
                 "fika-server" => {
-                    let mut sides = Vec::new();
-                    if main_det.as_ref().map(|d| d.is_fika).unwrap_or(false) { sides.push("主端"); }
-                    if headless_det.as_ref().map(|d| d.is_fika).unwrap_or(false) { sides.push("Fika 端"); }
-                    if sides.is_empty() { "未安装".to_string() } else { format!("已安装（{}）", sides.join(" / ")) }
+                    let is_fika = |d: &Option<crate::detect::Detected>| d.as_ref().is_some_and(|d| d.is_fika);
+                    installed(is_fika(&main_det), is_fika(&headless_det))
                 }
                 "fika-plugin" => {
                     let has_fika_plugin = |list: &[crate::detect::ModRow]| -> bool {
@@ -568,29 +578,13 @@ pub async fn catalog_status(
                             k.contains("fika.core") || (k.contains("fika") && !k.contains("headless"))
                         })
                     };
-                    let mut sides = Vec::new();
-                    if has_fika_plugin(&main_cli) { sides.push("主端"); }
-                    if has_fika_plugin(&head_cli) { sides.push("Fika 端"); }
-                    if sides.is_empty() { "未安装".to_string() } else { format!("已安装（{}）", sides.join(" / ")) }
+                    installed(has_fika_plugin(&main_cli), has_fika_plugin(&head_cli))
                 }
-                "fika-headless" => {
-                    if headless_det.as_ref().map(|d| d.is_headless).unwrap_or(false) {
-                        "已在 Fika 端安装".to_string()
-                    } else {
-                        "未安装".to_string()
-                    }
-                }
+                "fika-headless" => on_host(host_det.as_ref().is_some_and(|d| d.is_headless)),
                 "fika-headless-manager" => {
-                    let exists = !config.headless_path.is_empty()
-                        && Path::new(&config.headless_path).join("FikaHeadlessManager.exe").is_file();
-                    if exists { "已在 Fika 端安装".to_string() } else { "未安装".to_string() }
+                    on_host(!host_path.is_empty() && Path::new(host_path).join("FikaHeadlessManager.exe").is_file())
                 }
-                "suntion-core" => {
-                    let mut sides = Vec::new();
-                    if has_mod(&main_srv, "suntion") { sides.push("主端"); }
-                    if has_mod(&head_srv, "suntion") { sides.push("Fika 端"); }
-                    if sides.is_empty() { "未安装".to_string() } else { format!("已安装（{}）", sides.join(" / ")) }
-                }
+                "suntion-core" => installed(has_mod(&main_srv, "suntion"), has_mod(&head_srv, "suntion")),
                 _ => String::new(),
             };
             json!({

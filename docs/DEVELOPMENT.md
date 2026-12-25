@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `loc.js` + `loc-find.js` + `role.js` + `upgrade.js` + `saves.js` + `save-sync.js` + `tags.js` + `ai.js` + `names.js` + `ai-tools.js` + `ai-chat.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`loc.js`、`loc-find.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，联机 / 安装 SPT / 设置 / 上报问题，汉化，查找和按模组导入汉化；`role.js` 是这台电脑的用途、连别的电脑上的服务端和共享文件夹的提示；`upgrade.js` 是升级 SPT（查看新版、升级前检查模组、装回清单）；`tags.js`、`ai.js`、`names.js`、`ai-tools.js`、`ai-chat.js` 是标签、AI 设置与翻译、命名与整理目录、对话能用的操作和对话界面；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -34,17 +34,26 @@
 | `spt_upgrade.rs` | 升级 SPT 前的检查：`outlook` 按来源上写的适配版本判断模组升级后能用、要换新版、不能用还是说不准（纯函数）；只读取发布信息，不改文件 |
 | `savefile.rs` | 存档内容（纯函数）：概况、找模组留下的内容和结构问题、修复、前后核对、按路径查看和修改 |
 | `saves.rs` | 存档管理：列出、对照某个 SPT 检查、修复、从旧目录带过来、换算后核对；写入都经过 `profile_backup::replace` |
-| `mod_meta.rs` | 模组标签与说明译文的存储 |
+| `mod_meta.rs` | 模组标签、显示名称与说明译文的存储 |
+| `rename.rs` | 给压缩包改名，并让安装清单、下载记录、分析缓存和标签跟着新文件名走 |
+| `tidy.rs` | 整理压缩包的目录：看内容、按规则或 AI 的安排重新摆放、检查、打包、撤销 |
 | `ai/` | AI 接入：`config.rs` 设置、`secret.rs` Key 加密（DPAPI）、`catalog.rs` 模型列表解析、`chat.rs` / `responses.rs` / `claude.rs` / `gemini.rs` 四种格式的请求与流式解析、`fix.rs` 按报错调整参数、`trim.rs` 上下文裁剪、`http.rs` 发送与 SSE、`chats.rs` 对话记录、`logs.rs` 脱敏日志 |
 | `procs.rs` | 进程识别与停止（Win32 原生） |
 | `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
-| `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
+| `remote.rs` | 服务端在别的电脑上：地址写法、测试连接、比较版本；给朋友的地址；看有没有朋友连着；认出别的电脑上的共享文件夹 |
+| `role.rs` | 这台电脑的用途（玩游戏 / 只当服务器）：检查目录、切换，以及安装清单、来源关联和档案备份换到另一端 |
+| `monitor.rs` | 后台轮询：主端退出后处理 Headless（有朋友连着时先等）、检测 Headless 写入画面设置 |
 | `headless.rs` | Headless 报错日志归因 |
+| `save_versions.rs` | 两端同一个存档谁的进度更多（纯函数）：指纹、轨迹、编号、分叉 |
+| `save_sync.rs` | 两端同步、换回、删除、从回收站恢复，以及 Fika 端存档的副本；台账 `save-versions.json` |
+| `save_auto.rs` | 自动同步：什么时候做、什么时候停下来问；用户改动一端后另一端跟上 |
+| `save_bin.rs` | 存档的回收站，以及和存档成组的文件 |
 | `save_owner.rs` | 存档归谁：玩家正在用的、没在用的、Headless 的；上次进游戏连的哪台服务端。「存档」页和战绩共用 |
 | `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
 | `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
-| `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销 |
+| `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销（模组汉化的安装和卸载也用它的事务和记录） |
+| `mod_loc.rs` + `mod_loc/` | 模组汉化：读设置文件里的原文、管理译文、写成 F12 中文插件的格式。`own.rs` 认自带中文和写在程序里的文字，`find.rs` 查找现成的中文，`import.rs` 认出并安装导入的汉化，`patch.rs` 管理带程序文件的汉化 |
 | `installer.rs` | SPT 安装向导、官方包下载与 MD5 校验 |
 | `jobs.rs` | 长任务的日志与状态 |
 | `util.rs` / `error.rs` | 通用工具（含 `APP_VERSION`）；统一错误类型 |
@@ -94,14 +103,45 @@
 - **覆盖用户配置前先备份**：`archive::keep_replaced_configs` 在安装事务开始之前，把用户改过、又会被新版覆盖的配置复制到 `<数据目录>\config-backups\<端>\<时间>-<模组名>\`；复制失败就放弃安装。
 - **AI 分工**：后端 `ai_chat` 只负责一次请求（过程经 `tauri::ipc::Channel` 逐条发给界面，返回这一步的完整结果），循环在 `public/ai-chat.js`：把模型要的操作交给 `public/ai-tools.js` 执行，再带着结果发下一次。工具执行的都是界面已有的命令，和手动操作排同一个队。新增工具时写明 `level`：`read` 只查看、`mark` 改标签和译文、`change` 改动、`danger` 删除或来源不明；后两类要有 `plan()`，在询问用户之前检查参数并列出要做什么。工具的 `s` 给用户看，`d` 给模型看。
 - **AI 接口兼容**：服务商返回的原始内容（思考签名、加密的推理、不认识的字段）存在消息的 `raw` 里，同一个模型继续对话时原样带回；换了模型就按统一格式重新生成。各家不支持的参数不预先判断，先按标准发，被拒后由 `fix.rs` 看报错决定去掉或替换，用户在「额外参数」里自己加的不动。
+- **压缩包改名**（`rename.rs`）：文件名是好几处记录的索引（清单的 `archive`、`library\` 下的下载记录和分析缓存、标签的 `a:` 键），只改文件会让它们全部失效，所以改名一律走 `rename::follow`，记录没改全就把文件名改回去。散装 DLL 的安装目录取自压缩包名，因此另外记住最早的文件名（`library\origin-*.json`，清单里是 `archiveOrigin`），改名后重装仍然装到原来的文件夹。
+- **模组的两个名称**：`it.rawName` 是模组自己的名称，匹配来源、标签、更新都用它；`it.name` 是显示的名称，可能被用户改过，只用来显示和搜索。新写的代码里，要拿名称去认模组或传给后端时一律用 `rawName`。
+- **整理目录**（`tidy.rs`）：能不能装由现有的结构识别说了算。先解压识别，规则排得出就用规则的结果；排不出才把目录清单交给 AI，它只回答「从哪里搬到哪里」。`plan` 检查每个目标是否在允许的位置、有没有越界和互相覆盖，再把排好的目录重新识别一遍，确认主程序都放对了才算通过。打包后重新读一遍，核对文件数和大小，之后才移动原来的压缩包。
+- **联网搜索**：`ai_chat` 的 `web` 为真时，在请求里加各家自带的搜索工具（Claude `web_search_20250305`、Responses `web_search`、Gemini `google_search`），搜索由服务商执行，不经过管理器。对方拒绝时 `fix.rs` 只去掉搜索再试；记住的调整和不带搜索的请求分开存，不影响普通对话。
 - **译文安全**：说明是 HTML，翻译前去掉全部属性换成编号，代码不发出去；译完按编号还原，原文里没有的标签一律拆掉，显示前仍经过 `sanitizeHtml()`。
+- **模组汉化**（`mod_loc.rs`、`mod_loc/`、`public/loc.js`、`public/loc-find.js`）：翻译的是 ConfigurationManager 的设置界面。
+  - **原文**：`BepInEx\config\<GUID>.cfg` 由 BepInEx 在模组第一次运行时生成，里面有分类、名称、说明和枚举选项。GUID、名称和版本从 DLL 的 `BepInPlugin` 特性里读，不加载程序集；读过的 DLL 按大小和修改时间缓存。
+  - **译文放在哪**：F12 中文插件读 `BepInEx\plugins\zh-cn\translations\`，同一条按 `_Manual.overrides`（游戏里改的）→ `_Manual`（社区汉化）→ `_API`（AI）→ `_MT`（机翻）的顺序取。管理器只写 `_API.jsonc`，停用时改名加 `.disabled`。规则来自插件 2.14.2 的源码，插件改了格式要重新核对。
+  - **跟踪记录**：插件在译文文件里记着译的时候的原文，对不上就不显示。写入时去掉 `LayerTrackingVersion`、`Tracking`，并清掉 `cache\baselines` 里这几条过期的记录，否则新装的译文会被藏起来。
+  - **译文库**：`<数据目录>\library\mod-loc\<GUID>.json`，两端共用。每条都存当时的原文，原文变了这一条就重新算没有译文。`by` 是 `ai` 或 `me`，`me` 的不会被 AI 盖掉。
+  - **翻译**：循环在 `loc.js`，每批最多 40 条或 5000 字。第一批单独译，译出来的分类和常用词作为后面几批的参考，用词才一致。每批逐条校验占位符、标签和数字，没过的重试一次；回答太长或 JSON 坏了就对半拆开再问。
+  - **运行时**：根目录有 `GameAssembly.dll` 就是 IL2CPP（SPT 5.0），否则是 Mono。两种插件包不能混用，装错时页面会提示更换。
+  - **认自带中文**（`own.rs`）：设置文件里要翻译的不到五分之一算自带中文；模组目录里有中文语言文件的，既看文件名也看内容里有没有汉字。只看文件名的判断（`lang_path`）同时用在 GitHub 的文件清单上。
+  - **写在程序里的文字**（`own.rs`）：读 .NET 元数据的 `#US` 堆，不加载程序集。要同时有自绘窗口、打开窗口的快捷键，并且去掉 F12 里已有的以后还剩至少 40 句英文，才提示「按某键打开的窗口还是英文」；宁可漏掉也不误报。这类文字不做 AI 翻译。
+  - **查找**（`find.rs`）：本机、Forge、GitHub 按关键词和文件名判断，每条依据都留着；没查成的和没查的不能写成「没有」。接了 AI 就把线索交给它核对，能联网搜索的格式再查一次网上（`ai::ask`），模型给出的网页必须出现在搜索结果里。结果存在 `library\mod-loc-finds.json`，两端共用。批量查找的循环在 `loc-find.js`，一次查一个，GitHub 次数用完就停。
+  - **导入**（`import.rs`、`patch.rs`）：先读到临时目录，给一个编号，确认后按编号安装，不重新下载。F12 译文写成 `_Manual.jsonc`，格式标准时原样保存；带 DLL 的靠 `BepInDependency` 和 GUID 认出是给谁的。装过什么记在 `library\mod-loc-patches.json`，现在在不在以磁盘为准，所以撤销和手动删除以后不用改记录。写文件、备份和撤销都走 `community_loc.rs` 的事务；带 DLL 的要求程序都已停止。
+  - 想核对真实目录（只读）：`SPT_LOC_ROOT=<游戏目录> cargo test --lib real_root -- --ignored --nocapture`。
 - **对局收益**（`records.rs`）：SPT 没有战绩接口，存档里也没有收益。`monitor.rs` 每 3 秒调用 `Records::sync`，存档的大小和修改时间没变就不读。
   - **怎么认出一局**：`Stats.Eft.LastSessionDate` 是开局时间，变了就是新的一局。对局进行中存档里仍是开局时的装备，结算后的第一次保存是离局时的装备，两份相减就是收益。
   - **漏看的对局**：第一次看到一个存档时，按时间顺序补读 `profiles\backups`。只差一局、保存得又及时才估算（`Money::est`），否则不给收益，不猜。
   - **比较方法**（`profit`）：按物品编号比较；能堆叠的（子弹、钱）会拆开合并、换编号，按种类算净增减。始终满足「开局带入 + 收益 = 离局带出」。折旧算法和 SPT 的 `ItemHelper.GetItemQualityModifier` 一致。
   - **Scav 局**：物品在结算界面才提交，先记为等待（`Wait`），下一次保存后再算。
   - 数据变化时 `revision()` 加一，随 `procs` 返回，界面据此决定要不要重新读取。
+- **服务端和游戏不在同一台电脑上**（`remote.rs`、`role.rs`、`public/role.js`）：
+  - **只当服务器**：配置里 `serverOnly` 为真，目录放在 `mainPath`，`headlessPath` 为空。所以端的编号仍然是 `main`，只是界面上叫「服务器」。界面上写端名一律用 `sideLabel()`，不要直接写「主端」；Headless 装在哪一端用 `Config::headless_host()`、`hlEnd()`，不要假定是 `headless`。
+  - **换用途**：清单、关联和备份是按端存的，目录换了端就由 `move_records` 移过去，只移属于这个目录的，中途失败会移回来。
+  - **连别的电脑**：`Config::remote()` 返回正在连的地址，为空就是用本机的。这时启动页「服务端」一步看的是连没连上（`stepGrp()`、`FAR.conn`），不是本机的进程；后端也拒绝启动本机服务端。
+  - **测试连接**：请求 `/launcher/v2/version`，先 https 后 http，接受自己签的证书，不走代理；要带请求头 `responsecompressed: 0`，否则返回的是压缩内容。4.0 的 `response` 是对象，4.1 起是文字。
+  - **有没有朋友连着**：`remote::guests` 读系统的 TCP 连接表，只数从别的电脑连到服务端监听端口上的；服务端自己往外连的、本机的 Headless 和游戏不算。结果随 `procs` 返回（`guests`）。停止前要不要问，前端统一看 `stopHurts()`。
+  - **退出游戏后等朋友离开**：`monitor.rs` 的 `friends_stay`。最后一次看到朋友满 `LEAVE_MS`（2 分钟）才停 Headless；画面快照在游戏退出时就存，不跟着等。
+  - **共享文件夹**：`share_of` 先看是不是网络路径，再解析映射盘和符号链接，解析不出来时看盘符种类。本机自己的共享和 WSL 不算。所有会保存游戏目录的入口都要先过 `refuse_share`。
 - **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
+- **存档同步**：
+  - 所有改动存档的操作（同步、恢复备份、修复、AI 修改、带过来、删除）都经过 `save_sync.rs` 的同一把锁。新加会改存档的操作时，用 `Touch::begin` 开头，结束时按情况调 `swapped`（整个换掉）、`edited`（改了几处）、`trimmed`（移出内容）或 `brought`（带过来），不然另一端会被当成有冲突。它们返回的 `{ to, ok }` 说明另一端跟上了没有，放进结果的 `followed`，界面用 `syAlso` 说出来。
+  - 换服务端所在的目录分两步：存下新设置之前调 `save_sync::leaving(paths, 之前的设置, 之后的设置)` 记住原来的 Fika 目录，存好以后调 `switched(paths, records, 之前的设置, 之后的设置)` 按原来的设置同步。少了第一步，后台可能先按新设置看一遍，以为原来那边的进度没有了。
+  - 后台每 3 秒看一次目录列表，有变化才读存档；服务端在运行时只看不动。需要用户决定的事写进台账的 `asks`，同一件事只提醒一次。文件没变、但用户刚做过决定时，用 `AGAIN_NOW` 让它再看一遍。`savesRev` 随 `procs` 返回，变了界面就重新读列表。
+  - 数据目录里的文件：`save-versions.json`（编号台账，读坏了用旁边的 `.bak`）、`save-copies\`（Fika 端存档的副本）、`save-bin\`（回收站）、`save-undo\<存档编号>\`（能换回的上一份）、`save-undo-failed-*`（换回到一半失败时挪开的唯一一份，不会自动清掉）、`save-removed\`（移出内容的清单）。
+  - 改了 `save_versions.rs` 里指纹的算法，要把 `RULES` 加一。
+  - 用真实目录的副本复验：`SPT_SAVES_DIR=<主端副本> SPT_SAVES_TO=<Fika 端副本> SPT_SAVES_RUN='[{"action":"list"},{"action":"auto"},{"action":"list"}]' cargo test --lib runs_one_action_on_a_copy -- --ignored --nocapture`，再启动副本里的服务端看能不能读。装着 fika-server 时，端口以它的 `assets\configs\fika.jsonc` 为准，先改掉，免得占用正在用的 6969。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -153,6 +193,8 @@ node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会�
 node scripts\check-design.js       # 功能与画板对照表检查，PR 检查也会跑
 node scripts\ui-preview\server.js  # 界面预览，见下文
 node scripts\smoke-ai.js           # 在 debug 程序里用本机的假 AI 服务走一遍四种格式，用法见文件开头
+node scripts\smoke-names.js        # 同上，走一遍 AI 命名、改名、整理目录和撤销
+node scripts\smoke-loc.js          # 在 debug 程序里走一遍模组汉化、查找和导入，核对写进游戏目录的文件
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包
@@ -166,7 +208,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-names.js`、`mock-role.js`、`mock-loc.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?names=1`（接入了演示用的 AI，看命名和整理目录，另有 noai、nmweb、nmbad、nmmiss、locked、tdtwice）、`?srv=1`（这台电脑只当服务器，另有 lite、off）、`?guest=1`（自己玩又开服，有朋友连着）、`?far=1`（连别的电脑上的服务端，也可以写地址）、`?empty=1`（还没有设置目录）、`?svtwin=old`（两端各有一份，另有 new、fork、same、bad）、`?svoff=user`（自动同步关着，另有 undo、back、who）、`?svlack=1`（另一端缺模组）。存档的后台自动同步平时不会自己动，要在控制台调 `__mock.tick()`，或者加 `svauto=1`、`?ai=1&locfresh=1`（接入了 AI，还没有汉化过）、`?ai=1&aiweb=1&locmore=1`（AI 能联网搜索，多两个自带中文的模组；其余参数见 `mock-loc.js` 开头）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」「存档」「战绩」「AI 命名与整理目录」「服务器在另一台电脑上」和「模组汉化」的流程检查，用法和各流程对应的地址写在文件开头；`node scripts\ui-preview\run-flow.js` 用无头浏览器一次跑完全部流程，一两分钟，后面写名字开头只跑一部分，例如 `run-flow.js loc`。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1&names=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次；`node scripts\ui-preview\run-steady.js` 用无头浏览器自动跑，窗口大小用环境变量 `SIZE` 指定，例如 `SIZE=1120x720`。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1`、只当服务器用 `Q=srv=1` 各再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -266,12 +308,13 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
 
-`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`smoke-ai.js`（AI 对话、翻译）和 `smoke-names.js`（命名、整理目录）也是这样，AI 服务换成本机的假接口。`scripts/smoke-role.js` 用同样的办法检查「服务器在另一台电脑上」：测试连接的每种结果、共享文件夹、换用途后磁盘上的记录。`scripts/smoke-loc.js` 用同样的办法走一遍模组汉化、查找现成的中文和按模组导入。
 
 ## 版本历史
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.26.0](changelog/v2.26.0.md) | 2026-12-25 | 模组汉化：认出自带中文、查找和导入现成的汉化、AI 翻译 F12 设置界面；存档在主端和 Fika 端自动同步，新增删除和回收站；只当服务器、连别的电脑上的服务端；AI 命名与整理压缩包目录 |
 | [v2.25.0](changelog/v2.25.0.md) | 2026-12-23 | 启动页显示战绩和对局详情；存档页分清正在用的、没在用的和 Headless 的存档；换导航位置改成滑动；修复顶部导航下存档列表错位、第一次进入页面时闪动 |
 | [v2.24.1](changelog/v2.24.1.md) | 2026-12-23 | 修复切换界面时旧画面闪回一帧、文字粗细跳变；进入页面时选中条直接就位 |
 | [v2.24.0](changelog/v2.24.0.md) | 2026-12-23 | 升级 SPT 前检查模组和存档；新增「存档」页，可以检查、修复存档并从旧版带过来；切换改为交叉淡化；压缩包目录在「模组 → 压缩包」里更改 |

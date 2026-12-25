@@ -1,7 +1,7 @@
 // 界面稳定性检查：把每个筛选、下拉框、页签挨个切一遍，凡是没被操作的控件都不应该移动或变宽。
 // 在预览页的控制台执行：
 //   eval(await (await fetch('/__steady.js')).text()); await STEADY()            全部页面
-//   await STEADY('mods')                                                       只查一页（launch / mods / save / lib / lang / fika / set / nav / spt）
+//   await STEADY('mods')                                                       只查一页（launch / mods / save / lib / lang / fika / set / nav / spt / names）
 // 想看长列表带来的滚动条变化，用 /?many=40 打开；没有 Fika 端用 /?nofika=1。
 // 返回值里「!!」开头的是位置或宽度变了的控件，没有就是通过。
 (() => {
@@ -56,6 +56,7 @@
       const label = b => b.textContent.replace(/[\d\s]+/g, '');
       const steps = [...box().children].map((b, j) => [label(b), at(j)]);
       if (steps.some(s => s[0] === '侧边')) continue; // 切导航位置，整个界面本来就要挪
+      if (steps.some(s => s[0] === '只当服务器')) continue; // 会先弹出选目录的窗口，流程在 flow.js 的 T.srvset
       // 筛选升级检查的结果时，剩下的行本来就要往上挪
       await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : o);
       await at(Math.max(0, first))(); await calm();
@@ -104,16 +105,37 @@
       await each(out, '模组 · 输入搜索', scr, [['空', type('')], ['a', type('a')], ['没有结果', type('zzzz')]], { skip: SIDE });
       type('')(); await calm();
     }
-    for (const [p, n] of [['lib', '模组库'], ['lang', '汉化'], ['fika', '联机'], ['set', '设置']]) if (on(p)) { go(p); await nap(250); await calm(); await controls(out, n, { skip: SIDE }); }
+    for (const [p, n] of [['lib', '模组库'], ['fika', '联机'], ['set', '设置']]) if (on(p)) { go(p); await nap(250); await calm(); await controls(out, n, { skip: SIDE }); }
+    if (on('lang')) {
+      go('lang'); await wait(() => document.querySelector('.lzt .tn')); await calm();
+      const tab = v => () => document.querySelector(`#scr-lang .tab[data-v="${v}"]`).click();
+      await each(out, '汉化 · 页签', () => document.querySelector('#scr-lang .head .tabs'), [['模组汉化', tab('mods')], ['添加汉化', tab('add')], ['安装记录', tab('his')]]);
+      await tab('add')(); await calm(); await controls(out, '汉化 · 添加汉化', { skip: SIDE });
+      await tab('mods')(); await calm(); await controls(out, '汉化 · 模组汉化', { skip: SIDE });
+      const q = () => document.querySelector('[data-bind="LZ.q"]'), type = v => () => { q().value = v; q().dispatchEvent(new Event('input', { bubbles: true })); };
+      await each(out, '汉化 · 输入搜索', scr, [['空', type('')], ['sain', type('sain')], ['没有结果', type('zzzz')]], { skip: SIDE }); type('')(); await calm();
+      lzOpen(lzMods().find(m => m.name === 'SAIN').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
+      lzFind(); await calm(); await controls(out, '查找窗口', { skip: '.lzl' }); closeDlg(); await calm();
+      lzImp(lzMods().find(m => m.name === 'SAIN').id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
+      if (aiReady()) { lzPick(); await calm(); await controls(out, '翻译窗口', { skip: '.lzl' }); closeDlg(); await calm(); }
+    }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作
     if (on('save')) {
-      go('save'); await wait(() => SV.list.length && SV.list.every(s => s.error || svChk(s)), 9000); await calm(); await controls(out, '存档', {});
-      await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), SV.list.map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
+      go('save'); await wait(() => SV.list.length && svShown().every(s => s.error || svChk(s)), 9000); await calm(); await controls(out, '存档', {});
+      if (document.querySelectorAll('[data-change=sy-end]').length > 1) await each(out, '存档 · 看另一端的', () => document.querySelector('#scr-save .syp'), [['另一端', 1], ['正在用的', 0]].map(([n, i]) => [n, () => document.querySelectorAll('[data-change=sy-end]')[i].click()]));
+      await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), svShown().map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
     }
     // 升级 SPT 的弹窗：?spt5=1 时才有不能用、说不准的模组
     if (on('spt') && newSpt()) {
       go('launch'); openSpt(); await wait(() => document.querySelector('.dlg .sgr'), 9000); await calm();
       await controls(out, '升级 SPT', {}); closeDlg(); await nap(300);
+    }
+    // 命名窗口：?names=1 时才接入了演示用的 AI
+    if (on('names') && aiReady()) for (const [k, n] of [['arc', '给压缩包命名'], ['mod', '给模组命名']]) {
+      const act = a => () => document.querySelector(`.dlg [data-act=${a}]`).click();
+      go('mods'); nmOpen(k); await calm(); await controls(out, n, { skip: '.nml' });
+      await each(out, n + ' · 各个阶段', scr, [['打开', () => {}], ['处理中', act('nm-run')], ['停止', act('nm-stop')], ['起好', async () => { act('nm-run')(); await wait(() => !nmTop().st); }], ['取消全选', () => document.querySelector('.dlg [data-change=nm-all]').click()]], { skip: '.nml' });
+      closeDlg(); await nap(300);
     }
     return out.join('\n');
   };

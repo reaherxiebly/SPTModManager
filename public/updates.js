@@ -93,6 +93,7 @@ const rowNotes = (r, cls) => { const from = r.news.length ? r.news : r.asks, lis
 /** 模组的关联和版本有没有变过：变了就用缓存重新对一遍 */
 const linkSig = () => ['main', 'headless'].flatMap(w => ['server', 'client'].flatMap(s => (D.mods[w]?.[s] || []).filter(m => m.link).map(m => `${w}|${m.component}|${m.key}|${m.link.id}|${m.link.version}`))).join('\n');
 function modsChanged() {
+  locChanged();
   const sig = linkSig();
   if (sig === UP.sig) return;
   UP.sig = sig;
@@ -165,7 +166,7 @@ async function runUpdates(ids, sure = false) {
   const want = new Set(ids.map(String)), busy = x => ['wait', 'dep', 'work'].includes(runOf(x)?.s);
   const rows = upView().rows.filter(r => want.has(r.id) && !busy(r.id)).map(r => sure && r.kind === 'ask' ? { ...r, news: r.asks, to: uniq(r.asks.map(e => e.target.version)).join(' / ') } : r).filter(r => r.news.length);
   if (!rows.length) return;
-  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: () => control('all', 'stop') }); return; }
+  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
   UP.prep = true; upDraw();
   let deps = [];
   try {
@@ -250,7 +251,7 @@ async function sureUpdate(id) {
   const r = rowOf(id); if (!r?.asks.length) return;
   const e = r.asks[0], v = uniq(r.asks.map(x => x.target.version)).join(' / ');
   if (e.ask.why === 'file') { openLink(r.its[0], r.its[0].links.find(l => String(l.id) === r.id), { newFile: true }); return; }
-  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: () => control('all', 'stop') }); return; }
+  if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
   const back = r.from === '版本不明' ? '原来的压缩包' : r.from;
   if (!await ask({ title: `更新 ${r.name} 到 ${v}？`, text: `作者没有写 ${v} 适配哪个 SPT 版本。下载后会先看压缩包里写的版本，发现不适配就不安装。装上后有问题，可以在压缩包里换回 ${back}。`, ok: '下载并更新' })) return;
   if (UP.dlg) UP.tab = 'new';
@@ -337,7 +338,7 @@ on('up-auto', el => setAuto(el.dataset.id, el.getAttribute('aria-checked') !== '
 
 // ---------------- 关联：同名提示、一步关联、取消与撤销 ----------------
 const linkParts = it => ENDS().flatMap(end => endParts(it, end).filter(p => !p.mod.protected).map(p => ({ project: end, component: p.mod.component, key: p.mod.key })));
-const itemNames = it => uniq([it.name, ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.name, m.key]))]);
+const itemNames = it => uniq([it.rawName, ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.name, m.key]))]);
 const itemVers = it => uniq([...SLOTS.flatMap(s => it.slots[s].installed.map(m => m.version)), it.version]);
 const nameKey = s => normModKey(String(s || '').replace(/\(.*?\)|\[.*?\]/g, ''));
 const alike = (names, other) => { const b = nameKey(other); return names.map(nameKey).some(a => a && b && (a === b || (a.length > 3 && b.includes(a)) || (b.length > 3 && a.includes(b)))); };
@@ -350,7 +351,7 @@ async function loadGuesses(items) {
   for (let i = 0; i < want.length; i += 12) {
     const part = want.slice(i, i + 12);
     let found = {}, github = {};
-    try { ({ found = {}, github = {} } = await post('/api/links/suggest', { items: part.map(it => ({ tag: it.id, name: it.name, key: linkParts(it)[0]?.key || '', parts: linkParts(it) })) })); }
+    try { ({ found = {}, github = {} } = await post('/api/links/suggest', { items: part.map(it => ({ tag: it.id, name: it.rawName, key: linkParts(it)[0]?.key || '', parts: linkParts(it) })) })); }
     catch (e) { log('查找同名模组失败：' + e.message, 'warn'); }
     for (const it of part) {
       const f = found[it.id], repo = github[it.id];

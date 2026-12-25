@@ -79,6 +79,10 @@ pub fn build(req: &Req) -> Value {
             .map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.schema(), "strict": false }))
             .collect();
     }
+    if req.web {
+        super::fix::add_tool(&mut body, json!({ "type": "web_search" }));
+        body["include"] = json!(["reasoning.encrypted_content", super::fix::SEARCH_SOURCES]);
+    }
     if !req.effort.is_empty() {
         body["reasoning"] = json!({ "effort": req.effort });
         if req.effort != "none" {
@@ -176,6 +180,7 @@ impl Reader for ResponsesReader {
     fn finish(mut self: Box<Self>, tag: &str, emit: Emit) -> Turn {
         let mut calls = Vec::new();
         let mut text = String::new();
+        let (mut sources, mut searches) = (Vec::new(), 0);
         for item in &self.items {
             let get = |name: &str| item.get(name).and_then(Value::as_str).unwrap_or("");
             match get("type") {
@@ -188,7 +193,17 @@ impl Reader for ResponsesReader {
                     for part in item.get("content").and_then(Value::as_array).into_iter().flatten() {
                         let piece = part.get("text").or_else(|| part.get("refusal")).and_then(Value::as_str);
                         text.push_str(piece.unwrap_or(""));
+                        for note in part.get("annotations").and_then(Value::as_array).into_iter().flatten() {
+                            add_source(&mut sources, note["url"].as_str().unwrap_or(""), note["title"].as_str().unwrap_or(""));
+                        }
                     }
+                }
+                "web_search_call" => {
+                    searches += u32::from(get("status") != "failed");
+                    for page in item.pointer("/action/sources").and_then(Value::as_array).into_iter().flatten() {
+                        add_source(&mut sources, page["url"].as_str().unwrap_or(""), page["title"].as_str().unwrap_or(""));
+                    }
+                    add_source(&mut sources, item.pointer("/action/url").and_then(Value::as_str).unwrap_or(""), "");
                 }
                 "image_generation_call" => self.images.extend(image("image/png", get("result"))),
                 _ => {}
@@ -218,6 +233,8 @@ impl Reader for ResponsesReader {
             usage: self.usage,
             stop,
             cut: false,
+            sources,
+            searches,
         }
     }
 }

@@ -635,6 +635,8 @@ pub struct ModId {
     source: Option<Source>,
     name: Option<String>,
     archive: Option<String>,
+    /// 压缩包改过名时，原来的文件名
+    origin: Option<String>,
     keys: HashSet<String>,
 }
 
@@ -643,19 +645,21 @@ impl ModId {
     pub fn new(source: Option<Source>, name: &str, archive: &str, keys: HashSet<String>) -> Self {
         // `release.zip` 这类通用名不能说明是同一个模组
         let key = |text: String| useful_hint(&Some(text)).map(|t| t.to_lowercase());
-        Self { source, name: key(name.to_string()), archive: key(strip_archive_ext(archive)), keys }
+        Self { source, name: key(name.to_string()), archive: key(strip_archive_ext(archive)), origin: None, keys }
     }
 
     fn of(manifest: &Value) -> Self {
         let text = |field: &str| manifest.get(field).and_then(Value::as_str).unwrap_or("");
-        Self::new(Source::of_manifest(manifest), text("name"), text("archive"), mod_keys(manifest))
+        let id = Self::new(Source::of_manifest(manifest), text("name"), text("archive"), mod_keys(manifest));
+        let origin = Self::new(None, "", text("archiveOrigin"), HashSet::new()).archive;
+        Self { origin, ..id }
     }
 
     pub fn same(&self, other: &Self) -> bool {
         (self.source.is_some() && self.source == other.source)
             // 没有元数据的包，名称取自第一个组件，可能只是大家都附带的公共库，所以还要求组件完全一致
             || (self.name.is_some() && self.name == other.name && self.keys == other.keys)
-            || (self.archive.is_some() && self.archive == other.archive)
+            || [&self.archive, &self.origin].into_iter().flatten().any(|a| [&other.archive, &other.origin].into_iter().flatten().any(|b| a == b))
     }
 }
 

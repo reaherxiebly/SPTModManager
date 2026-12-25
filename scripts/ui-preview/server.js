@@ -16,7 +16,7 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
     return fs.createReadStream(MOCK).pipe(res);
   }
-  if (url === '/__mock-updates.js' || url === '/__mock-github.js' || url === '/__mock-saves.js' || url === '/__mock-records.js' || url === '/__flow.js' || url === '/__steady.js') {
+  if (url === '/__mock-updates.js' || url === '/__mock-github.js' || url === '/__mock-saves.js' || url === '/__mock-records.js' || url === '/__mock-names.js' || url === '/__mock-role.js' || url === '/__mock-loc.js' || url === '/__flow.js' || url === '/__steady.js') {
     res.writeHead(200, { 'Content-Type': TYPES['.js'], 'Cache-Control': 'no-store' });
     return fs.createReadStream(path.join(__dirname, url.slice(3))).pipe(res);
   }
@@ -24,7 +24,7 @@ http.createServer((req, res) => {
   if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
   if (path.basename(file) === 'index.html') {
-    const html = fs.readFileSync(file, 'utf8').replace('<script src="/api.js', '<script src="/__mock-tauri.js"></script>\n<script src="/__mock-updates.js"></script>\n<script src="/__mock-github.js"></script>\n<script src="/__mock-saves.js"></script>\n<script src="/__mock-records.js"></script>\n<script src="/api.js');
+    const html = fs.readFileSync(file, 'utf8').replace('<script src="/api.js', '<script src="/__mock-tauri.js"></script>\n<script src="/__mock-updates.js"></script>\n<script src="/__mock-github.js"></script>\n<script src="/__mock-saves.js"></script>\n<script src="/__mock-records.js"></script>\n<script src="/__mock-names.js"></script>\n<script src="/__mock-role.js"></script>\n<script src="/__mock-loc.js"></script>\n<script src="/api.js');
     return res.end(html);
   }
   fs.createReadStream(file).pipe(res);

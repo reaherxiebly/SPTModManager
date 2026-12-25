@@ -6,10 +6,11 @@
 //! - 连别人的服务端时，进度存在那台电脑的 `user\profiles`，本机没有。
 //! - 同一个服务端上每个玩家一个文件，都是有效存档。
 
+use crate::config::Config;
+use crate::remote::is_here;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::Value;
-use std::net::{IpAddr, UdpSocket};
 use std::path::Path;
 
 /// 玩家正在用的
@@ -58,6 +59,19 @@ pub struct Session {
     pub profile: String,
 }
 
+/// 现在玩的是哪个服务端：设置了连别的电脑就是那一台，否则看上次连的是谁。
+/// 只当服务器的电脑上，客户端日志是 Headless 写的，和玩家无关
+pub fn session(config: &Config) -> Session {
+    if config.server_only {
+        return Session::default();
+    }
+    let mut last = last_session(Path::new(&config.main_path));
+    if !config.remote().is_empty() {
+        last.remote = config.remote().to_string();
+    }
+    last
+}
+
 /// 从客户端日志（`Logs\log_*`）里看上次连的是哪个服务端、用的哪个存档
 pub fn last_session(game: &Path) -> Session {
     let mut runs: Vec<_> = std::fs::read_dir(game.join("Logs"))
@@ -72,10 +86,11 @@ pub fn last_session(game: &Path) -> Session {
     runs.iter().take(8).find_map(|(_, dir)| session_in(dir)).unwrap_or_default()
 }
 
+static PICKED: Lazy<Regex> = Lazy::new(|| Regex::new(r"SelectProfile ProfileId:([0-9a-fA-F]{24})").unwrap());
+
 fn session_in(dir: &Path) -> Option<Session> {
     static ANSWER: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"<--- Response [^\n]*?URL: https?://(\[[^\]\s]+\]|[^/:,\s]+)(:\d+)?").unwrap());
-    static PICKED: Lazy<Regex> = Lazy::new(|| Regex::new(r"SelectProfile ProfileId:([0-9a-fA-F]{24})").unwrap());
     let files = |kind: &str| -> Vec<_> {
         let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
         entries.filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy().to_lowercase(); n.contains(kind) && n.ends_with(".log") })).collect()
@@ -92,6 +107,32 @@ fn session_in(dir: &Path) -> Option<Session> {
     Some(Session { remote: if is_here(&host) { String::new() } else { host + &port }, profile })
 }
 
+/// 在这台电脑的游戏里登录过的存档编号，这些就是用户自己的。`since`：上次看到的日志时间，返回新的
+pub fn logins(game: &Path, since: i64) -> (Vec<String>, i64) {
+    /// 第一次最多看这么多次游戏的日志
+    const RUNS: usize = 60;
+    let mut runs: Vec<_> = std::fs::read_dir(game.join("Logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| Some((crate::install_tx::mtime_ms(&e.metadata().ok()?), e.path())))
+        // 最后一次的日志可能还在写，下次要重新看
+        .filter(|(at, _)| *at >= since)
+        .collect();
+    runs.sort_by(|a, b| b.cmp(a));
+    let newest = runs.first().map_or(since, |(at, _)| *at);
+    let ids = runs.iter().take(RUNS).flat_map(|(_, dir)| {
+        let logs = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+        let logs = logs.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with("application.log")));
+        logs.flat_map(|f| PICKED.captures_iter(&head(&f, 4 << 20)).map(|c| c[1].to_lowercase()).collect::<Vec<_>>()).collect::<Vec<_>>()
+    });
+    let mut ids: Vec<String> = ids.collect();
+    ids.sort_unstable();
+    ids.dedup();
+    (ids, newest)
+}
+
 fn head(file: &Path, max: u64) -> String {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -101,23 +142,11 @@ fn head(file: &Path, max: u64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// 这个地址是不是本机。局域网和虚拟局域网的地址，看系统会不会用它自己来连（只选路，不发数据）
-fn is_here(host: &str) -> bool {
-    let host = host.trim_matches(|c| c == '[' || c == ']');
-    let Ok(ip) = host.parse::<IpAddr>() else {
-        return host.eq_ignore_ascii_case("localhost") || std::env::var("COMPUTERNAME").is_ok_and(|n| n.eq_ignore_ascii_case(host));
-    };
-    if ip.is_loopback() || ip.is_unspecified() {
-        return true;
-    }
-    let any = if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    UdpSocket::bind(any).and_then(|s| s.connect((ip, 9)).and_then(|()| s.local_addr())).is_ok_and(|a| a.ip() == ip)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::net::UdpSocket;
 
     fn save(name: &str, category: i64, exp: i64) -> Value {
         json!({ "info": { "username": name }, "characters": { "pmc": { "Info": { "Nickname": name, "MemberCategory": category, "Experience": exp } } } })
@@ -161,6 +190,13 @@ mod tests {
         log("log_1", "a application.log", "SelectProfile ProfileId:6A0000000000000000000A01 AccountId:1\n");
         let far = Session { remote: "203.0.113.7:6969".into(), profile: "6a0000000000000000000a01".into() };
         assert_eq!(last_session(&root), far);
+        // 设置里写明连哪台的，以设置为准；服务器电脑上不看这些日志
+        let mut config = Config { main_path: root.to_string_lossy().to_string(), remote_address: "10.0.0.2:6969".into(), ..Default::default() };
+        assert_eq!(session(&config), far);
+        config.remote_server = true;
+        assert_eq!(session(&config).remote, "10.0.0.2:6969");
+        config.server_only = true;
+        assert_eq!(session(&config), Session::default());
         log("log_2", "b_backend.log", &ask("127.0.0.1:6969"));
         assert_eq!(last_session(&root), far, "没连上的不算");
         log("log_3", "c backend.log", &answer("127.0.0.1:6969"));

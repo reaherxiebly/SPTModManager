@@ -750,6 +750,24 @@ pub struct Found {
     pub warning: String,
 }
 
+/// 问一次的结果。没查成和没有要分开说。
+pub enum Asked<T> {
+    Ok(T),
+    Missing,
+    /// 到这个时间（毫秒）才能再查
+    Limited(i64),
+    Failed(String),
+}
+
+/// 一个发布写了什么
+pub struct Note {
+    pub tag: String,
+    pub version: String,
+    pub text: String,
+    /// 不是给别的 SPT 版本的；作者没写时也算
+    pub fits: bool,
+}
+
 pub struct GitHub {
     net: Arc<Net>,
     base: String,
@@ -806,6 +824,39 @@ impl GitHub {
             },
             _ => Answer::Failed(format!("GitHub 返回 HTTP {status}")),
         }
+    }
+
+    /// 按名称找项目，或者读已知项目的简介，给 AI 起名时参考。只用搜索接口：它的次数单独算，
+    /// 不占用检查更新的那 60 次。被限制时停下，已经查到的照样返回。
+    pub async fn about(&self, queries: &[String]) -> Value {
+        let mut out = serde_json::Map::new();
+        let mut warning = String::new();
+        for query in queries.iter().map(|q| q.trim()).filter(|q| !q.is_empty()).take(8) {
+            let words = if is_repo(query) { format!("repo:{query}") } else { format!("\"{}\" spt in:name,description,readme", query.replace('"', " ")) };
+            let path = format!("/search/repositories?per_page=4&q={}", crate::forge::urlencode(&words));
+            match self.get(&path).await {
+                Answer::Ok(value) => {
+                    let field = |r: &Value, name: &str| r.get(name).and_then(Value::as_str).unwrap_or("").chars().take(300).collect::<String>();
+                    let list = value.get("items").and_then(Value::as_array).into_iter().flatten();
+                    let found: Vec<Value> = list
+                        .map(|r| json!({ "name": field(r, "full_name"), "description": field(r, "description"), "stars": r.get("stargazers_count") }))
+                        .collect();
+                    out.insert(query.to_string(), json!(found));
+                }
+                Answer::Missing => {
+                    out.insert(query.to_string(), json!([]));
+                }
+                Answer::Limited(_) => {
+                    warning = "GitHub 暂时限制了搜索次数，有些没有查到".into();
+                    break;
+                }
+                Answer::Failed(why) => {
+                    warning = why;
+                    break;
+                }
+            }
+        }
+        json!({ "results": out, "warning": warning })
     }
 
     /// 取得这些项目的发布。`max_age_ms` 以内查过的直接用缓存。
@@ -929,6 +980,47 @@ impl GitHub {
             "description": repo.about.clone().unwrap_or_default(),
             "releases": repo.releases_json(),
         })
+    }
+
+    // ------------------------------------------------------------ 发布说明和文件清单
+
+    /// 每个发布的说明，从新到旧。`family` 用来判断它是不是给别的 SPT 版本的。
+    pub async fn notes(&self, name: &str, family: Option<&Family>) -> Asked<Vec<Note>> {
+        let (repo, found) = self.repo(name, 3_600_000).await;
+        let Some(repo) = repo else {
+            return if found.limited_until > 0 { Asked::Limited(found.limited_until) } else { Asked::Failed(found.warning) };
+        };
+        if repo.missing {
+            return Asked::Missing;
+        }
+        let notes = repo.releases.iter().map(|r| Note {
+            tag: r.tag.clone(),
+            version: r.version.clone(),
+            text: r.notes.clone(),
+            fits: r.mains().next().is_none() || r.mains().any(|f| f.level(family) != Some(CompatLevel::Other)),
+        });
+        Asked::Ok(notes.collect())
+    }
+
+    /// 仓库里的全部文件路径。`at` 是标签名，`HEAD` 是现在的。
+    pub async fn files_at(&self, name: &str, at: &str) -> Asked<Vec<String>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let until = self.load().await.limited_until;
+        if until > now {
+            return Asked::Limited(until);
+        }
+        match self.get(&format!("/repos/{name}/git/trees/{}?recursive=1", crate::forge::urlencode(at))).await {
+            Answer::Ok(value) => {
+                let list = value.get("tree").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                Asked::Ok(list.iter().filter(|f| text(f, "type") == "blob").map(|f| text(f, "path")).collect())
+            }
+            Answer::Missing => Asked::Missing,
+            Answer::Limited(until) => {
+                self.save(&Found { limited_until: until, ..Default::default() }).await;
+                Asked::Limited(until)
+            }
+            Answer::Failed(reason) => Asked::Failed(reason),
+        }
     }
 
     // ------------------------------------------------------------ 下载与安装

@@ -93,7 +93,7 @@ pub struct Summary {
     pub migrations: usize,
 }
 
-fn quest_status(quest: &Value) -> i64 {
+pub fn quest_status(quest: &Value) -> i64 {
     match quest.get("status") {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
         // 有的版本写成名称
@@ -193,12 +193,50 @@ fn item_lists(profile: &Value) -> Vec<(&[Value], bool)> {
     out
 }
 
-fn repeatable_ids(profile: &Value) -> HashSet<&str> {
+pub fn repeatable_ids(profile: &Value) -> HashSet<&str> {
     list(profile, "/characters/pmc/RepeatableQuests")
         .iter()
         .flat_map(|r| list(r, "/activeQuests").iter().chain(list(r, "/inactiveQuests")))
         .map(|q| text(q, "_id"))
         .collect()
+}
+
+/// 每个任务的编号和状态
+pub fn quest_states(profile: &Value) -> impl Iterator<Item = (&str, i64)> {
+    list(profile, "/characters/pmc/Quests").iter().map(|q| (text(q, "qid"), quest_status(q)))
+}
+
+/// 和这个商人做过买卖、涨过好感
+pub fn dealt_with(profile: &Value, trader: &str) -> bool {
+    let info = map(profile, "/characters/pmc/TradersInfo").and_then(|t| t.iter().find(|(id, _)| id.eq_ignore_ascii_case(trader))).map(|(_, v)| v);
+    info.is_some_and(|t| num(t.get("salesSum")) > 0.0 || num(t.get("loyaltyLevel")) > 1.0)
+}
+
+/// 还没领、也没过期的邮件附件，每封一个记号。两端的服务端会各发一封一样的（保险寄回、跳蚤市场卖出），编号不同，
+/// 所以按寄件人、种类、说的是哪件事来认；保险寄回哪几件是随机的，不看物品
+pub fn unclaimed_mail(profile: &Value, now: i64) -> std::collections::BTreeSet<String> {
+    const INSURANCE: i64 = 8;
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mails = map(profile, "/dialogues").into_iter().flat_map(|m| m.values()).flat_map(|d| list(d, "/messages"));
+    for mail in mails {
+        let (items, keep) = (list(mail, "/items/data"), num(mail.get("maxStorageTime")) as i64);
+        let expired = keep > 0 && num(mail.get("dt")) as i64 + keep < now;
+        if items.is_empty() || expired || mail.get("rewardCollected").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let kind = num(mail.get("type")) as i64;
+        let mut about = mail.get("systemData").cloned().unwrap_or_default();
+        if let Some(about) = about.as_object_mut() {
+            about.remove("buyerNickname");
+        }
+        let mut what: Vec<_> = items.iter().map(|i| format!("{}×{}", text(i, "_tpl"), num(i.pointer("/upd/StackObjectsCount")).max(1.0))).collect();
+        what.sort_unstable();
+        if kind == INSURANCE && !about.is_null() {
+            what.clear();
+        }
+        *seen.entry(crate::util::sha256_hex(json!([text(mail, "uid"), kind, about, what]).to_string().as_bytes())[..12].to_string()).or_default() += 1;
+    }
+    seen.into_iter().flat_map(|(key, n)| (0..n).map(move |i| format!("{key}{i}"))).collect()
 }
 
 /// 找出模组加进存档的内容。

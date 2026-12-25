@@ -293,7 +293,7 @@ impl Reader for ChatReader {
             raw: Some(Raw { tag: tag.into(), items: raw }),
             usage: self.usage,
             stop: stop.into(),
-            cut: false,
+            ..Default::default()
         }
     }
 }

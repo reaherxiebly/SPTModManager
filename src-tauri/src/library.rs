@@ -13,6 +13,16 @@ pub struct Library {
     dir: PathBuf,
 }
 
+/// 一个压缩包改名或重新打包之前，和它有关的记录。
+#[derive(Clone)]
+pub struct Before {
+    pub path: PathBuf,
+    /// 最早的文件名
+    pub origin: String,
+    pub analysis: Option<Value>,
+    pub downloads: Vec<(PathBuf, Value)>,
+}
+
 impl Library {
     pub fn new(paths: &Paths) -> Self {
         Self { dir: paths.data_dir.join("library") }
@@ -36,6 +46,79 @@ impl Library {
                 .as_bytes(),
         );
         self.dir.join(format!("analysis-{key}.json"))
+    }
+
+    fn origin_file(&self, file: &Path) -> PathBuf {
+        self.dir.join(format!("origin-{}.json", sha256_hex(crate::util::win_key(&crate::util::normalize_path(file).to_string_lossy()).as_bytes())))
+    }
+
+    /// 改名前的文件名。没有改过名，或者文件已经换成别的了，返回空。
+    pub async fn origin(&self, file: &Path) -> Option<String> {
+        let record = read_json_safe(self.origin_file(file)).await?;
+        let meta = tokio::fs::metadata(file).await.ok()?;
+        let name = record.get("name")?.as_str().filter(|n| !n.is_empty())?.to_string();
+        unchanged(&record, &meta).then_some(name)
+    }
+
+    /// 记下原来的文件名；改回原名时不用再记。
+    pub async fn set_origin(&self, file: &Path, name: &str) -> AppResult<()> {
+        if file.file_name().is_some_and(|n| crate::util::win_key(&n.to_string_lossy()) == crate::util::win_key(name)) {
+            let _ = tokio::fs::remove_file(self.origin_file(file)).await;
+            return Ok(());
+        }
+        let meta = tokio::fs::metadata(file).await?;
+        write_json_atomic(self.origin_file(file), &json!({ "name": name, "size": meta.len(), "mtime": filetime_millis(&meta) })).await
+    }
+
+    /// 压缩包换了名字（`to` 已经是新文件）：下载记录、分析缓存、原名记录都跟着改。
+    /// `was` 是动文件之前的样子；内容重新打包过时大小和时间都变了，记录要换成新的。
+    pub async fn follow(&self, was: Before, to: &Path) -> AppResult<()> {
+        let name = to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let meta = tokio::fs::metadata(to).await?;
+        for (file, mut record) in was.downloads {
+            record["path"] = json!(crate::util::normalize_path(to).to_string_lossy());
+            record["name"] = json!(name);
+            record["size"] = json!(meta.len());
+            record["mtime"] = json!(filetime_millis(&meta));
+            write_json_atomic(file, &record).await?;
+        }
+        let _ = tokio::fs::remove_file(self.origin_file(&was.path)).await;
+        self.set_origin(to, &was.origin).await?;
+        let old_cache = self.analysis_file(&was.path);
+        if let Some(mut value) = was.analysis {
+            value["name"] = json!(name);
+            self.analysis(to, Some(value)).await;
+        }
+        if old_cache != self.analysis_file(to) {
+            let _ = tokio::fs::remove_file(old_cache).await;
+        }
+        Ok(())
+    }
+
+    /// 动文件之前，先把和它有关的记录读出来。
+    pub async fn before(&self, file: &Path) -> Before {
+        let path = crate::util::normalize_path(file);
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut downloads = Vec::new();
+        if let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                if !file_name.starts_with("download-") || !file_name.ends_with(".json") {
+                    continue;
+                }
+                let Some(record) = self.valid(read_json_safe(entry.path()).await).await else { continue };
+                let at = record.get("path").and_then(Value::as_str).unwrap_or("");
+                if crate::util::win_key(at) == crate::util::win_key(&path.to_string_lossy()) {
+                    downloads.push((entry.path(), record));
+                }
+            }
+        }
+        Before {
+            origin: self.origin(&path).await.unwrap_or(name),
+            analysis: self.analysis(&path, None).await,
+            downloads,
+            path,
+        }
     }
 
     /// 记录仍然有效（文件存在、大小与 mtime 未变）才返回。

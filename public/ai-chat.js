@@ -213,17 +213,18 @@ async function runTool(call, r, run) {
       r.state = 'ask';
       const ok = await askUser(plan || { title: r.title }, t.level === 'danger');
       r.asked = plan?.title || r.title;
+      if (!ok || run.stop) plan?.drop?.(); // 准备时留下的临时文件
       if (run.stop) { r.asked = ''; return done('no', '已停止', STOPPED); }
       if (!ok) return done('no', '没有同意', '用户没有同意这个操作，没有执行。不要重复请求，问问用户想怎么办。');
       // 确认卡不挡住别的页面，等确认的时候用户可能去换了目录
       if (dirsNow() !== dirs) return done('bad', '目录变了，没有执行', '等用户确认的时候，游戏目录换过了，这一步没有执行。请重新查看后再调用');
       r.state = 'run'; rerender('ai');
     }
-    if (t.level !== 'read') run.tool = { stop: () => t.stop?.(plan) };
+    if (t.level !== 'read' || t.stop) run.tool = { stop: () => t.stop?.(plan) };
     const res = await t.run(args, plan, run);
     done('ok', res.s, res.d ?? '完成', { list: res.list?.length ? res.list.map(String) : undefined });
   } catch (e) { done(run.stop ? 'no' : 'bad', e.message, `出错：${e.message}`); }
-  finally { if (t.level !== 'read') run.tool = null; }
+  finally { if (t.level !== 'read' || t.stop) run.tool = null; }
 }
 
 // ---------------- 对话 ----------------

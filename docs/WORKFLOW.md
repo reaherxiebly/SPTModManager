@@ -54,8 +54,11 @@ node scripts/check-design.js "模组更新"
 | 安装记录 | Next-History | mods.js | list_mods | 已实现 |
 | 兼容性检查 | Next-Check | mods.js | forge_compat | 已实现 |
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
+| AI 命名与整理目录 | Next-Name-Pick、Next-Name-Run、Next-Name-Arcs、Next-Name-Tidy、Next-Name-Err、Next-Name-Mods、Next-Name-Done、Next-Name-One、Next-Name-Manual、Next-Name-Drop、Next-Name-Fix、Next-Name-Chat | names.js、mods.js、ai-tools.js | rename_archives、mod_tags_apply、tidy_scan、tidy_plan、tidy_apply、tidy_undo、github_about、ai_chat | 已实现 |
 | 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
-| 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
+| 汉化 | Next-Lang、Next-Lang-Json | loc.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
+| 模组汉化 | Next-Loc、Next-Loc-First、Next-Loc-Help、Next-Loc-Pick、Next-Loc-Run、Next-Loc-Done、Next-Loc-View、Next-Loc-Edit、Next-Loc-Need、Next-Loc-Batch、Next-Loc-Error、Next-Loc-Empty、Next-Loc-Headless、Next-Loc-History、Next-Loc-Chat | loc.js、ai-tools.js、mods.js | mod_loc_list、mod_loc_content、mod_loc_save、mod_loc_install、mod_loc_toggle、mod_loc_remove、community_restore | 已实现 |
+| 查找和导入现成汉化 | Next-Loc-Own、Next-Loc-Part、Next-Loc-Found、Next-Loc-Find-Pick、Next-Loc-Find-Run、Next-Loc-Find-Done、Next-Loc-Find-Err、Next-Loc-Find-NoAI、Next-Loc-Find-Chat、Next-Loc-Import、Next-Loc-Import-Text、Next-Loc-Import-Plug、Next-Loc-Import-Swap、Next-Loc-Import-Other、Next-Loc-Import-Bad、Next-Loc-Plugged | loc-find.js、loc.js、ai-tools.js | mod_loc_find、mod_loc_find_stop、mod_loc_read、mod_loc_import、mod_loc_patch_toggle、mod_loc_patch_remove、community_redo | 已实现 |
 | 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create、Next-Fika-Loading | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
 | 安装 SPT | Next-Setup、Next-Setup-Manual、Next-Setup-Checking | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
 | 设置 | Next-Settings | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
@@ -66,4 +69,7 @@ node scripts/check-design.js "模组更新"
 | GitHub 来源 | Next-Link-GitHub、Next-GitHub-Get、Next-Updates-Confirm、Next-GitHub-None、Next-GitHub-Limit | github.js、updates.js、mods.js | github_project、github_download、mod_updates、mod_update、link_mod | 已实现 |
 | 升级 SPT | Next-Spt、Next-Spt-Busy、Next-Spt-Notes、Next-Spt-Alt、Next-Spt-Setup、Next-Spt-Plan | upgrade.js、launch.js、env.js | spt_upgrade_check、forge_browse、spt_releases | 已实现 |
 | 存档 | Next-Save、Next-Save-Others、Next-Save-Bot、Next-Save-Remote、Next-Save-Unused、Next-Save-Fix-Needed、Next-Save-Fix、Next-Save-Fixing、Next-Save-Fixed、Next-Save-New、Next-Spt-Saves、Next-Save-Bring、Next-Save-Error、Next-Save-None、Next-Save-Top、Next-Save-AI | saves.js、upgrade.js、launch.js | saves、open_saves_dir、restore_profile_backup | 已实现 |
+| 存档同步与删除 | Next-Save、Next-Save-Auto、Next-Save-Auto-Off、Next-Save-Sync、Next-Save-Syncing、Next-Save-Fork、Next-Save-Pick、Next-Save-Lack、Next-Save-Same、Next-Save-Back、Next-Save-Solo、Next-Fika-Off、Next-Fika-Off-Live、Next-Launch-Sync、Next-Save-Delete、Next-Save-Bin | save-sync.js、saves.js、launch.js、env.js | saves | 已实现 |
 | 战绩与对局 | Next-Launch、Next-Record、Next-Record-Loss、Next-Record-Missing、Next-Record-New、Next-Record-None、Next-Record-Unused、Next-Record-Old、Next-Record-Error | record.js、launch.js | raid_records | 已实现 |
+| 服务器在另一台电脑上 | Next-Srv-Pick、Next-Srv-Launch、Next-Srv-Run、Next-Srv-Plain、Next-Srv-Mods、Next-Srv-Fika、Next-Srv-Share、Next-Srv-Tip、Next-Srv-Far、Next-Srv-Far-Run、Next-Srv-Far-Down、Next-Srv-Host、Next-Srv-Host-Play、Next-Srv-Host-Left、Next-Srv-Host-Stop | role.js、launch.js、env.js | set_role、inspect_server_folder、check_game_folder、remote_test、server_addresses、save_app_config、procs | 已实现 |
+| 网页管理 | Next-Web-Off、Next-Web-Set、Next-Web-Used、Next-Web-On、Next-Web-Login、Next-Web-Wrong、Next-Web-Lock、Next-Web-Launch、Next-Web-Stop、Next-Web-Upload、Next-Web-Upload-Err、Next-Web-Folder、Next-Web-Lost、Next-Web-Expired、Next-Web-Phone、Next-Web-Phone-Mods | | | 原型 |

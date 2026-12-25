@@ -1,7 +1,7 @@
 {
   "name": "spt-mod-manager",
   "private": true,
-  "version": "2.25.0",
+  "version": "2.26.0",
   "description": "SPT 模组管理器 - Tauri 桌面版",
   "scripts": {
     "tauri": "tauri",

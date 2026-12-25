@@ -1,6 +1,6 @@
 [package]
 name = "spt-mod-manager"
-version = "2.25.0"
+version = "2.26.0"
 description = "SPT 模组管理器"
 authors = ["SPT Mod Manager"]
 edition = "2021"
@@ -48,6 +48,9 @@ winreg = "0.55"
 rfd = "0.18"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",

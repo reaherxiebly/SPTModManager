@@ -22,6 +22,20 @@ pub struct Tracking {
     pub saw_game: bool,
     #[serde(default)]
     pub absent_since: Option<i64>,
+    /// 这次退出游戏已经存过画面设置了。等朋友离开时不重复存
+    #[serde(default)]
+    pub saved: bool,
+    /// 退出游戏以后，最近一次看到朋友还连着的时间
+    #[serde(default)]
+    pub guest_seen: Option<i64>,
+}
+
+/// 断开多久才算真的离开：掉线重连、重开游戏都要一会儿
+const LEAVE_MS: i64 = 120_000;
+
+/// 朋友还在，或者刚断开、可能还会回来
+fn friends_stay(now: i64, seen: Option<i64>) -> bool {
+    seen.is_some_and(|at| now - at < LEAVE_MS)
 }
 
 pub struct Monitor {
@@ -51,11 +65,16 @@ impl Monitor {
     }
 
     pub async fn notify(&self, message: impl Into<String>, kind: &str) {
+        self.notify_with(message, kind, Value::Null).await;
+    }
+
+    /// `more`：界面要另外弹出短提示时，写明内容和点了去哪
+    pub async fn notify_with(&self, message: impl Into<String>, kind: &str, more: Value) {
         let message = message.into();
         crate::applog::log_level(kind, "monitor", &message);
         let mut events = self.events.lock().await;
         let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), events.len());
-        events.push(json!({ "id": id, "message": message, "type": kind }));
+        events.push(json!({ "id": id, "message": message, "type": kind, "more": more }));
         let len = events.len();
         if len > 30 {
             events.drain(0..len - 30);
@@ -105,7 +124,14 @@ async fn classified_rows(
         &config.main_path,
         &config.headless_path,
         server_target.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+        config.server_only,
     )
+}
+
+/// 有没有别的电脑正连着本机的服务端
+async fn has_guests(processes: &[Classified]) -> bool {
+    let pids: Vec<u32> = processes.iter().filter(|p| p.kind == "server").map(|p| p.pid).collect();
+    !pids.is_empty() && tokio::task::spawn_blocking(move || !crate::remote::guests(&pids).is_empty()).await.unwrap_or(false)
 }
 
 /// /api/procs 的载荷。
@@ -132,8 +158,10 @@ pub async fn process_status(
         "serverTarget": server_target,
         "events": monitor.events.lock().await.clone(),
         "headlessOnGameExit": config.headless_on_game_exit,
+        "guests": has_guests(&processes).await,
         "monitorError": monitor.last_error.lock().await.clone(),
         "recordsRev": crate::records::revision(),
+        "savesRev": crate::save_sync::revision(),
     }))
 }
 
@@ -278,15 +306,14 @@ pub async fn tick(
         {
             let mut tracking = monitor.tracking.lock().await;
             if tracking.signature != signature {
-                *tracking = Tracking { signature, saw_game: false, absent_since: None };
+                *tracking = Tracking { signature, ..Default::default() };
             }
         }
         let game_running = processes.iter().any(|p| p.kind == "game");
         if game_running {
             let mut tracking = monitor.tracking.lock().await;
             if !tracking.saw_game || tracking.absent_since.is_some() {
-                tracking.saw_game = true;
-                tracking.absent_since = None;
+                *tracking = Tracking { signature: tracking.signature.clone(), saw_game: true, ..Default::default() };
                 drop(tracking);
                 monitor.persist(paths).await;
             }
@@ -305,7 +332,10 @@ pub async fn tick(
                 }
                 let absent = monitor.tracking.lock().await.absent_since.unwrap_or(now);
                 if now - absent >= 5000 {
-                    if let Err(err) = prefs::snapshot(paths).await {
+                    let saved = std::mem::replace(&mut monitor.tracking.lock().await.saved, true);
+                    if saved {
+                        // 上一轮已经存过，这一轮只是在等朋友离开
+                    } else if let Err(err) = prefs::snapshot(paths).await {
                         monitor
                             .notify(format!("画面设置快照保存失败: {}", err.error), "err")
                             .await;
@@ -316,26 +346,42 @@ pub async fn tick(
                         }
                     }
                     let policy = config.headless_on_game_exit.as_str();
-                    if policy != "none"
-                        && !procs::select(&processes, "headless").unwrap_or_default().is_empty()
-                    {
+                    let handle = policy != "none" && !procs::select(&processes, "headless").unwrap_or_default().is_empty();
+                    // 对局可能正由 Headless 主持，朋友还连着就先留着它
+                    let (first, wait) = {
+                        let here = handle && has_guests(&processes).await;
+                        let mut tracking = monitor.tracking.lock().await;
+                        let first = here && tracking.guest_seen.is_none();
+                        if here {
+                            tracking.guest_seen = Some(now);
+                        }
+                        (first, handle && friends_stay(now, tracking.guest_seen))
+                    };
+                    if first {
+                        monitor.notify("主端游戏已退出，朋友还连着，Headless 先继续运行，等他们离开再停止", "info").await;
+                        monitor.persist(paths).await;
+                    }
+                    if handle && !wait {
+                        let waited = monitor.tracking.lock().await.guest_seen.is_some();
                         let action = if policy == "pause" { "pause" } else { "stop" };
                         operate(config, server_target, "headless", action).await?;
                         monitor
                             .notify(
                                 format!(
-                                    "检测到主端游戏退出，已自动{} Headless（含管理器和客户端）",
+                                    "{}，已自动{} Headless（含管理器和客户端）",
+                                    if waited { "朋友都离开了" } else { "检测到主端游戏退出" },
                                     if policy == "pause" { "暂停" } else { "停止" }
                                 ),
                                 "ok",
                             )
                             .await;
                     }
-                    let mut tracking = monitor.tracking.lock().await;
-                    tracking.saw_game = false;
-                    tracking.absent_since = None;
-                    drop(tracking);
-                    monitor.persist(paths).await;
+                    if !wait {
+                        let mut tracking = monitor.tracking.lock().await;
+                        *tracking = Tracking { signature: tracking.signature.clone(), ..Default::default() };
+                        drop(tracking);
+                        monitor.persist(paths).await;
+                    }
                 }
             }
         }
@@ -439,6 +485,21 @@ async fn watch_headless_prefs(
     }
 }
 
+/// 自动同步了哪些存档、哪些要用户决定
+async fn tell_saves(monitor: &Monitor, done: &Value) {
+    let list = |key: &str| done.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    for it in list("did") {
+        let (name, to) = (text(&it, "nickname"), crate::save_sync::end_name(&text(&it, "to")));
+        monitor.notify_with(format!("已自动把存档 {name} 同步到{to}（进度编号 {}）", it["no"]), "ok", json!({ "toast": format!("{name} 已同步到{to}") })).await;
+    }
+    for it in list("news") {
+        let (name, why) = (text(&it, "nickname"), text(&it, "say"));
+        let more = json!({ "toast": format!("{name} {why}"), "save": it["id"], "why": it["why"] });
+        monitor.notify_with(format!("存档 {name} {why}，在「存档」页查看"), "warn", more).await;
+    }
+}
+
 /// 启动后台循环（每 3 秒读取一次配置并检查）。
 pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>, records: Arc<crate::records::Records>) {
     tokio::spawn(async move {
@@ -451,6 +512,26 @@ pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>, records: Arc<crate::re
             for note in records.sync(&paths, &config, &detected, active).await.unwrap_or_default() {
                 monitor.notify(note, "ok").await;
             }
+            tell_saves(&monitor, &crate::save_sync::watch(&paths, &records, &config).await).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_waits_until_friends_have_really_left() {
+        assert!(!friends_stay(1_000_000, None), "没有人连着，照常停止");
+        assert!(friends_stay(1_000_000, Some(1_000_000)));
+        assert!(friends_stay(1_000_000 + LEAVE_MS - 1, Some(1_000_000)), "刚断开，可能是掉线重连");
+        assert!(!friends_stay(1_000_000 + LEAVE_MS, Some(1_000_000)));
+    }
+
+    #[test]
+    fn reads_the_state_saved_by_older_versions() {
+        let old: Tracking = serde_json::from_value(json!({ "signature": "a|b", "saw_game": true, "absent_since": 5 })).unwrap();
+        assert!(old.saw_game && !old.saved && old.guest_seen.is_none());
+    }
 }

@@ -102,6 +102,9 @@ pub fn build(req: &Req) -> Value {
             .collect();
         body["tools"] = json!([{ "functionDeclarations": list }]);
     }
+    if req.web {
+        super::fix::add_tool(&mut body, json!({ "google_search": {} }));
+    }
     let mut generation = Map::new();
     if let (true, Some(max)) = (req.model.max_output_set, req.model.max_output) {
         generation.insert("maxOutputTokens".into(), json!(max));
@@ -142,6 +145,8 @@ pub struct GeminiReader {
     images: Vec<Image>,
     usage: Option<Usage>,
     stop: String,
+    sources: Vec<WebSource>,
+    searches: u32,
 }
 
 fn signature(part: &Value) -> Option<&Value> {
@@ -198,6 +203,14 @@ impl Reader for GeminiReader {
                 None => self.parts.push(part.clone()),
             }
         }
+        if let Some(ground) = candidate.get("groundingMetadata") {
+            let list = |name: &str| ground.get(name).and_then(Value::as_array).cloned().unwrap_or_default();
+            // 每一段可能都带着到目前为止的全部搜索词
+            self.searches = self.searches.max(list("webSearchQueries").len() as u32);
+            for chunk in list("groundingChunks") {
+                add_source(&mut self.sources, chunk["web"]["uri"].as_str().unwrap_or(""), chunk["web"]["title"].as_str().unwrap_or(""));
+            }
+        }
         if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
             self.stop = reason.into();
         }
@@ -231,6 +244,8 @@ impl Reader for GeminiReader {
             usage: self.usage,
             stop: stop.into(),
             cut: false,
+            sources: self.sources,
+            searches: self.searches,
         }
     }
 }

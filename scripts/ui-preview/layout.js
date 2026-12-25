@@ -22,10 +22,31 @@ const PAGE = [
   ['模组 · 分类', `MU.sub='tag';go('mods');rerender('mods')`],
   ['模组 · 压缩包', `MU.sub='arc';go('mods');rerender('mods')`],
   ['模组 · 安装记录', `MU.sub='his';go('mods');rerender('mods')`],
+  ['命名 · 压缩包', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc');nmTop().tidy=true;nmTop().items.forEach((i,k)=>Object.assign(i,{st:'ok',zh:'一个比较长的中文名称',en:'A Rather Long English Mod Name',v:'1.2.0-beta.3',by:['forge','github','web','guess'][k%4],td:k%2?{state:'ok'}:{state:'fix',moves:[{from:'CombatSounds-main\\\\client\\\\sounds\\\\',to:'BepInEx\\\\plugins\\\\CombatSounds\\\\sounds\\\\',files:36}]}}));nmTop().x=nmTop().items[0].id;nmDraw()`, `closeDlg()`],
+  ['命名 · 模组', `MU.sub='inst';go('mods');rerender('mods');nmOpen('mod')`, `closeDlg()`],
+  ['命名 · 单个模组', `MU.sub='inst';go('mods');rerender('mods');ACT['nm-one']({dataset:{id:D.unified.find(x=>x.anyInstalled).id}})`, `closeDlg()`],
   ['存档', `go('save')`],
+  ['存档 · 同步窗口', `go('save');for(let i=0;i<80&&!$('[data-act=sy-open]');i++)await new Promise(r=>setTimeout(r,60));$('[data-act=sy-open]')?.click();for(let i=0;i<80&&DLG.length&&!SY.v;i++){await new Promise(r=>setTimeout(r,60));if(!SY.from)$('[data-change=sy-pick]')?.click()}`, `closeDlg()`],
+  ['联机 · 不再使用 Fika 端窗口', `go('fika');await new Promise(r=>setTimeout(r,200));$('[data-act=fk-off]')?.click();for(let i=0;i<60&&!DLG.length&&hasFika();i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['存档 · 删除窗口', `go('save');for(let i=0;i<80&&!$('[data-act=sv-del]');i++)await new Promise(r=>setTimeout(r,60));$('[data-act=sv-del]').click()`, `closeDlg()`],
   ['模组库', `go('lib')`],
-  ['汉化', `go('lang')`],
+  ['汉化 · 模组汉化', `LZ.tab='mods';go('lang');for(let i=0;i<50&&!$('.lzt .tn');i++)await new Promise(r=>setTimeout(r,60));if(LZ.ck.size<2)$$('.lzt tbody .ck').slice(0,2).forEach(e=>e.click())`, `LZ.ck.clear()`],
+  ['汉化 · 添加汉化', `LZ.tab='add';go('lang');LT.refs=true;rerender('lang')`],
+  ['汉化 · 安装记录', `LZ.tab='his';go('lang');rerender('lang')`, `LZ.tab='mods'`],
+  ['汉化 · 翻译窗口', `go('lang');lzPick()`, `closeDlg()`],
+  ['汉化 · 查看内容', `go('lang');lzOpen(lzMods('main').find(m=>m.name==='SAIN').id,'main');for(let i=0;i<50&&!$('.dlg .lzg');i++)await new Promise(r=>setTimeout(r,60));$$('.dlg [data-act=lz-ed]')[1].click()`, `closeDlg()`],
+  ['汉化 · 详情里的查找结果', `LZ.tab='mods';go('lang');for(let i=0;i<50&&!$('.lzt .tn');i++)await new Promise(r=>setTimeout(r,60));LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;LZ.ev=true;rerender('lang');if(!lzHit(lzMod(LZ.sel,'main')))await lzLook([LZ.sel],'main',{one:true})`, `LZ.ev=false`],
+  ['汉化 · 查找窗口', `go('lang');lzFind()`, `closeDlg()`],
+  ['汉化 · 查找的结果', `go('lang');lzFind();await lzLook(lzMods('main').map(m=>m.id),'main')`, `closeDlg()`],
+  ['汉化 · 导入窗口', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id)`, `closeDlg()`],
+  ['汉化 · 导入译文', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\a.jsonc');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 导入插件', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\SAIN.ZhCN-v3.zip');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 替换本体', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\SAIN-4.1.0-汉化版.7z');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 怎么用', `go('lang');ACT['lz-help']()`, `closeDlg()`],
   ['联机', `go('fika')`],
+  ['联机 · 别的电脑上的服务端', `go('fika');if(!srvOnly()){await farSet(true);Object.assign(FAR,{st:'diff',v:'4.1.6',local:'4.1.5'});rerender('fika')}`],
+  ['启动 · 别的电脑上的服务端', `go('launch');if(!srvOnly()){LN.fail='192.168.1.99:6969 没有回应。确认那台电脑开着、服务端已经启动，并且防火墙放行了这个端口。';LN.farBad=true;rerender('launch')}`, `LN.fail='';LN.farBad=false;if(farOn())await farSet(false)`],
+  ['启动 · 朋友还连着', `go('launch');if(PS.p){PS.p.guests=true;for(const k of ['server','headless'])PS.p.groups[k]={...PS.p.groups[k],status:'running',running:true,count:1};rerender('launch')}`, `await pollProcs()`],
   ['AI 助手', `go('ai')`],
   ['设置', `go('set')`],
   ['安装 SPT', `go('setup')`],
@@ -44,6 +65,8 @@ function inspect() {
     if (e.closest('svg,.wg,.sr') || !seen(e)) continue;
     const s = getComputedStyle(e), r = e.getBoundingClientRect(), button = e.matches('button,input,select');
     if (s.overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1 && s.textOverflow !== 'ellipsis' && !button && !e.matches('.tw,.tags,.utags,.who,textarea')) out.add(`横向滚动 ${label(e)}：内容宽 ${e.scrollWidth}，只有 ${e.clientWidth}`);
+    // 放不下又不能滚动，下面的内容看不到也点不到
+    if (s.overflowY === 'hidden' && !button && e.scrollHeight > e.clientHeight + 2 && s.webkitLineClamp === 'none' && !e.matches('.tags,.utags')) out.add(`切掉下面 ${label(e)}：内容高 ${e.scrollHeight}，只有 ${e.clientHeight}`);
     // 自己带文字的元素，按文字真正占的位置算
     const text = [...e.childNodes].filter(n => n.nodeType === 3 && n.nodeValue.trim());
     if (!text.length && !button) continue;

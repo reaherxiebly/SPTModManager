@@ -13,7 +13,7 @@ function modKeys(it) {
   // 有自己的压缩包就只认它：公共库常常是别的整合包带进来的，组件上记的是那个整合包的名字。
   // 从另一端复制过来的，记的是「从主端复制」这类说明，也不算
   const arcs = (it.archive ? [it.archive.name] : parts.map(m => m.archive)).filter(n => /\.(zip|7z|rar|tar|gz|tgz|dll)$/i.test(n || '')).map(n => 'a:' + n.trim().toLowerCase());
-  if (!names.length && !arcs.length) names.push('k:' + tagKey(it.name));
+  if (!names.length && !arcs.length) names.push('k:' + tagKey(it.rawName));
   return [...new Set([...(it.forgeSure ? ['f:' + it.forgeSure] : []), ...names, ...arcs])];
 }
 const forgeKey = keys => keys.find(k => k.startsWith('f:'));
@@ -32,21 +32,25 @@ function bestEntry(it) {
   return best;
 }
 /** 模组 → 标签记录，每个模组最多一条。只沾一点边的（例如自带公共库的模组和公共库本身），有更像的模组时不算 */
+function matchEntries(items) {
+  const got = items.map(it => [it.id, TG.mods.length ? bestEntry(it) : null]), top = new Map();
+  for (const [, b] of got) if (b) top.set(b.e, Math.max(top.get(b.e) || 0, b.s));
+  return new Map(got.map(([id, b]) => [id, b && (b.s >= 2 || b.s === top.get(b.e)) ? b.e : null]));
+}
 function tagEntries() {
   if (TG.map && TG.mapList === D.unified && TG.mapMods === TG.mods) return TG.map;
-  const got = D.unified.map(it => [it.id, TG.mods.length ? bestEntry(it) : null]), top = new Map();
-  for (const [, b] of got) if (b) top.set(b.e, Math.max(top.get(b.e) || 0, b.s));
-  TG.mapList = D.unified; TG.mapMods = TG.mods;
-  return TG.map = new Map(got.map(([id, b]) => [id, b && (b.s >= 2 || b.s === top.get(b.e)) ? b.e : null]));
+  TG.map = matchEntries(D.unified); TG.mapList = D.unified; TG.mapMods = TG.mods;
+  return TG.map;
 }
 const entryOf = it => { const map = tagEntries(); return map.has(it.id) ? map.get(it.id) : bestEntry(it)?.e || null; };
 /** 某个模组的标签，按标签列表的顺序 */
 function tagsOf(it) { const e = entryOf(it); return e ? TG.tags.filter(t => e.tags.includes(t.id)) : []; }
-const tagRef = it => ({ ref: entryOf(it)?.id || '', keys: modKeys(it), name: it.name });
+const tagRef = it => ({ ref: entryOf(it)?.id || '', keys: modKeys(it), name: it.rawName });
 function takeTags(r) {
   TG.tags = r.tags || []; TG.mods = r.mods || []; TG.loaded = true;
   TG.idx = new Map();
   for (const e of TG.mods) for (const k of e.keys) { if (!TG.idx.has(k)) TG.idx.set(k, []); TG.idx.get(k).push(e); }
+  D.unified = titled(D.unified); // 改过的名称也记在这里
   if (TG.sel && TG.sel !== '-' && !TG.tags.some(t => t.id === TG.sel)) TG.sel = '';
   rerender('mods'); redrawDlgs();
 }
@@ -61,7 +65,7 @@ function taggable() {
   const num = v => String(v || '').split('.').map(n => parseInt(n, 10) || 0), seen = new Set(), keep = new Set();
   for (const it of [...D.unified].sort((a, b) => b.anyInstalled - a.anyInstalled || cmpVer(num(b.version), num(a.version)))) {
     const e = entryOf(it);
-    if (it.anyInstalled || (e && !seen.has(e))) keep.add(it);
+    if (it.anyInstalled || (e?.tags.length && !seen.has(e))) keep.add(it);
     if (e) seen.add(e);
   }
   return D.unified.filter(it => keep.has(it));
@@ -100,7 +104,7 @@ function renderTags() {
   <div class="view" data-blend="side"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(cur?.name || '没有标签')}</h2><span class="dim"><span class="num">${pool.length}</span> 个模组</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
   ${!TG.tags.length && all.length ? `<div class="note info" style="margin-bottom:14px">${ic('info')}<div><p>给模组打上标签，同一个标签的模组就归到一类，可以一起查看和开关。</p></div><button type="button" class="btn sm" data-act="tag-new">新建标签</button></div>` : ''}
   ${pool.length ? `<div class="row mf" style="margin-bottom:14px">${srch('TG.q', '在这个分类里搜索', '搜索这个分类', TG.q)}${cur ? `<span class="row push" style="gap:8px">${allBtn(true)}${allBtn(false)}<button type="button" class="btn pri" data-act="tag-add">${ic('plus')}添加模组…</button></span>` : ''}</div>` : ''}
-  ${pool.length ? `<div class="pan tw"><table class="t fx mods"><thead><tr><th scope="col">模组</th><th scope="col" class="w-g">${cur ? '其他标签' : '标签'}</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">主端</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}<th scope="col" class="w-x"><br></th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(emptyT)}</b></div>`}</div>`
+  ${pool.length ? `<div class="pan tw"><table class="t fx mods"><thead><tr><th scope="col">模组</th><th scope="col" class="w-g">${cur ? '其他标签' : '标签'}</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}<th scope="col" class="w-x"><br></th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(emptyT)}</b></div>`}</div>`
     : `<div class="pan empty"><b>${esc(emptyT)}</b>${cur && !q ? '<button type="button" class="btn sm" data-act="tag-add">添加模组…</button>' : ''}</div>`}
   ${MODQ.ops[0] ? `<div class="row" style="margin-top:12px"><span class="spin dim"></span><span>${esc(MODQ.ops[0].text)}</span>${MODQ.ops.length > 1 ? `<span class="dim">另有 ${MODQ.ops.length - 1} 项在排队</span><button type="button" class="btn gho sm" data-act="q-cancel">取消排队</button>` : ''}</div>` : ''}</div></div>`;
 }

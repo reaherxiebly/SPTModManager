@@ -35,6 +35,11 @@
     if (path === '/api/config') return invoke('save_app_config', { body });
     if (path === '/api/prefs/snapshot') return invoke('prefs_snapshot');
     if (path === '/api/browse') return invoke('browse_directory', { path: query.path || '' });
+    if (path === '/api/check-folder') return invoke('check_game_folder', { path: query.path || '' });
+    if (path === '/api/role') return invoke('set_role', { body });
+    if (path === '/api/role/inspect') return invoke('inspect_server_folder', { path: query.path || '' });
+    if (path === '/api/far/test') return invoke('remote_test', { address: body.address || '' });
+    if (path === '/api/server-addresses') return invoke('server_addresses');
     if (path === '/api/pick-archive') return invoke('pick_archive', { kind: body.kind || 'mod' });
     if (path === '/api/pick-folder') return invoke('pick_folder', { title: body.title || '选择文件夹' });
     if (path === '/api/app-paths') return invoke('app_paths');
@@ -61,11 +66,17 @@
     // GitHub 项目
     if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
     if (path === '/api/github/download') return invoke('github_download', { body });
+    if (path === '/api/github/about') return invoke('github_about', { body });
     if (path === '/api/forge/search') return invoke('forge_search', { query: query.q || '' });
 
     // 压缩包
     if (path === '/api/archives') return invoke('list_archives');
     if (path === '/api/archives/delete') return invoke('delete_archive', { body });
+    if (path === '/api/archives/rename') return invoke('rename_archives', { body });
+    if (path === '/api/tidy/scan') return invoke('tidy_scan', { body });
+    if (path === '/api/tidy/plan') return invoke('tidy_plan', { body });
+    if (path === '/api/tidy/apply') return invoke('tidy_apply', { body });
+    if (path === '/api/tidy/undo') return invoke('tidy_undo', { body });
     if (path === '/api/archives/status') return invoke('archives_status', { body });
     if (path === '/api/archives/analyze') return invoke('analyze_archive', { body });
     if (path === '/api/archives/install') return invoke('install_archives', { body });
@@ -142,6 +153,18 @@
     if (path === '/api/community-language/preview') return invoke('community_preview', { body });
     if (path === '/api/community-language/apply') return invoke('community_apply', { body });
     if (path === '/api/community-language/restore') return invoke('community_restore', { body });
+    if (path === '/api/mod-loc/list') return invoke('mod_loc_list', { body });
+    if (path === '/api/mod-loc/content') return invoke('mod_loc_content', { body });
+    if (path === '/api/mod-loc/save') return invoke('mod_loc_save', { body });
+    if (path === '/api/mod-loc/install') return invoke('mod_loc_install', { body });
+    if (path === '/api/mod-loc/toggle') return invoke('mod_loc_toggle', { body });
+    if (path === '/api/mod-loc/remove') return invoke('mod_loc_remove', { body });
+    if (path === '/api/mod-loc/find/stop') return invoke('mod_loc_find_stop', { runId: body.runId || '' });
+    if (path === '/api/mod-loc/read') return invoke('mod_loc_read', { body });
+    if (path === '/api/mod-loc/import') return invoke('mod_loc_import', { body });
+    if (path === '/api/mod-loc/patch/toggle') return invoke('mod_loc_patch_toggle', { body });
+    if (path === '/api/mod-loc/patch/remove') return invoke('mod_loc_patch_remove', { body });
+    if (path === '/api/community-language/redo') return invoke('community_redo', { body });
 
     // 实例 / 任务 / 进程 / 启动
     if (path === '/api/instances/create') return invoke('create_instance_job', { body });
@@ -181,13 +204,16 @@
   };
   window.api = api;
 
-  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
-  window.aiStream = async function (body, onEvent) {
+  async function stream(command, body, onEvent) {
     if (!tauri.core || !tauri.core.Channel) throw new Error('Tauri 桥接不可用，请通过桌面应用启动');
     const channel = new tauri.core.Channel();
     channel.onmessage = onEvent;
-    try { return await invoke('ai_chat', { body, onEvent: channel }); } catch (err) { throw toError(err); }
-  };
+    try { return await invoke(command, { body, onEvent: channel }); } catch (err) { throw toError(err); }
+  }
+  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
+  window.aiStream = (body, onEvent) => stream('ai_chat', body, onEvent);
+  /** 查一个模组有没有现成的中文：正在看哪个地方逐条交给 onEvent */
+  window.modLocFind = (body, onEvent) => stream('mod_loc_find', body, onEvent);
 
   // 远程图片（Forge 图床有防盗链、部分简介插图也可能被墙）统一由后端取回并缓存，
   // 换成 data URL 显示。仅处理 http(s) 外链，不碰应用自身资源。

@@ -18,6 +18,10 @@ impl AppError {
     pub fn new(message: impl Into<String>) -> Self {
         Self { error: message.into(), ..Default::default() }
     }
+    /// 文件正被别的程序占用：过一会儿再试就行，不是内容坏了
+    pub fn locked(&self) -> bool {
+        self.status == Some(423)
+    }
     pub fn with_top_entries(message: impl Into<String>, entries: Vec<String>) -> Self {
         Self { error: message.into(), top_entries: Some(entries), ..Default::default() }
     }
@@ -36,7 +40,9 @@ impl std::error::Error for AppError {}
 
 impl From<std::io::Error> for AppError {
     fn from(value: std::io::Error) -> Self {
-        AppError::new(value.to_string())
+        // 32、33：Windows 上文件被另一个程序打开着
+        let status = matches!(value.raw_os_error(), Some(32 | 33)).then_some(423);
+        AppError { status, ..AppError::new(value.to_string()) }
     }
 }
 impl From<serde_json::Error> for AppError {
