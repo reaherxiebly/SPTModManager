@@ -173,6 +173,21 @@ pub async fn read_end(paths: &Paths, project: &Project) -> AppResult<EndLinks> {
     Ok(EndLinks::new(manifests, entries))
 }
 
+/// 一个目录换了端（见 `role.rs`）：没有清单的关联跟着改名。
+pub async fn change_end(paths: &Paths, from: &str, to: &str, root: &Path) -> AppResult<()> {
+    let root = win_key(&normalize_path(root).to_string_lossy());
+    let here = |e: &Entry, end: &str| e.project == end && win_key(&e.project_path) == root;
+    if !load(paths).await.mods.iter().any(|e| here(e, from)) {
+        return Ok(());
+    }
+    edit(paths, |store| {
+        // 那一端以前就管过这个目录时，留下的旧记录作废
+        store.mods.retain(|e| !here(e, to));
+        store.mods.iter_mut().filter(|e| here(e, from)).for_each(|e| e.project = to.to_string());
+    })
+    .await
+}
+
 /// 扫描一端的全部模组项。
 pub async fn scan(project: &Project) -> Vec<ModRow> {
     let mut rows = scan_server_mods(&project.path).await;

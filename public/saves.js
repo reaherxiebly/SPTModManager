@@ -29,14 +29,14 @@ const svEdition = e => !e ? '' : `${{ Standard: '标准' }[e] || e} 版`.replace
 const svSub = s => s.error ? '读不出来' : !s.ready ? '还没有创建角色' : `${s.summary.level} 级 · ${svSide(s)}`;
 /** 改存档之前服务端必须关着：运行中的服务端会把旧内容写回来 */
 const svBusy = () => grp('server').running || !!grp('inactiveServer').count;
-on('sv-stop', () => control(grp('server').running ? 'all' : 'inactiveServer', 'stop'));
+on('sv-stop', () => grp('server').running ? stopAll() : control('inactiveServer', 'stop'));
 const svStopNote = why => svBusy() ? `<div class="note">${ic('warn')}<div><b>先停止服务端</b><p>${why}</p></div><button type="button" class="btn sm" data-act="sv-stop"${attr('disabled', PS.busy)}>停止全部</button></div>` : '';
 const svDraw = () => rerender('save', 'savedlg', 'upgrade', 'launch');
 
 // ---------------- 读取和检查 ----------------
 /** quiet：已经有列表时不显示正在读取。warm：启动后先读好放着，不检查，读不到也不提示 */
 async function loadSaves(quiet, warm) {
-  const req = ++SV.req, dirs = `${D.state?.mainPath || ''}|${D.state?.headlessPath || ''}`;
+  const req = ++SV.req, dirs = `${D.state?.mainPath || ''}|${D.state?.headlessPath || ''}|${farAddr()}`;
   if (dirs !== SV.dirs) Object.assign(SV, { dirs, st: '', list: [], chk: {}, baks: {} }); // 换了目录，不能先显示原来那边的
   if (!hasMain()) { SV.st = 'ok'; SV.list = []; svDraw(); return; }
   const first = !SV.list.length;
@@ -149,7 +149,7 @@ R.save = function renderSave() {
   const head = `<header class="head"><h1>存档</h1><span class="dim">角色、物品、任务和藏身处的进度</span><div class="end"><button type="button" class="btn gho" data-act="sv-again"${attr('disabled', SV.act === 'load')}>${SV.act === 'load' ? '<span class="spin"></span>' : ''}${ic('refresh')}刷新</button></div></header>`;
   if (SV.st === '' || (SV.st === 'load' && !SV.list.length)) { morph(el, `${head}<div class="view" data-key="load"><div class="pan empty" role="status" style="padding:90px 20px"><span class="spin"></span><p>正在读取存档…</p></div></div>`); return; }
   if (SV.st === 'err') { morph(el, `${head}<div class="view"><div class="pan empty" role="alert" style="padding:80px 20px"><b>没有读到存档</b><p>${esc(SV.err)}</p><button type="button" class="btn" data-act="sv-again">重试</button></div></div>`); return; }
-  if (!SV.list.length) { morph(el, `${head}<div class="view"><div class="pan empty" style="padding:80px 20px"><b>还没有存档</b><p style="max-width:46ch">启动游戏并创建角色后，存档会显示在这里。以前在别的 SPT 目录里玩过的话，可以把存档带过来继续玩。</p>${hasMain() ? '<button type="button" class="btn pri" data-act="sv-bring">从旧版带过来…</button>' : '<button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button>'}</div></div>`); return; }
+  if (!SV.list.length) { morph(el, `${head}<div class="view"><div class="pan empty" style="padding:80px 20px"><b>还没有存档</b><p style="max-width:46ch">${srvOnly() ? '有人连进来并创建角色后' : '启动游戏并创建角色后'}，存档会显示在这里。以前在别的 SPT 目录里玩过的话，可以把存档带过来继续玩。</p>${hasMain() ? '<button type="button" class="btn pri" data-act="sv-bring">从旧版带过来…</button>' : '<button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button>'}</div></div>`); return; }
   const F = hasFika(), users = svOf('user'), more = users.length > 1;
   const row = x => {
     const c = svChk(x)?.r, bad = x.error || c?.need || c?.stop, t = x.error ? '文件损坏' : !x.ready ? '' : c ? c.stop ? '用不了' : c.need ? `${c.need} 处要处理` : '正常' : svChk(x)?.err ? '没查成' : '检查中';
@@ -160,7 +160,7 @@ R.save = function renderSave() {
   const home = svHome(), bring = svOf('idle').filter(x => canMove(x) && x.end !== SV.active)[0];
   const none = SV.remote && !bring ? '本机没有正在用的存档' : `${home}${home ? '' : '这里'}还没有存档`;
   const side = `<div class="svl"><div class="nav" data-ind data-blend="list" role="group" aria-label="选择存档">${users.map(row).join('') || `<p class="dim svz">${esc(none)}</p>`}${group('idle', '没在用的存档')}${group('bot', 'Headless 存档')}</div><button type="button" class="btn" data-act="sv-bring">${ic('download')}从旧版带过来…</button></div>`;
-  const far = SV.remote ? `<section class="note info" data-key="far">${ic('info')}<div><b>上次进游戏连的是 <span class="num">${esc(SV.remote)}</span></b><p>在那台服务端上玩的进度存在那边，这里只能看到本机的存档。</p></div></section>` : '';
+  const far = SV.remote ? `<section class="note info" data-key="far">${ic('info')}<div><b>${farOn() ? '现在连的是' : '上次进游戏连的是'} <span class="num">${esc(SV.remote)}</span></b><p>在那台服务端上玩的进度存在那边，这里只能看到本机的存档。</p></div></section>` : '';
   if (!s) {
     morph(el, `${head}<div class="split svp">${side}<div class="view"><div data-blend="side"><div class="svg2">${far}<div class="pan empty" style="padding:80px 20px"><b>${esc(none)}</b><p style="max-width:46ch">${bring ? `启动游戏并创建角色后会显示在这里。${sideLabel(bring.end)}里有没在用的存档，可以带到${sp(home)}继续玩。` : '启动游戏并创建角色后，存档会显示在这里。'}</p>${bring ? `<button type="button" class="btn pri" data-act="sv-in" data-end="${bring.end}">从${sideLabel(bring.end)}带过来…</button>` : ''}</div></div></div></div></div>`);
     return;

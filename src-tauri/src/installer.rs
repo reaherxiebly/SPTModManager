@@ -169,6 +169,7 @@ impl Installer {
             return Err(AppError::new("请选择游戏来源和安装目标"));
         }
         let target = normalize_path(Path::new(target_path));
+        crate::remote::refuse_share(&target)?;
         let inputs: Vec<PathBuf> = [Some(source_path), if spt_path.is_empty() { None } else { Some(spt_path) }]
             .into_iter()
             .flatten()

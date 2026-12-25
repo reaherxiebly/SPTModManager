@@ -40,7 +40,7 @@
     return { state: 'ok', error: '', rev, remote: Q.has('remote') ? '192.168.1.20:6969' : '', profiles: JSON.parse(JSON.stringify(mode === 'new' || Q.has('svleft') ? list.slice(2) : mode === 'one' ? list.slice(0, 1) : list)) };
   };
   core.invoke = async (cmd, args) => {
-    if (cmd === 'raid_records') { await new Promise(r => setTimeout(r, 250)); return view(); }
+    if (cmd === 'raid_records') { await new Promise(r => setTimeout(r, mode === 'err' ? 700 : 250)); return view(); }
     const r = await base(cmd, args);
     if (cmd === 'procs') r.recordsRev = rev;
     return r;

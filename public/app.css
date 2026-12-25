@@ -324,3 +324,5 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 @media (max-width:1000px){.nmh{display:none}.nmr>div:first-child{grid-template-columns:16px minmax(0,1fr);gap:6px 14px}.nmr .nmf,.nmr .by{grid-column:2}}
 /* 名称变长后，标签放不下就用省略号，不截掉半个字 */
 .t.fx .nm>.utags>.utag{display:block;max-width:100%;min-width:38px;line-height:20px;overflow:hidden;text-overflow:ellipsis}.t.fx .nm>.utags>.utag::before{display:inline-block;margin-right:6px;vertical-align:1px}
+/* 服务端在别的电脑上：地址和连接结果 */
+.fld.no{border-color:var(--bad)}.farf{align-items:flex-end}.opt.farf>.fl{flex:1 1 320px;max-width:460px}.farf>.btn{flex:none}.farf:has(+.farr){border-bottom:0;padding-bottom:9px}.opt.farr{min-height:47px;padding-top:0}

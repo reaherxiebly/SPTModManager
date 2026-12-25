@@ -35,6 +35,11 @@
     if (path === '/api/config') return invoke('save_app_config', { body });
     if (path === '/api/prefs/snapshot') return invoke('prefs_snapshot');
     if (path === '/api/browse') return invoke('browse_directory', { path: query.path || '' });
+    if (path === '/api/check-folder') return invoke('check_game_folder', { path: query.path || '' });
+    if (path === '/api/role') return invoke('set_role', { body });
+    if (path === '/api/role/inspect') return invoke('inspect_server_folder', { path: query.path || '' });
+    if (path === '/api/far/test') return invoke('remote_test', { address: body.address || '' });
+    if (path === '/api/server-addresses') return invoke('server_addresses');
     if (path === '/api/pick-archive') return invoke('pick_archive', { kind: body.kind || 'mod' });
     if (path === '/api/pick-folder') return invoke('pick_folder', { title: body.title || '选择文件夹' });
     if (path === '/api/app-paths') return invoke('app_paths');

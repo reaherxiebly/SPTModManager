@@ -23,8 +23,8 @@ function sptOptions() {
   const cur = currentSeries('main'), mainVer = targetVer('main');
   const exact = D.sptVersions.filter(v => /^\d+\.\d+\.\d+$/.test(v));
   return [['', '全部 SPT 版本'],
-    `<optgroup label="按系列（同系列的模组通常通用）">${knownSeries().map(s => `<option value="${esc(s)}"${attr('selected', s === LB.spt)}>SPT ${esc(s)}${s === cur && hasMain() ? '（主端）' : ''}${isTestSeries(s) ? ' 测试版' : ''}</option>`).join('')}</optgroup>`,
-    exact.length ? `<optgroup label="具体补丁版本">${exact.map(v => `<option value="${esc(v)}"${attr('selected', v === LB.spt)}>仅 ${esc(v)}${v === mainVer ? '（主端）' : ''}</option>`).join('')}</optgroup>` : ''];
+    `<optgroup label="按系列（同系列的模组通常通用）">${knownSeries().map(s => `<option value="${esc(s)}"${attr('selected', s === LB.spt)}>SPT ${esc(s)}${s === cur && hasMain() ? `（${sideLabel('main')}）` : ''}${isTestSeries(s) ? ' 测试版' : ''}</option>`).join('')}</optgroup>`,
+    exact.length ? `<optgroup label="具体补丁版本">${exact.map(v => `<option value="${esc(v)}"${attr('selected', v === LB.spt)}>仅 ${esc(v)}${v === mainVer ? `（${sideLabel('main')}）` : ''}</option>`).join('')}</optgroup>` : ''];
 }
 async function browse(page = 1) {
   const req = ++LB.req;
@@ -228,7 +228,7 @@ function libDetail() {
   <div><div class="cap" style="margin-bottom:2px"><span class="dim">版本</span>${hid > 0 ? `<label class="lbl end">${tick(dt.only, 'ver-only', '', '只看适配的')}只看适配的</label>` : ''}</div>
   ${list.length ? `<ul class="ver">${list.map(vRow).join('')}</ul>` : `<p class="dim" style="padding:10px 0">${dt.vs.length ? '没有适配所选端的版本。取消「只看适配的」可以看全部历史版本。' : '这个模组没有可下载的版本。'}</p>`}</div>
   <dl class="dl">${dt.deps === null ? '<dt>前置</dt><dd><span class="spin dim"></span></dd>' : `<dt>前置</dt><dd>${dt.deps.map(d => `<span style="display:inline-flex;margin-right:14px">${d.downloadable && !d.conflict ? `<span class="flag" title="安装时可以一起装">${ic('plus')}${esc(d.name)}</span>` : `<span class="bad">${esc(d.name)}（${d.conflict ? '版本冲突' : '没有适配版本'}）</span>`}</span>`).join('') || '<span class="dim">不需要</span>'}</dd>`}
-  <dt>Fika</dt><dd>${m.fika ? '兼容' : '<span class="dim">没有标注</span>'}</dd><dt>主端</dt><dd>${instAt('main')}</dd>${hasFika() ? `<dt>Fika 端</dt><dd>${instAt('headless')}</dd>` : ''}</dl>
+  <dt>Fika</dt><dd>${m.fika ? '兼容' : '<span class="dim">没有标注</span>'}</dd><dt>${sideLabel('main')}</dt><dd>${instAt('main')}</dd>${hasFika() ? `<dt>Fika 端</dt><dd>${instAt('headless')}</dd>` : ''}</dl>
   ${lv === 'other' ? `<div class="note">${ic('warn')}<div><p>这个版本和所选的端不是同一系列，通常无法使用。</p></div></div>` : ''}
   ${dt.note ? `<div class="note ${dt.noteK === 'bad' ? 'bad' : 'info'}" role="status">${ic(dt.noteK === 'bad' ? 'warn' : 'info')}<div><p>${esc(dt.note)}</p></div></div>` : ''}
   <div style="margin-top:auto;border-top:1px solid var(--line);padding-top:14px">

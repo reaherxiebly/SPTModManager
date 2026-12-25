@@ -29,6 +29,7 @@ function cmpModVer(a, b) {
   return text(x.suffix, y.suffix) || (!!y.pre - !!x.pre) || text(x.pre, y.pre);
 }
 const sameModVer = (a, b) => !!a && !!b && a !== '?' && b !== '?' && cmpModVer(a, b) === 0;
+/** main 在只当服务器的电脑上叫「服务器」，读取状态时改 */
 const SIDE = { main: '主端', headless: 'Fika 端' };
 const sideLabel = w => SIDE[w] || w;
 const PART = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
@@ -38,6 +39,14 @@ const installedText = list => (list || []).map(i => `${i.projectName || sideLabe
 const HEADLESS_BAD = [/ram\s*cleaner/i, /vram\s*cleaner/i, /de-?clutter/i, /performance/i, /graphics/i, /reshade/i, /filmlook/i, /画质/i, /滤镜/i];
 const hasFika = () => !!D.state?.headlessPath;
 const hasMain = () => !!D.state?.mainPath;
+/** 这台电脑只当服务器：一个目录，没有启动器和游戏 */
+const srvOnly = () => !!D.state?.serverOnly;
+/** 服务端在别的电脑上 */
+const farOn = () => !!D.state?.remoteServer && !srvOnly();
+const farAddr = () => farOn() ? D.state.remoteAddress || '' : '';
+/** Headless 装在哪一端：平时是 Fika 端，只当服务器时就是服务器目录 */
+const hlEnd = () => srvOnly() ? 'main' : 'headless';
+const hasHl = () => !!detected(hlEnd())?.isHeadless;
 const detected = w => w === 'main' ? D.state?.main?.detected : D.state?.headless?.detected;
 const targetFamily = w => projectFamily(detected(w)?.sptVersion);
 const targetVer = w => detected(w)?.sptVersion || '未知';
@@ -52,7 +61,7 @@ function setTargetPref(side, on) { const p = targetPrefs(); p[side] = on; store.
 const selectedTargets = () => { const p = targetPrefs(); return ['main', 'headless'].filter(w => p[w] && (w === 'main' ? hasMain() : hasFika())); };
 const targetChecks = () => {
   const p = targetPrefs();
-  return `<span class="row" style="gap:12px">安装到<label class="lbl">${tick(p.main && hasMain(), 'tgt', ' data-side="main"', '安装到主端', { dis: !hasMain() })}主端</label><label class="lbl fk">${tick(p.headless && hasFika(), 'tgt', ' data-side="headless"', '安装到 Fika 端', { dis: !hasFika() })}Fika 端</label></span>`;
+  return `<span class="row" style="gap:12px">安装到<label class="lbl">${tick(p.main && hasMain(), 'tgt', ' data-side="main"', '安装到' + sideLabel('main'), { dis: !hasMain() })}${sideLabel('main')}</label><label class="lbl fk">${tick(p.headless && hasFika(), 'tgt', ' data-side="headless"', '安装到 Fika 端', { dis: !hasFika() })}Fika 端</label></span>`;
 };
 on('tgt', el => setTargetPref(el.dataset.side, el.checked));
 
@@ -126,9 +135,10 @@ function buildTag(d) {
 async function loadState() {
   const prev = D.state;
   D.state = await api('/api/state');
+  SIDE.main = srvOnly() ? '服务器' : '主端';
   noteMainPath();
   (D.state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
-  if (prev?.headlessPath !== D.state.headlessPath) HEALTH.reset?.();
+  if (prev?.headlessPath !== D.state.headlessPath || prev?.serverOnly !== D.state.serverOnly) HEALTH.reset?.();
   $('#appVer').textContent = D.state.appVersion ? 'v' + D.state.appVersion : '';
   APP.classList.toggle('no-fika', !hasFika());
   if (D.state.headlessOnGameExit === 'pause') saveConfig({ headlessOnGameExit: 'stop' });
@@ -161,7 +171,7 @@ async function getMods(which) {
 }
 async function loadAllMods() {
   const jobs = [];
-  if (hasMain()) jobs.push(getMods('main').catch(e => log('读取主端模组失败：' + e.message, 'err')));
+  if (hasMain()) jobs.push(getMods('main').catch(e => log(`读取${sideLabel('main')}模组失败：` + e.message, 'err')));
   if (hasFika()) jobs.push(getMods('headless').catch(e => log('读取 Fika 端模组失败：' + e.message, 'err')));
   await Promise.all(jobs);
   D.lastMods = null;

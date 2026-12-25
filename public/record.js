@@ -62,8 +62,8 @@ APP.addEventListener('pointerout', e => { const b = e.target.closest?.('.bars');
 const recGhost = '<div class="ph" aria-hidden="true"><i style="height:30%"></i><i style="height:55%"></i><i style="height:40%"></i><i style="height:80%"></i><i style="height:60%"></i></div>';
 const recEmpty = {
   load: () => '<div class="rke" role="status"><span class="spin"></span><p>正在读取存档…</p></div>',
-  none: () => `<div class="rke">${recGhost}<b>还没有存档</b><p>启动游戏并创建角色后，这里会显示等级、游玩时长和每一局的收益。</p></div>`,
-  left: end => `<div class="rke">${recGhost}<b>${hasFika() ? `${sideLabel(end)}还没有存档` : '本机没有正在用的存档'}</b><p>${hasFika() ? `启动的是${sp(sideLabel(end))}的服务端，进度存在那边。${sideLabel(end === 'main' ? 'headless' : 'main')}里有没在用的存档，可以带过去继续玩。` : '上次进游戏连的是别的电脑上的服务端，进度存在那边。'}</p><button type="button" class="btn sm" data-act="go" data-go="save">查看存档</button></div>`,
+  none: () => `<div class="rke">${recGhost}<b>还没有存档</b><p>${srvOnly() ? '有人连进来并创建角色后' : '启动游戏并创建角色后'}，这里会显示等级、游玩时长和每一局的收益。</p></div>`,
+  left: end => `<div class="rke">${recGhost}<b>${hasFika() ? `${sideLabel(end)}还没有存档` : '本机没有正在用的存档'}</b><p>${hasFika() ? `启动的是${sp(sideLabel(end))}的服务端，进度存在那边。${sideLabel(end === 'main' ? 'headless' : 'main')}里有没在用的存档，可以带过去继续玩。` : `${farOn() ? '现在' : '上次进游戏'}连的是别的电脑上的服务端`+'，进度存在那边。'}</p><button type="button" class="btn sm" data-act="go" data-go="save">查看存档</button></div>`,
   old: () => '<div class="rke"><b>这个版本不支持显示战绩</b><p>需要 SPT <span class="num">4.0</span> 或更高版本的存档。其他功能不受影响。</p></div>',
   err: () => '<div class="rke" role="alert"><b>没有读到存档</b><p>存档文件可能正在被写入，稍等一下再试。</p><button type="button" class="btn sm" data-act="rec-again">重试</button></div>',
 };

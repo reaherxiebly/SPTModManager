@@ -393,18 +393,18 @@ let aiDropQueued = () => {};
     run: async (a, p) => { for (const r of p.rows) await api('/api/manifests/compat', { method: 'PATCH', body: JSON.stringify({ project: r.e, key: r.m.key, component: r.m.component, min: a.min, max: a.max }) }); await refreshMods(); log(`已更新兼容版本：${p.it.name} → ${a.min} ~ ${a.max}`, 'ok'); return { s: `${a.min} ~ ${a.max}`, d: { ok: true } }; },
   });
   tool('launch_game', 'change', '启动游戏', '按顺序启动：服务端、Headless（用户勾选了才有）、启动器。已经在运行的会跳过。最后要用户自己在启动器里点「开始」。', {}, [], {
-    plan: async () => { if (!hasMain()) throw new Error('还没有设置主端目录'); await pollProcs(); if (grp('inactiveServer').count) throw new Error('另一个目录的旧服务端还在运行，要先用 stop_programs 停止 inactiveServer'); if (LN.running) throw new Error('已经在启动了'); return { title: '启动游戏', ok: '启动', list: [['顺序', ['服务端', headlessOn() && 'Headless', '启动器'].filter(Boolean).join('，然后')]] }; },
-    run: async () => { if (!await launchAll()) throw new Error(LN.fail || '启动没有完成，可能被中断，或有程序处于暂停状态'); return { s: '启动器已打开', d: { ok: true, next: '请用户在启动器里点「开始」进入游戏' } }; },
+    plan: async () => { if (!hasMain()) throw new Error('还没有设置主端目录'); await pollProcs(); if (grp('inactiveServer').count) throw new Error('另一个目录的旧服务端还在运行，要先用 stop_programs 停止 inactiveServer'); if (LN.running) throw new Error('已经在启动了'); return { title: '启动游戏', ok: '启动', list: [['顺序', [farOn() ? '连接 ' + farAddr() : '服务端', headlessOn() && 'Headless', !srvOnly() && '启动器'].filter(Boolean).join('，然后')]] }; },
+    run: async () => { if (!await launchAll()) throw new Error(LN.fail || '启动没有完成，可能被中断，或有程序处于暂停状态'); return srvOnly() ? { s: '服务器已经开好', d: { ok: true } } : { s: '启动器已打开', d: { ok: true, next: '请用户在启动器里点「开始」进入游戏' } }; },
     stop: () => { if (LN.running) ACT['launch-cancel'](); },
   });
   const PROC = { server: '服务端', headless: 'Headless', launcher: '启动器', game: '游戏', inactiveServer: '旧服务端', all: '全部程序' };
   tool('start_program', 'change', '启动程序', '只启动其中一个程序。', { target: str('程序', { enum: ['server', 'headless', 'launcher'] }) }, ['target'], {
-    plan: async a => { if (a.target === 'headless' && !detected('headless')?.isHeadless) throw new Error('Fika 端没有安装 Headless'); return { title: `启动${stepName(a.target)}`, ok: '启动', list: [] }; },
+    plan: async a => { if (a.target === 'headless' && !hasHl()) throw new Error(sideLabel(hlEnd()) + '没有安装 Headless'); return { title: `启动${stepName(a.target)}`, ok: '启动', list: [] }; },
     label: a => `启动${PROC[a.target] || a.target}`,
     run: async a => { if (!await launchOne(a.target, stepName(a.target))) throw new Error(LN.why || '没有启动成功'); return { s: '已启动', d: { ok: true } }; },
   });
   tool('stop_programs', 'change', '停止程序', '停止游戏、服务端等程序。对局中停止可能丢失没有结算的进度。', { target: str('程序', { enum: Object.keys(PROC) }) }, ['target'], {
-    plan: async a => { await pollProcs(); if (!PROC[a.target]) throw new Error('没有这个程序'); return { title: `停止${PROC[a.target]}`, ok: '停止', list: [(a.target === 'all' || a.target === 'game') && grp('game').running && ['注意', '游戏正在运行，对局中停止可能丢失没有结算的进度']] }; },
+    plan: async a => { await pollProcs(); if (!PROC[a.target]) throw new Error('没有这个程序'); return { title: `停止${PROC[a.target]}`, ok: '停止', list: [(a.target === 'all' || a.target === 'game') && grp('game').running && ['注意', '游戏正在运行，对局中停止可能丢失没有结算的进度'], guests() && ['all', 'server', 'headless'].includes(a.target) && ['朋友', a.target === 'headless' ? '有朋友连着，由它主持的对局会中断' : '有朋友连着，停止以后他们会断开']] }; },
     label: a => `停止${PROC[a.target] || a.target}`,
     run: async a => { const why = await control(a.target, 'stop'); if (why) throw new Error(why); return { s: '已停止', d: { ok: true } }; },
   });
@@ -413,7 +413,7 @@ let aiDropQueued = () => {};
   const look = (key, name, options) => ({ name, options, get: () => Look[key], set: v => setLook(key, v) });
   const SETTINGS = {
     display_mode: cfg('displayMode', '主端显示模式：空为跟随游戏，fullscreen 独占全屏，borderless 无边框，windowed 窗口', ['', 'fullscreen', 'borderless', 'windowed']),
-    start_with_headless: { name: '启动时同时启动 Headless', options: ['true', 'false'], get: () => String(!!D.state?.headlessEnabled), set: v => { if (v === 'true' && !detected('headless')?.isHeadless) throw new Error('Fika 端没有安装 Headless'); return save({ headlessEnabled: v === 'true' }); } },
+    start_with_headless: { name: '启动时同时启动 Headless', options: ['true', 'false'], get: () => String(!!D.state?.headlessEnabled), set: v => { if (v === 'true' && !hasHl()) throw new Error(sideLabel(hlEnd()) + '没有安装 Headless'); return save({ headlessEnabled: v === 'true' }); } },
     headless_on_game_exit: cfg('headlessOnGameExit', '游戏退出后怎样处理 Headless：stop 停止，none 不处理', ['stop', 'none']),
     download_proxy: { ...cfg('downloadProxy', '下载代理：空为跟随系统，direct 直连，或 127.0.0.1:7890 这样的 HTTP 代理'), get: () => D.state?.downloadProxy ? (/^direct$/i.test(D.state.downloadProxy) ? 'direct' : '已设置') : '' },
     github_mirror: cfg('githubMirror', 'GitHub 镜像网址前缀，直连失败后才用'),
@@ -502,7 +502,9 @@ const aiToolLabel = (t, args, plan) => { try { return typeof t.label === 'functi
 /** 目前的环境。对话开始时写进系统提示，之后有变化就随下一条消息补充说明 */
 function aiEnv() {
   const v = w => detected(w)?.sptVersion || '未识别', d = new Date();
-  return `- 主端 SPT ${hasMain() ? v('main') : '还没有设置'}：运行启动器和游戏。
+  if (srvOnly()) return `- 这台电脑只当服务器，不在上面玩，没有启动器和游戏。只有一个目录，叫「服务器」，操作时端写 main。SPT ${v('main')}，运行服务端${hasHl() ? '和 Headless（代替主机跑 AI 的无画面客户端）' : ''}。
+- 今天是 ${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日。`;
+  return `- 主端 SPT ${hasMain() ? v('main') : '还没有设置'}：运行启动器和游戏。${farOn() ? `服务端在别的电脑上（${farAddr() || '还没填地址'}），启动时先连它，本机不启动服务端。` : ''}
 - ${hasFika() ? `Fika 端 SPT ${v('headless')}：另一个目录，运行 Fika 联机服务端${detected('headless')?.isHeadless ? '和 Headless（代替主机跑 AI 的无画面客户端）' : ''}。` : '没有设置 Fika 端，所有操作都只针对主端。'}
 - 今天是 ${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日。`;
 }

@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `tags.js` + `ai.js` + `names.js` + `ai-tools.js` + `ai-chat.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`tags.js`、`ai.js`、`names.js`、`ai-tools.js`、`ai-chat.js` 是标签、AI 设置与翻译、命名与整理目录、对话能用的操作和对话界面；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `role.js` + `upgrade.js` + `saves.js` + `tags.js` + `ai.js` + `names.js` + `ai-tools.js` + `ai-chat.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题；`role.js` 是这台电脑的用途、连别的电脑上的服务端和共享文件夹的提示；`upgrade.js` 是升级 SPT（查看新版、升级前检查模组、装回清单）；`tags.js`、`ai.js`、`names.js`、`ai-tools.js`、`ai-chat.js` 是标签、AI 设置与翻译、命名与整理目录、对话能用的操作和对话界面；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -41,7 +41,9 @@
 | `procs.rs` | 进程识别与停止（Win32 原生） |
 | `prefs.rs` | 画面设置快照、恢复、显示模式（注册表 + `Graphics.ini`） |
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
-| `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
+| `remote.rs` | 服务端在别的电脑上：地址写法、测试连接、比较版本；给朋友的地址；看有没有朋友连着；认出别的电脑上的共享文件夹 |
+| `role.rs` | 这台电脑的用途（玩游戏 / 只当服务器）：检查目录、切换，以及安装清单、来源关联和档案备份换到另一端 |
+| `monitor.rs` | 后台轮询：主端退出后处理 Headless（有朋友连着时先等）、检测 Headless 写入画面设置 |
 | `headless.rs` | Headless 报错日志归因 |
 | `save_owner.rs` | 存档归谁：玩家正在用的、没在用的、Headless 的；上次进游戏连的哪台服务端。「存档」页和战绩共用 |
 | `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
@@ -107,6 +109,14 @@
   - **比较方法**（`profit`）：按物品编号比较；能堆叠的（子弹、钱）会拆开合并、换编号，按种类算净增减。始终满足「开局带入 + 收益 = 离局带出」。折旧算法和 SPT 的 `ItemHelper.GetItemQualityModifier` 一致。
   - **Scav 局**：物品在结算界面才提交，先记为等待（`Wait`），下一次保存后再算。
   - 数据变化时 `revision()` 加一，随 `procs` 返回，界面据此决定要不要重新读取。
+- **服务端和游戏不在同一台电脑上**（`remote.rs`、`role.rs`、`public/role.js`）：
+  - **只当服务器**：配置里 `serverOnly` 为真，目录放在 `mainPath`，`headlessPath` 为空。所以端的编号仍然是 `main`，只是界面上叫「服务器」。界面上写端名一律用 `sideLabel()`，不要直接写「主端」；Headless 装在哪一端用 `Config::headless_host()`、`hlEnd()`，不要假定是 `headless`。
+  - **换用途**：清单、关联和备份是按端存的，目录换了端就由 `move_records` 移过去，只移属于这个目录的，中途失败会移回来。
+  - **连别的电脑**：`Config::remote()` 返回正在连的地址，为空就是用本机的。这时启动页「服务端」一步看的是连没连上（`stepGrp()`、`FAR.conn`），不是本机的进程；后端也拒绝启动本机服务端。
+  - **测试连接**：请求 `/launcher/v2/version`，先 https 后 http，接受自己签的证书，不走代理；要带请求头 `responsecompressed: 0`，否则返回的是压缩内容。4.0 的 `response` 是对象，4.1 起是文字。
+  - **有没有朋友连着**：`remote::guests` 读系统的 TCP 连接表，只数从别的电脑连到服务端监听端口上的；服务端自己往外连的、本机的 Headless 和游戏不算。结果随 `procs` 返回（`guests`）。停止前要不要问，前端统一看 `stopHurts()`。
+  - **退出游戏后等朋友离开**：`monitor.rs` 的 `friends_stay`。最后一次看到朋友满 `LEAVE_MS`（2 分钟）才停 Headless；画面快照在游戏退出时就存，不跟着等。
+  - **共享文件夹**：`share_of` 先看是不是网络路径，再解析映射盘和符号链接，解析不出来时看盘符种类。本机自己的共享和 WSL 不算。所有会保存游戏目录的入口都要先过 `refuse_share`。
 - **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
@@ -173,7 +183,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-names.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?names=1`（接入了演示用的 AI，看命名和整理目录，另有 noai、nmweb、nmbad、nmmiss、locked、tdtwice）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」、「战绩」和「AI 命名与整理目录」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1&names=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-names.js`、`mock-role.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?names=1`（接入了演示用的 AI，看命名和整理目录，另有 noai、nmweb、nmbad、nmmiss、locked、tdtwice）、`?srv=1`（这台电脑只当服务器，另有 lite、off）、`?guest=1`（自己玩又开服，有朋友连着）、`?far=1`（连别的电脑上的服务端，也可以写地址）、`?empty=1`（还没有设置目录）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」「战绩」「AI 命名与整理目录」和「服务器在另一台电脑上」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1&names=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1`、只当服务器用 `Q=srv=1` 各再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -273,7 +283,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
 
-`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`smoke-ai.js`（AI 对话、翻译）和 `smoke-names.js`（命名、整理目录）也是这样，AI 服务换成本机的假接口。
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`smoke-ai.js`（AI 对话、翻译）和 `smoke-names.js`（命名、整理目录）也是这样，AI 服务换成本机的假接口。`scripts/smoke-role.js` 用同样的办法检查「服务器在另一台电脑上」：测试连接的每种结果、共享文件夹、换用途后磁盘上的记录。
 
 ## 版本历史
 

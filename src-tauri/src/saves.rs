@@ -135,7 +135,7 @@ fn mark_ahead(saves: &mut [Value]) {
     }
 }
 
-/// 两端（或 `dir` 指定的目录）里的存档。`active`：现在用哪一端的服务端；`remote`：上次进游戏连的别的电脑。
+/// 两端（或 `dir` 指定的目录）里的存档。`active`：现在用哪一端的服务端；`remote`：正在连、或者上次进游戏连的别的电脑。
 pub async fn list(paths: &Paths, body: &Value) -> AppResult<Value> {
     let moves = Moves::load(paths).await;
     let config = load_config(paths).await;
@@ -154,9 +154,8 @@ pub async fn list(paths: &Paths, body: &Value) -> AppResult<Value> {
             .collect(),
         dir => vec![(String::new(), PathBuf::from(dir))],
     };
-    let game = PathBuf::from(&config.main_path);
     blocking(move || {
-        let session = if asked { owner::Session::default() } else { owner::last_session(&game) };
+        let session = if asked { owner::Session::default() } else { owner::session(&config) };
         let mut saves = Vec::new();
         let mut found = false;
         let mut seen: Vec<PathBuf> = Vec::new();

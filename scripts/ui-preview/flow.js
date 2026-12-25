@@ -29,6 +29,19 @@
 //   T.nameoff  /?names=1&noai=1    没接入 AI 时手动改名、整理
 //   T.namefail /?names=1&nmweb=1&nmmiss=1&locked=1&fmt=claude  上网搜索失败、漏掉一个、有文件被占用
 //   T.namebad  /?names=1&nmbad=1&fmt=openai  模型回答不对、接口没有自带搜索
+//   T.srv      /?srv=1&nolink=1    这台电脑只当服务器：各页内容、停止前先问
+//   T.srvstart /?srv=off&nolink=1  只当服务器：启动服务端和 Headless，中途失败
+//   T.srvlite  /?srv=lite&noadr=1&nolink=1  只当服务器，没有 Headless，也没连上网络
+//   T.srvset   /?empty=1&nolink=1  选服务器目录、换回玩游戏
+//   T.srvlock  /?running=1&nolink=1  程序在运行时不能换用途
+//   T.far      /?far=1&nolink=1    连别的电脑上的服务端：启动、断开、改回这台电脑
+//   T.farbad   /?far=192.168.1.99:6969&nolink=1  连不上
+//   T.fartest  /?nolink=1          换到别的电脑、测试连接的每一种结果
+//   T.farhint  /?remote=1&nolink=1 建议「以后直接连它」
+//   T.share    /?nolink=1          选到别的电脑上的共享文件夹
+//   T.guest    /?guest=1&nolink=1  自己玩又开服，有朋友连着：地址、停止前先问、退出游戏后
+//   T.alone    /?running=1&nolink=1  没有朋友连着：停止不用问；没有 Fika 时不出现地址见 T.solo
+//   T.solo     /?nofika=1&nolink=1  不用 Fika：不出现给朋友的地址
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
   const clock = window.__clock ||= (() => {
@@ -542,6 +555,146 @@
     namebad: suite(async ok => {
       await ready(); await arcs(); $('[data-act=nm-arc]').click(); ok('接口没有自带搜索', await w(() => /参考模组库和 GitHub 的资料/.test(txt('.nmt'))) && !$('[data-change=nm-web]')); $('[data-act=nm-run]').click();
       ok('回答不对时说明', await w(() => /没有按要求返回/.test(txt('.dlg .note.bad')))); ok('没有带搜索', calls('ai_chat').every(x => !x.web));
+    }),
+    /* ?srv=1&nolink=1 */
+    srv: suite(async ok => {
+      await w(() => D.state && D.unified.length && ADR.list); go('launch');
+      ok('标题和地址', await w(() => /服务器正在运行/.test(txt('#scr-launch')) && /https:\/\/192\.168\.1\.20:6969/.test(txt('#scr-launch'))));
+      const other = s => /Fika 端|主端/.test($(s).innerText); // 只看显示出来的文字
+      ok('只有服务端和 Headless', $$('#scr-launch .seq li').map(x => x.dataset.key).join() === 'server,headless'); ok('没有 Fika 端', !other('#scr-launch'));
+      $('#scr-launch [data-act=stop-all]').click(); ok('停止前先问', await w(() => /停止服务器？/.test(txt(top())) && /断开连接/.test(txt(top()))));
+      inTop('[data-act=dlg-x]').click(); await sleep(300); ok('取消后还在运行', ROLE.on.server && !DLG.length);
+      go('fika'); ok('联机页', await w(() => /这台电脑只当服务器/.test(txt('#scr-fika')) && $$('#scr-fika [data-act=copy]').length === 2) && !$('#scr-fika [data-act=far-set]'));
+      ok('联机页不提另一端', !other('#scr-fika'));
+      go('set'); ok('设置里没有画面和 Fika 端', await w(() => /只当服务器/.test(txt('#scr-set'))) && !$('#set-gfx') && !$('[data-act=set-toc][data-v=gfx]') && !$('#scr-set [data-k=headlessPath]'));
+      ok('用途选中', ['aria-checked', 'aria-pressed'].some(a => $('[data-act=role][data-v=srv]').getAttribute(a) === 'true'));
+      ok('导航栏只列两项', $$('#run li').map(x => x.dataset.key).join() === 'server,headless');
+      go('mods'); MU.sub = 'inst'; rerender('mods'); ok('模组只有一列', await w(() => $('.mods thead')) && /服务器/.test(txt('.mods thead')) && !other('#scr-mods'));
+      go('save'); ok('存档算在服务器上', await w(() => SV.list.length) && SV.list.every(x => x.end === 'main') && !other('#scr-save'));
+      go('setup'); ok('安装页', await w(() => /设为服务器/.test(txt('#scr-setup'))) && !other('#scr-setup'));
+      for (const p of ['lib', 'lang', 'ai']) { go(p); await sleep(400); ok('不提另一端：' + p, !other('#scr-' + p)); }
+      go('launch'); await w(() => $('#scr-launch [data-act=stop-all]')); $('#scr-launch [data-act=stop-all]').click(); await w(() => DLG.length); inTop('[data-act=dlg-ok]').click();
+      ok('确认后停止', await w(() => !ROLE.on.server && /可以启动/.test(txt('#scr-launch'))) && /启动服务器/.test(txt('#scr-launch [data-act=launch-all]')));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?srv=off&nolink=1 */
+    srvstart: suite(async ok => {
+      await w(() => D.state && D.unified.length && PS.p); go('launch');
+      ok('可以启动', await w(() => /可以启动/.test(txt('#scr-launch')) && !$('#scr-launch [data-act=launch-all]').disabled) && /服务端和 Headless 都在这台电脑上运行/.test(txt('#scr-launch')));
+      $('#scr-launch [data-act=launch-all]').click();
+      ok('先启动服务端', await w(() => /正在启动服务端/.test(txt('#scr-launch')) && /接着启动 Headless/.test(txt('#scr-launch')), 3000));
+      ok('再启动 Headless', await w(() => ROLE.on.headless));
+      ok('完成', await w(() => !LN.running && /服务器正在运行/.test(txt('#scr-launch'))) && !ROLE.on.launcher && LOGS.some(l => /服务器已经开好，朋友可以连 https/.test(l.m)));
+      $$('[data-act=proc][data-a=stop]').find(b => b.dataset.t === 'headless').click();
+      ok('停 Headless 前先问', await w(() => /停止 Headless？/.test(txt(top())))); inTop('[data-act=dlg-ok]').click();
+      ok('服务端还在运行', await w(() => !ROLE.on.headless) && ROLE.on.server);
+      ok('可以接着启动', await w(() => /继续启动/.test(txt('#scr-launch [data-act=launch-all]')) && !$('#scr-launch [data-act=launch-all]').disabled));
+      $('#scr-launch [data-act=launch-all]').click(); ok('只补启动 Headless', await w(() => ROLE.on.headless && !LN.running && /服务器正在运行/.test(txt('#scr-launch'))));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?srv=lite&noadr=1&nolink=1 */
+    srvlite: suite(async ok => {
+      await w(() => D.state && D.unified.length && ADR.list); go('launch');
+      ok('没有 Headless', await w(() => /可以启动/.test(txt('#scr-launch'))) && /只有服务端在这台电脑上运行/.test(txt('#scr-launch')) && !$('#scr-launch [data-act=hl-toggle]'));
+      go('fika'); ok('没有地址时的说明', await w(() => /没有找到能用的地址/.test(txt('#scr-fika'))));
+      go('launch'); $('#scr-launch [data-act=launch-all]').click();
+      ok('只启动服务端', await w(() => !LN.running && ROLE.on.server && /服务器正在运行/.test(txt('#scr-launch'))) && !ROLE.on.headless && /地址在「联机」页/.test(txt('#scr-launch')));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?empty=1&nolink=1 */
+    srvset: suite(async ok => {
+      const pick = async (at, name) => { await w(() => inTop('.fdl')); for (const p of at) { await w(() => $$('.fdl [data-act=fd-go]', top()).some(b => b.dataset.p === p)); $$('.fdl [data-act=fd-go]', top()).find(b => b.dataset.p === p).click(); await sleep(150); } await w(() => $$('.fdl [data-act=fd-pick]', top()).some(b => txt(b) === name)); $$('.fdl [data-act=fd-pick]', top()).find(b => txt(b) === name).click(); await sleep(80); inTop('[data-act=fd-ok]').click(); };
+      const root = async () => { await w(() => inTop('.fdl')); inTop('[data-act=fd-go][data-p=""]')?.click(); await sleep(200); };
+      await w(() => D.state); ok('首次使用', await w(() => /还没有 SPT/.test(txt('#scr-launch')) && $('#scr-launch [data-act=srv-pick]')));
+      $('#scr-launch [data-act=srv-pick]').click(); await root(); await pick(['D:\\'], 'Games');
+      ok('没有服务端时不能设', await w(() => /这里没有找到 SPT 服务端/.test(txt(top()))) && inTop('[data-v=go]').disabled);
+      inTop('[data-v=again]').click(); await root(); await pick(['D:\\'], 'SPT-Lite');
+      ok('没有 Headless 的说明', await w(() => /没有 Headless/.test(txt(top()))) && !inTop('[data-v=go]').disabled);
+      inTop('[data-v=again]').click(); await root(); await pick(['D:\\'], 'SPT-Server');
+      ok('列出找到的', await w(() => /Fika 服务端.*2\.4\.2/.test(txt(top())) && /Headless.*1\.5\.1/.test(txt(top()))));
+      inTop('[data-v=go]').click();
+      ok('设为服务器', await w(() => srvOnly() && !DLG.length && /启动服务器/.test(txt('#scr-launch [data-act=launch-all]'))) && calls('set_role').at(-1).body.role === 'server');
+      go('set'); await w(() => $('[data-act=role][data-v=play]')); $('[data-act=role][data-v=play]').click();
+      ok('换回前说明', await w(() => /改成 Fika 端/.test(txt(top())))); inTop('[data-act=dlg-ok]').click();
+      await root(); await pick(['E:\\', 'E:\\Games'], 'SPT');
+      ok('换回玩游戏', await w(() => !srvOnly() && D.state.mainPath === 'E:\\Games\\SPT' && D.state.headlessPath === 'D:\\SPT-Server') && calls('set_role').at(-1).body.role === 'play');
+      ok('名称也换回来', await w(() => /主端/.test(txt('#scr-set')) && /Fika 端/.test(txt('#scr-set'))) && !!$('#set-gfx'));
+      $('[data-act=role][data-v=srv]').click(); await w(() => inTop('.fdl')); inTop('[data-act=dlg-x]').click(); await sleep(300); ok('取消不改', !srvOnly() && !DLG.length);
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?running=1&nolink=1 */
+    srvlock: suite(async ok => {
+      await w(() => D.state && D.unified.length && anyRunning()); go('set'); await w(() => $('[data-act=role][data-v=srv]')); $('[data-act=role][data-v=srv]').click();
+      ok('不能换用途', await w(() => /先停止正在运行的程序/.test(txt('.toasts') || txt('#toasts') || document.body.textContent))); await sleep(300); ok('没有打开选目录', !DLG.length && !srvOnly());
+      go('fika'); await w(() => $('[data-act=far-set][data-v=far]')); $('[data-act=far-set][data-v=far]').click(); await sleep(300); ok('也不能换服务端', !farOn());
+    }),
+    /* ?far=1&nolink=1 */
+    far: suite(async ok => {
+      await w(() => D.state && D.unified.length && PS.p); go('launch');
+      ok('说明', await w(() => /服务端在 192\.168\.1\.20:6969，这台电脑只打开启动器和游戏/.test(txt('#scr-launch')))); ok('没有 Headless 开关', !$('#scr-launch [data-act=hl-toggle]'));
+      $('#scr-launch [data-act=launch-all]').click();
+      ok('先连接', await w(() => /正在连接服务器/.test(txt('#scr-launch')), 3000)); ok('按钮', /正在连接/.test(txt('#scr-launch [data-act=launch-all]')));
+      ok('再打开启动器', await w(() => ROLE.on.launcher && /启动器已打开/.test(txt('#scr-launch'))) && !ROLE.on.server && /已连接/.test(txt('#scr-launch')));
+      go('mods'); ok('导航栏', await w(() => /服务端 ?已连接/.test(txt('#run') || document.body.textContent)));
+      go('launch'); ROLE.on.launcher = false; ROLE.on.game = true; ok('进入游戏后还是已连接', await w(() => !grp('launcher').running && grp('game').running) && /已连接/.test(txt('#scr-launch')));
+      $('#scr-launch [data-act=stop-all]').click(); ok('停止时不用问', await w(() => !ROLE.on.game && !DLG.length)); ok('断开', await w(() => /还没有连接/.test(txt('#scr-launch'))));
+      ROLE.on.server = true; ok('提示本机多开的服务端', await w(() => /这台电脑上还开着一个服务端/.test(txt('#scr-launch')))); $('#scr-launch [data-act=proc][data-t=server]').click(); ok('可以停掉', await w(() => !ROLE.on.server && !/还开着一个服务端/.test(txt('#scr-launch'))));
+      go('save'); ok('存档页说明', await w(() => /现在连的是 ?192\.168\.1\.20:6969/.test(txt('[data-key=far]'))));
+      go('fika'); ok('联机页', await w(() => $('#far-a')?.value === '192.168.1.20:6969')); $('[data-act=far-set][data-v=here]').click();
+      ok('改回这台电脑', await w(() => !farOn() && /在这台电脑上启动服务端/.test(txt('#scr-fika')))); go('launch'); ok('步骤恢复', await w(() => /Headless/.test(txt('#scr-launch')) && $('#scr-launch [data-act=hl-toggle]')));
+      ok('地址还留着', D.state.remoteAddress === '192.168.1.20:6969'); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?far=192.168.1.99:6969&nolink=1 */
+    farbad: suite(async ok => {
+      await w(() => D.state && D.unified.length && PS.p); go('launch'); await w(() => $('#scr-launch [data-act=launch-all]')); $('#scr-launch [data-act=launch-all]').click();
+      ok('连不上', await w(() => /连不上服务器/.test(txt('#scr-launch')) && /192\.168\.1\.99:6969 没有回应/.test(txt('#scr-launch')))); ok('没有打开启动器', !ROLE.on.launcher && !LN.running);
+      ok('按钮', /重新连接/.test(txt('#scr-launch [data-act=launch-all]')) && !!$('#scr-launch [data-act=log-open]'));
+      go('fika'); await w(() => $('[data-act=far-set][data-v=here]')); $('[data-act=far-set][data-v=here]').click(); await w(() => !farOn()); go('launch'); ok('改回这台电脑后不再说连不上', await w(() => /可以启动/.test(txt('#scr-launch')) && !/连不上/.test(txt('#scr-launch'))));
+      go('fika'); await w(() => $('[data-act=far-set][data-v=far]')); $('[data-act=far-set][data-v=far]').click(); await w(() => farOn()); go('launch'); await w(() => $('#scr-launch [data-act=launch-all]')); $('#scr-launch [data-act=launch-all]').click(); await w(() => /连不上服务器/.test(txt('#scr-launch')));
+      $('#scr-launch .acts [data-go=fika]').click(); await w(() => $('#far-a')); set($('#far-a'), '192.168.1.20'); $('[data-act=far-test]').click();
+      ok('改地址后连上', await w(() => /已连上，SPT 4\.1\.5，和这台电脑的版本一致/.test(txt('.farr'))) && D.state.remoteAddress === '192.168.1.20:6969');
+      go('launch'); ok('换了地址，原来的提示不再显示', await w(() => /可以启动/.test(txt('#scr-launch')))); $('#scr-launch [data-act=launch-all]').click(); ok('重新启动成功', await w(() => ROLE.on.launcher && /启动器已打开/.test(txt('#scr-launch'))));
+    }),
+    /* ?nolink=1 */
+    fartest: suite(async ok => {
+      await w(() => D.state && D.unified.length && PS.p); go('fika'); await w(() => $('[data-act=far-set][data-v=far]')); $('[data-act=far-set][data-v=far]').click();
+      ok('展开地址', await w(() => farOn() && $('#far-a').checkVisibility())); go('launch'); ok('没填地址不能启动', await w(() => /先到「联机」页填好服务器的地址/.test(txt('#scr-launch'))) && $('#scr-launch [data-act=launch-all]').disabled);
+      go('fika'); await w(() => $('#far-a')); const test = async (v, re, n) => { set($('#far-a'), v); await sleep(60); $('[data-act=far-test]').click(); ok(n, await w(() => FAR.st !== 'busy' && re.test(txt('.farr')))); };
+      $('[data-act=far-test]').click(); ok('没填', await w(() => /先填服务器的地址/.test(txt('.farr'))));
+      await test('192.168.1', /地址写法不对/, '写法不对'); await test('192.168.1.99', /没有回应/, '没有回应'); await test('192.168.1.22', /不是 SPT 服务端/, '不是 SPT'); await test('192.168.1.21', /服务器是 SPT 4\.1\.6，这台电脑是 4\.1\.5/, '版本不同'); await test('https://192.168.1.20:6969/', /已连上/, '一致');
+      ok('地址整理过', D.state.remoteAddress === '192.168.1.20:6969' && $('#far-a').value === '192.168.1.20:6969');
+      set($('#far-a'), '192.168.1.99'); $('[data-act=far-test]').click(); await sleep(150); set($('#far-a'), '192.168.1.9'); await sleep(1000); ok('测试途中改地址，旧结果不显示', !/没有回应|已连上/.test(txt('.farr')));
+    }),
+    /* ?remote=1&nolink=1 */
+    farhint: suite(async ok => {
+      store.set('spt-mm.farNo', ''); await w(() => D.state && D.unified.length && PS.p && RC.remote); go('launch'); ok('建议', await w(() => $('#scr-launch [data-act=far-use]')));
+      $('#scr-launch [data-act=far-use]').click(); ok('直接连它', await w(() => farAddr() === '192.168.1.20:6969' && /服务端在 192\.168\.1\.20:6969/.test(txt('#scr-launch'))) && !$('#scr-launch [data-act=far-use]'));
+      await farSet(false); await sleep(600); ok('自己改回来后不再建议', !farOn() && !$('#scr-launch [data-act=far-use]')); store.set('spt-mm.farNo', '');
+    }),
+    /* ?guest=1&nolink=1 */
+    guest: suite(async ok => {
+      await w(() => D.state && D.unified.length && guests()); go('launch'); const page = () => txt('#scr-launch'), stop = t => $(`#scr-launch [data-act=proc][data-t=${t}][data-a=stop]`).click();
+      ok('游戏中说明退出的影响', await w(() => /有朋友连着。你退出游戏后 Headless 会继续运行，等他们离开再停止/.test(page())));
+      go('fika'); ok('有给朋友的地址', await w(() => $$('#scr-fika [data-act=copy]').length === 2) && $('#h-whr').compareDocumentPosition($('#h-adr')) === 4); ok('设置里写明会等', /有朋友连着时，等他们离开再停止/.test(txt('#scr-fika')));
+      go('launch'); await w(() => $('#scr-launch [data-act=stop-all]')); $('#scr-launch [data-act=stop-all]').click(); ok('停止全部先问', await w(() => /停止全部？.*有朋友连着。停止以后他们会断开/.test(txt(top())))); inTop('[data-act=dlg-x]').click(); await sleep(300); ok('取消后都在运行', ROLE.on.server && ROLE.on.game);
+      stop('game'); await sleep(200); ok('停止游戏不用问', !DLG.length); await w(() => !ROLE.on.game && /启动器已打开/.test(page())); stop('launcher'); await w(() => !ROLE.on.launcher);
+      ok('退出后说明', await w(() => /朋友还连着.*朋友都离开以后，Headless 会自动停止/.test(page()))); ok('还能继续启动', /继续启动/.test(txt('#scr-launch [data-act=launch-all]')) && !$('#scr-launch [data-act=launch-all]').disabled);
+      stop('headless'); ok('停 Headless 先问', await w(() => /停止 Headless？.*由它主持的对局会中断/.test(txt(top())))); inTop('[data-act=dlg-ok]').click(); ok('停下后换说明', await w(() => !ROLE.on.headless && /服务端继续运行，停止前会先问你/.test(page())));
+      ROLE.guests = false; ok('朋友离开后恢复平常的说明', await w(() => /服务端正在运行/.test(page()) && !/朋友还连着/.test(page()))); stop('server'); await sleep(200); ok('没有朋友时不用问', !DLG.length && await w(() => !ROLE.on.server)); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?running=1&nolink=1 */
+    alone: suite(async ok => { await w(() => D.state && D.unified.length && anyRunning()); go('launch'); await w(() => $('#scr-launch [data-a=stop]')); ok('没有提到朋友', !/朋友/.test(txt('#scr-launch .go'))); stopAll(); await sleep(250); ok('停止不用问', !DLG.length); }),
+    /* ?nofika=1&nolink=1 */
+    solo: suite(async ok => { await w(() => D.state && D.unified.length && PS.p); go('fika'); await w(() => $('#h-whr')); await sleep(400); ok(hosting() ? '主端装有 Fika 服务端，给出地址' : '不出现给朋友的地址', !!$('#h-adr') === hosting()); }),
+    /* ?nolink=1 */
+    share: suite(async ok => {
+      await w(() => D.state && D.unified.length && PS.p); const was = D.state.mainPath; go('set'); await w(() => $('[data-act=set-dir][data-k=mainPath]'));
+      const pick = async () => { await w(() => inTop('.fdl')); inTop('[data-act=fd-go][data-p=""]').click(); await w(() => $$('.fdl [data-act=fd-go]', top()).some(b => b.dataset.p === 'Z:\\')); $$('.fdl [data-act=fd-go]', top()).find(b => b.dataset.p === 'Z:\\').click(); await w(() => $$('.fdl [data-act=fd-pick]', top()).some(b => txt(b) === 'SPT')); $$('.fdl [data-act=fd-pick]', top()).find(b => txt(b) === 'SPT').click(); await sleep(80); inTop('[data-act=fd-ok]').click(); };
+      $('[data-act=set-dir][data-k=mainPath]').click(); await pick(); ok('说明', await w(() => /这个文件夹在别的电脑上/.test(txt(top())) && /GAME-SERVER/.test(txt(top())) && /互相覆盖/.test(txt(top()))));
+      inTop('[data-act=dlg-ok]').click(); ok('重新选择', await w(() => inTop('.fdl'))); await pick(); await w(() => /这个文件夹在别的电脑上/.test(txt(top())));
+      inTop('[data-act=dlg-x]').click(); await sleep(300); ok('取消不改', D.state.mainPath === was && !DLG.length);
+      $('[data-act=set-dir][data-k=mainPath]').click(); await pick(); await w(() => inTop('[data-act=far-from]')); inTop('[data-act=far-from]').click();
+      ok('填写地址', await w(() => !DLG.length && farOn() && $('#far-a')?.value === 'GAME-SERVER')); ok('目录没有变', D.state.mainPath === was);
     }),
   };
   return Object.keys(T).join(' ');
