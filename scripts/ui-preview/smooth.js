@@ -19,7 +19,7 @@ const PORT = Number(process.env.PORT || 5190), DBG = 9390 + (PORT - 5190) * 10, 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-const DEMO = `many=20&svbad=1&spt5=1&tags=1&names=1${process.env.Q ? '&' + process.env.Q : ''}`;
+const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1&names=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
 
@@ -49,6 +49,8 @@ const CASES = [
   ['联机：别的电脑 → 这台电脑', `if(!farOn())await farSet(true);go('fika')`, `$('[data-act=far-set][data-v=here]').click()`, '#scr-fika .view', { move: 1 }],
   ['用途：玩游戏 → 只当服务器', `if(srvOnly())await setRole('play','E:\\\\Games\\\\SPT');go('set')`, `setRole('server','D:\\\\SPT-Server')`, '#main', { after: `if(srvOnly())await setRole('play','E:\\\\Games\\\\SPT');`, move: 1, dir: 1 }],
   ['用途：只当服务器 → 玩游戏', `if(!srvOnly())await setRole('server','D:\\\\SPT-Server');go('set')`, `setRole('play','E:\\\\Games\\\\SPT')`, '#main', { move: 1, dir: 1 }],
+  ['存档：看另一端的', `SV.alt=false;go('save');$$('[data-act=sv-pick]')[0].click();rerender('save')`, `$$('[data-change=sy-end]')[1].click()`, '#scr-save .view'],
+  ['存档：开关自动同步', `go('save')`, `$('[data-act=sy-auto]').click()`, '#scr-save .view', { after: `$('[data-act=sy-auto]').click();await new Promise(r=>setTimeout(r,800))` }], // 打开以后还要同步、重读列表，等它换完再量下一次
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
   ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1, turn: 1 }],
@@ -132,7 +134,8 @@ async function open(n, errs) {
   await send('Page.enable'); await send('Runtime.enable'); await send('Animation.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
   await load(DEMO);
-  await until(`typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 8000);
+  // 电脑忙的时候后面的脚本会晚一点才到
+  if (!await until(`document.readyState==='complete'&&typeof go==='function'&&typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 20000)) throw new Error('预览页 20 秒还没打开');
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };

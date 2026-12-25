@@ -641,6 +641,25 @@ impl Store {
         self.raids.iter().any(|r| r.side == side && r.start == start)
     }
 
+    /// 并进另一端记下的对局。同一局两边都有时，用算过收益的那份
+    fn join(&mut self, other: Store) {
+        for raid in other.raids {
+            match self.raids.iter_mut().find(|r| r.side == raid.side && r.start == raid.start) {
+                Some(mine) if mine.money.as_ref().is_none_or(|m| m.est.is_some()) && raid.money.is_some() => *mine = raid,
+                Some(_) => {}
+                None => self.raids.push(raid),
+            }
+        }
+        self.tidy();
+    }
+
+    fn tidy(&mut self) {
+        self.raids.sort_by_key(|r| r.start);
+        if self.raids.len() > KEEP {
+            self.raids.drain(..self.raids.len() - KEEP);
+        }
+    }
+
     /// 看到一份新的存档。`live`：上一份就是它的前一次保存，中间没有漏掉。返回新记下的对局数
     fn observe(&mut self, profile: &Value, at: i64, live: bool, refs: &Refs) -> usize {
         let null = Value::Null;
@@ -680,10 +699,7 @@ impl Store {
         }
         let pmc = profile.pointer("/characters/pmc").unwrap_or(&null);
         self.settle(&now, pmc, live, refs);
-        self.raids.sort_by_key(|r| r.start);
-        if self.raids.len() > KEEP {
-            self.raids.drain(..self.raids.len() - KEEP);
-        }
+        self.tidy();
         self.last = Some(now);
         added
     }
@@ -992,7 +1008,40 @@ fn raid_view(raid: &Raid, refs: &Refs) -> Value {
     })
 }
 
+/// 换存档文件期间占住，后台不会读到一半，也不会把换进来的进度当成新打的对局
+pub struct Hold<'a>(tokio::sync::MutexGuard<'a, Inner>);
+
+impl Hold<'_> {
+    /// 存档换进了 `to` 端的 `file`，它的对局记录 `from` 跟着过去。
+    /// `join`：目标端原来的进度是换进来这份的一部分，那边单独记下的对局也留着
+    pub fn carry(&mut self, paths: &Paths, id: &str, from: &Path, to: &str, file: &Path, join: bool) -> std::io::Result<()> {
+        let mut store: Store = read(from).unwrap_or_default();
+        let target = record_file(paths, to, id);
+        if join {
+            store.join(read(&target).unwrap_or_default());
+        }
+        // 目标端以前的备份属于被换掉的那份进度，不能再拿来补对局
+        store.last.get_or_insert_with(Snap::default).at = chrono::Utc::now().timestamp();
+        self.forget(file);
+        save(&target, &store)
+    }
+
+    /// 这个文件换过了，下次重新读
+    pub fn forget(&mut self, file: &Path) {
+        self.0.seen.retain(|p, _| p.file_name() != file.file_name() || !crate::util::same_location(p, file));
+        REVISION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn record_file(paths: &Paths, end: &str, id: &str) -> PathBuf {
+    paths.data_dir.join("records").join(end).join(format!("{id}.json"))
+}
+
 impl Records {
+    pub async fn hold(&self) -> Hold<'_> {
+        Hold(self.inner.lock().await)
+    }
+
     /// 后台每隔几秒调用一次：存档没变时只看一眼文件时间
     pub async fn sync(self: &Arc<Self>, paths: &Paths, config: &Config, detected: &HashMap<String, Detected>, active: &str) -> AppResult<Vec<String>> {
         let (me, root) = (self.clone(), paths.data_dir.join("records"));

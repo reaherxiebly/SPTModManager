@@ -13,6 +13,9 @@ use tokio::sync::Mutex;
 
 /// 每个端保留的备份份数
 pub const KEEP: usize = 10;
+/// 自动同步前的备份单独算，每次玩完都会有，不能把别的备份挤掉
+pub const AUTO: &str = "自动同步前";
+const KEEP_AUTO: usize = 3;
 pub const META: &str = "backup.json";
 const SERVER_EXE: &str = "SPT.Server.exe";
 
@@ -109,13 +112,17 @@ async fn backup_inner(
     let sig = signature(&files);
     let root = backup_root(paths, project_id);
     let backups = existing(&root).await;
-    if let Some(latest) = backups.first() {
-        let same = crate::util::read_json_safe(latest.join(META))
-            .await
-            .and_then(|m| m.get("signature").and_then(Value::as_str).map(|s| s == sig))
-            .unwrap_or(false);
-        if same && holds_all(latest, &files) {
-            return Ok(Some(Snapshot { dir: latest.clone(), count: files.len(), reused: true }));
+    let auto = reason == AUTO;
+    let mut group = Vec::new();
+    for (i, dir) in backups.into_iter().enumerate() {
+        let meta = crate::util::read_json_safe(dir.join(META)).await.unwrap_or_default();
+        let same = meta.get("reason").and_then(Value::as_str) == Some(AUTO);
+        // 自动同步前的那几份很快会被换掉，别的操作不能指望它
+        if i == 0 && (auto || !same) && meta.get("signature").and_then(Value::as_str) == Some(sig.as_str()) && holds_all(&dir, &files) {
+            return Ok(Some(Snapshot { dir, count: files.len(), reused: true }));
+        }
+        if same == auto {
+            group.push(dir);
         }
     }
 
@@ -149,7 +156,7 @@ async fn backup_inner(
         return Err(err);
     }
     // 新的一份已完整，再删最旧的
-    for old in backups.iter().skip(KEEP.saturating_sub(1)) {
+    for old in group.iter().skip(if auto { KEEP_AUTO } else { KEEP }.saturating_sub(1)) {
         if Some(old.as_path()) != protect {
             crate::util::rmrf(old).await;
         }
@@ -173,8 +180,14 @@ pub async fn list(paths: &Paths, project_id: &str) -> Vec<Value> {
     out
 }
 
+fn is_bot(file: &Path) -> bool {
+    std::fs::read(file).is_ok_and(|b| {
+        serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).is_ok_and(|v| crate::save_owner::is_headless(&v))
+    })
+}
+
 /// 备份目录名或档案文件名只能是单纯的名字，不能带路径
-fn plain_name(name: &str) -> bool {
+pub fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -182,14 +195,35 @@ fn plain_name(name: &str) -> bool {
         && Path::new(name).file_name().is_some_and(|n| n == name)
 }
 
+/// 服务端 exe 的完整路径（`win_key` 写法），目录里没有服务端时为空
+fn server_keys(game_root: &Path) -> Vec<String> {
+    let Some(base) = server_exe_base(game_root) else { return Vec::new() };
+    let exe = game_root.join(base).join(SERVER_EXE);
+    vec![crate::util::win_key(&exe.to_string_lossy()), crate::util::win_key(&crate::util::real_path(&exe).to_string_lossy())]
+}
+
+/// 这些目录里有没有服务端在运行。看不出来时当作在运行。
+pub async fn any_running(roots: &[PathBuf]) -> bool {
+    match scan().await {
+        Ok(scan) => check_stopped(&scan, &roots.iter().flat_map(|r| server_keys(r)).collect::<Vec<_>>()).is_err(),
+        Err(_) => true,
+    }
+}
+
+/// 确认这些目录的服务端都没在运行，无法确认时报错
+pub async fn ensure_stopped(roots: &[PathBuf]) -> AppResult<()> {
+    wait_stopped(roots.iter().flat_map(|r| server_keys(r)).collect()).await
+}
+
 /// 确认这个端的服务端没在运行（按服务端 exe 的完整路径判断），无法确认时也报错。
 async fn ensure_server_stopped(game_root: &Path) -> AppResult<()> {
-    let Some(base) = server_exe_base(game_root) else { return Ok(()) };
-    let exe = game_root.join(base).join(SERVER_EXE);
-    let keys = [
-        crate::util::win_key(&exe.to_string_lossy()),
-        crate::util::win_key(&crate::util::real_path(&exe).to_string_lossy()),
-    ];
+    wait_stopped(server_keys(game_root)).await
+}
+
+async fn wait_stopped(keys: Vec<String>) -> AppResult<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     // 进程刚启动或正在退出的一瞬间读不出路径（刚点完「停止」就会碰上），过一会儿再看，一直读不出才拒绝
     for _ in 0..UNSURE_RETRIES {
         match scan().await {
@@ -256,6 +290,11 @@ pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str
     if files.is_empty() || files.iter().any(|name| !dir.join(name).is_file()) {
         return Err(AppError::new("这份备份不完整，没有恢复"));
     }
+    // Headless 的存档只供联机时计算 AI，换掉它 Headless 就登录不了，恢复时跳过
+    let (bots, files): (Vec<String>, Vec<String>) = files.into_iter().partition(|name| is_bot(&target.join(name)));
+    if files.is_empty() {
+        return Err(AppError::new("这是 Headless 的存档，只能查看，不能恢复"));
+    }
     ensure_server_stopped(game_root).await?;
     let safety = backup_inner(paths, project_id, game_root, "恢复备份前的档案", Some(&dir))
         .await
@@ -289,16 +328,33 @@ pub async fn restore(paths: &Paths, project_id: &str, game_root: &Path, id: &str
         .unwrap_or_default()
         .into_iter()
         .map(|(name, _, _)| name)
-        .filter(|name| !files.iter().any(|f| f.eq_ignore_ascii_case(name)))
+        .filter(|name| !files.iter().chain(&bots).any(|f| f.eq_ignore_ascii_case(name)))
         .collect();
     Ok(json!({
         "restored": restored.len(),
         "kept": kept,
+        "bots": bots.len(),
         "safety": safety.map(|s| s.dir.to_string_lossy().to_string()),
     }))
 }
 
-/// 写入一个改好的档案。要求服务端已关闭；写之前先备份。
+/// 删除一个档案文件。要求服务端已关闭；`expected` 见 [`replace`]。调用前要先另存一份。
+pub async fn remove(game_root: &Path, name: &str, expected: (u64, i64)) -> AppResult<()> {
+    let file = match profiles_dir(game_root) {
+        Some(dir) if plain_name(name) => dir.join(name),
+        _ => return Err(AppError::new("档案文件名不对")),
+    };
+    let _guard = LOCK.lock().await;
+    ensure_server_stopped(game_root).await?;
+    let now = tokio::fs::metadata(&file).await.ok().map(|m| (m.len(), crate::install_tx::mtime_ms(&m)));
+    if now != Some(expected) {
+        return Err(AppError::new("档案刚刚被别的程序改过，没有删除。请刷新后再试"));
+    }
+    // 文件本身是链接时，这里删的是链接
+    tokio::fs::remove_file(&file).await.map_err(|e| AppError::new(format!("删除档案失败：{e}")))
+}
+
+/// 写入一个改好的档案。要求服务端已关闭；写之前先备份。`reason` 为空时不备份，调用的地方已经另外留好了。
 /// `expected`：读取时原文件的（大小, 修改时间），期间被别的程序改过就不写；目标原来没有这个文件时为 `None`。
 /// 返回写之前的备份（没有可备份的档案时为 `None`）。
 pub async fn replace(
@@ -318,9 +374,12 @@ pub async fn replace(
     };
     let _guard = LOCK.lock().await;
     ensure_server_stopped(game_root).await?;
-    let safety = backup_inner(paths, project_id, game_root, reason, None)
-        .await
-        .map_err(|err| AppError::new(format!("先备份当前档案时失败，没有改动：{}", err.error)))?;
+    let safety = match reason {
+        "" => None,
+        _ => backup_inner(paths, project_id, game_root, reason, None)
+            .await
+            .map_err(|err| AppError::new(format!("先备份当前档案时失败，没有改动：{}", err.error)))?,
+    };
     ensure_server_stopped(game_root).await?;
     // 文件本身是链接时改它指向的那个，不把链接换成普通文件
     let link = target.join(name);
@@ -333,7 +392,11 @@ pub async fn replace(
     // 先写成临时文件再改名替换，中途失败不会留下写了一半的档案
     let temp = file.with_file_name(format!(".{name}.saving"));
     let step = async {
-        tokio::fs::write(&temp, data).await?;
+        let mut out = tokio::fs::File::create(&temp).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut out, data).await?;
+        // 先落到磁盘上再换掉原来的，断电不会剩下一个空文件
+        out.sync_all().await?;
+        drop(out);
         tokio::fs::rename(&temp, &file).await
     }
     .await;
@@ -498,6 +561,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restoring_leaves_the_headless_save_alone() {
+        let (paths, game) = env();
+        let bot = |v: i64| json!({ "v": v, "characters": { "pmc": { "Info": { "MemberCategory": 128 } } } }).to_string();
+        put_profile(&game, "abc.json", b"{\"v\":1}");
+        put_profile(&game, "bot.json", bot(1).as_bytes());
+        let first = backup_profiles(&paths, "main", &game, "装 A 前").await.unwrap().unwrap();
+        let id = first.dir.file_name().unwrap().to_string_lossy().to_string();
+        put_profile(&game, "abc.json", b"{\"v\":22}");
+        put_profile(&game, "bot.json", bot(22).as_bytes());
+        assert!(restore(&paths, "main", &game, &id, "bot.json").await.unwrap_err().error.contains("Headless"));
+        let done = restore(&paths, "main", &game, &id, "").await.unwrap();
+        assert_eq!((done["restored"].as_i64(), done["bots"].as_i64(), done["kept"].clone()), (Some(1), Some(1), json!([])));
+        let read = |n: &str| std::fs::read_to_string(game.join(r"SPT\user\profiles").join(n)).unwrap();
+        assert_eq!((read("abc.json"), read("bot.json")), ("{\"v\":1}".to_string(), bot(22)));
+
+        let now = std::fs::metadata(game.join(r"SPT\user\profiles\abc.json")).map(|m| (m.len(), crate::install_tx::mtime_ms(&m))).unwrap();
+        assert!(remove(&game, "abc.json", (now.0 + 1, now.1)).await.is_err(), "文件变过就不删");
+        assert!(remove(&game, r"..\abc.json", now).await.is_err());
+        remove(&game, "abc.json", now).await.unwrap();
+        assert!(!game.join(r"SPT\user\profiles\abc.json").exists());
+        let _ = std::fs::remove_dir_all(&paths.app_dir);
+    }
+
+    #[tokio::test]
     async fn a_damaged_backup_is_not_reused_or_restored() {
         let (paths, game) = env();
         put_profile(&game, "abc.json", b"data");
@@ -539,5 +626,24 @@ mod tests {
         let paths = Paths::new(root.clone(), root.join("data"));
         assert!(backup_profiles(&paths, "headless", &root.join("game"), "测试").await.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 自动同步每次玩完都会备份一次，不能把手动备份、装模组前的备份挤掉
+    #[tokio::test]
+    async fn automatic_backups_rotate_on_their_own() {
+        let (paths, game) = env();
+        let save = game.join(r"SPT\user\profiles\a.json");
+        std::fs::write(&save, "0").unwrap();
+        backup_profiles(&paths, "main", &game, "手动备份").await.unwrap();
+        for i in 1..=6 {
+            std::fs::write(&save, "x".repeat(i + 1)).unwrap();
+            backup_profiles(&paths, "main", &game, AUTO).await.unwrap();
+        }
+        let reasons = |l: &[Value]| l.iter().map(|b| b["reason"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(reasons(&list(&paths, "main").await), [AUTO, AUTO, AUTO, "手动备份"]);
+        // 内容没变也要另外留一份：自动同步前的很快会被换掉
+        let kept = backup_profiles(&paths, "main", &game, "安装模组前").await.unwrap().unwrap();
+        assert!(!kept.reused && backup_profiles(&paths, "main", &game, AUTO).await.unwrap().unwrap().reused);
+        let _ = std::fs::remove_dir_all(game.parent().unwrap());
     }
 }

@@ -247,7 +247,6 @@ on('hc-disable', async el => {
   checkHeadless();
 });
 on('fk-browse', async () => { const p = await pickGameDir({ title: '选择 Fika 端目录', start: D.state?.headlessPath || '', hint: '运行 Fika 服务端和 Headless 的第二个游戏目录' }); if (p) await saveConfig({ headlessPath: p }, '已设置 Fika 端：' + p); });
-on('fk-off', async () => { if (await ask({ title: '不再使用 Fika 端？', text: '只是不再管理这个目录，不会删除任何文件。之后只管理主端。', ok: '不再使用' })) await saveConfig({ headlessPath: '', headlessEnabled: false }, '已清除 Fika 端目录，之后只管理主端'); });
 ACT['FKX.exit'] = () => saveConfig({ headlessOnGameExit: U.FKX.exit }, '已更新游戏退出后的 Headless 处理方式');
 R.fika = function renderFika() {
   const el = $('#scr-fika');
@@ -269,7 +268,7 @@ R.fika = function renderFika() {
   morph(el, `<header class="head"><h1>联机</h1>${S ? '' : '<span class="dim">用 Fika 和朋友一起玩。只玩单机可以跳过这一页。</span>'}<div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.project-fika.com/">Fika 文档${ic('ext', 'width:13px;height:13px')}</button></div></header>
   <div class="view"><div style="max-width:1080px">
   ${S ? `<section class="pan ln" aria-label="服务器目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>这台电脑只当服务器</h2><span class="mono wrap">${esc(D.state.mainPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="srv-pick">更改目录…</button><button type="button" class="btn gho" data-act="srv-off">也在这台电脑上玩…</button></section>${addressPanel()}` : farPanel() + (hosting() ? addressPanel() : '')}
-  ${S || far ? '' : F ? `<section class="pan ln" aria-label="Fika 端目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>Fika 端</h2><span class="mono wrap">${esc(D.state.headlessPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="fk-browse">更改目录…</button><button type="button" class="btn" data-act="fk-create">从主端创建…</button><button type="button" class="btn gho" data-act="fk-off">不再使用</button></section>`
+  ${S || far ? '' : F ? `<section class="pan ln" aria-label="Fika 端目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>Fika 端</h2><span class="mono wrap">${esc(D.state.headlessPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="fk-browse">更改目录…</button><button type="button" class="btn" data-act="fk-create">从主端创建…</button><button type="button" class="btn gho" data-act="fk-off"${attr('disabled', FO.wait)}>${hold((FO.wait ? '<span class="spin on"></span>' : '') + '不再使用', ['不再使用'], true)}</button></section>`
     : `<section class="pan ln" aria-label="设置 Fika 端" style="margin-bottom:26px"><div style="flex:1 1 360px"><h2>还没有 Fika 端</h2><p class="dim">自己开服务器，或者用 Headless 分担运算时，才需要第二个游戏目录。只是加入朋友的服务器，装好下面的客户端插件就行。</p></div><button type="button" class="btn" data-act="fk-browse">选择现有目录…</button><button type="button" class="btn" data-act="fk-create"${attr('disabled', !hasMain())}>从主端创建…</button></section>`}
   <section aria-labelledby="h-comp"><div class="sec"><h2 id="h-comp">组件</h2><span class="dim">Project Fika 联机与 Headless 套件</span><button type="button" class="btn sm gho end" data-act="prep-refresh" data-card="fika"${attr('disabled', !!PREP.refreshing)}>${PREP.refreshing === 'fika' ? '<span class="spin"></span>' : ''}检查最新版本</button></div><div class="pan">${prepTable('fika')}</div></section>
   ${hl ? `<div class="two" style="margin-top:26px">
@@ -576,13 +575,14 @@ on('bak-list', el => {
 on('bak-restore', async el => {
   const p = el.dataset.p, b = (BAK[p]?.backups || []).find(x => x.id === el.dataset.id);
   if (!b || BAK.busy) return;
-  const ok = await ask({ title: '用这份备份覆盖当前档案？', text: `${fmtDate(b.createdAt)}（${b.reason}）的 ${b.files} 个档案会覆盖${bakLabel(p)}现在的同名档案。`, note: '覆盖前会先把当前档案备份一份。备份里没有的档案文件不会被删除。', ok: '恢复', danger: true });
+  if (svBusy()) { toast('先停止服务端，再恢复档案', { k: 'warn' }); return; } // 另一端的在运行也不行：恢复以后两端要一起换
+  const ok = await ask({ title: '用这份备份覆盖当前档案？', text: `${fmtDate(b.createdAt)}（${b.reason}）的 ${b.files} 个档案会覆盖${bakLabel(p)}现在的同名档案。`, note: `覆盖前会先把当前档案备份一份。备份里没有的档案文件不会被删除。${hasFika() ? '两端一样的存档，另一端的也会跟着换，换下来的放进「存档」页的回收站。' : ''}`, ok: '恢复', danger: true });
   if (!ok) return;
   BAK.busy = true; redrawDlgs();
   try {
     const r = await post('/api/profile-backups/restore', { project: p, id: b.id });
-    log(`已恢复${bakLabel(p)}的 ${r.restored} 个档案${r.safety ? '，恢复前的档案备份在 ' + r.safety : ''}${r.kept?.length ? `；备份里没有的 ${r.kept.length} 个档案保持不变` : ''}`, 'ok');
-    toast(`已恢复${bakLabel(p)}档案`);
+    log(`已恢复${bakLabel(p)}的 ${r.restored} 个档案${syAlso(r)}${r.safety ? '；恢复前的档案备份在 ' + r.safety : ''}${r.kept?.length ? `；备份里没有的 ${r.kept.length} 个档案保持不变` : ''}${r.bots ? '；Headless 的存档没有改动' : ''}`, 'ok');
+    syToast(`已恢复${bakLabel(p)}档案`, r);
     BAK.busy = false; closeDlg(topDlg());
   } catch (e) { log('恢复档案失败：' + e.message, 'err'); }
   finally { BAK.busy = false; await loadBackups(); }
@@ -607,7 +607,7 @@ R.set = function renderSet() {
   <section id="set-dir" aria-labelledby="h-dir"><h2 id="h-dir">目录</h2><div class="pan">
   <div class="opt"><div><b>这台电脑用来</b><small>${srvOnly() ? '只管理服务端和 Headless，不出现启动器和游戏' : '不在这台电脑上玩、只给大家开服务器时，选「只当服务器」'}</small></div>${seg([['play', '玩游戏'], ['srv', '只当服务器']], srvOnly() ? 'srv' : 'play', 'role')}</div>
   <div class="opt"><div><b>${sideLabel('main')}</b><small>${!srvOnly() ? '游戏和启动器从这里运行' : hasHl() ? '服务端和 Headless 从这里运行' : '服务端从这里运行'}。${d.m?.sptVersion ? 'SPT <span class="num">' + esc(d.m.sptVersion) + '</span>' : s.mainPath ? '<span class="bad">目录无效</span>' : ''} ${buildTag(d.m)}</small></div><span class="mono wrap">${esc(s.mainPath || '未设置')}</span><button type="button" class="btn sm" ${srvOnly() ? 'data-act="srv-pick"' : 'data-act="set-dir" data-k="mainPath"'}>更改…</button></div>
-  ${srvOnly() ? '' : F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off">清除</button></div>`
+  ${srvOnly() ? '' : F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off"${attr('disabled', FO.wait)}>${hold((FO.wait ? '<span class="spin on"></span>' : '') + '清除', ['清除'], true)}</button></div>`
     : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
   <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${newSpt() ? '<button type="button" class="btn sm" data-act="sg-open">查看新版…</button>' : ''}<button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>

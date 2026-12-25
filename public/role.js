@@ -56,6 +56,7 @@ async function setRole(role, path) {
   // 读目录要一会儿，这期间的定时刷新会用掉一次过渡，读完再要一次
   soft('page'); await loadState(); soft('page');
   loadRecords(); loadPrepCatalog(); loadBackups(); if (!farOn()) loadAddresses();
+  if (SV.st) loadSaves(true, U.page !== 'save'); // 换了目录，存档要重新认
   return true;
 }
 /** 选服务器目录，看过里面有什么再设 */
@@ -132,6 +133,7 @@ async function farSet(on) {
   if (!await saveFar(patch)) return false;
   log(on ? '启动时改为连接别的电脑上的服务端' : '启动时改回使用这台电脑的服务端', 'ok');
   loadRecords(); if (!on && !ADR.list) loadAddresses();
+  if (SV.st) loadSaves(true, U.page !== 'save'); // 自动同步停下或接着做，存档要重新认
   return true;
 }
 on('far-set', el => farSet(el.dataset.v === 'far'));

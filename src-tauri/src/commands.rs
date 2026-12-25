@@ -93,6 +93,7 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
 #[tauri::command]
 pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let mut config = load_config(&state.paths).await;
+    let before = config.clone();
     if let Some(value) = body.get("mainPath").and_then(|v| v.as_str()) {
         let path = crate::util::normalize_path(Path::new(value));
         if !value.is_empty() && !path.exists() {
@@ -176,7 +177,13 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         }
         config.remote_server = value;
     }
+    if let Err(err) = crate::save_sync::leaving(&state.paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     save_config(&state.paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(&state.paths, &state.records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     state.net.apply(crate::download::settings_from_config(&config));
     crate::applog::info(
         "config",
@@ -218,17 +225,30 @@ pub async fn inspect_server_folder(path: String) -> AppResult<Value> {
 #[tauri::command]
 pub async fn set_role(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let mut config = load_config(&state.paths).await;
+    let before = config.clone();
     let (role, path) = (text_of(&body, "role"), text_of(&body, "path"));
     if path.is_empty() {
         return Err(AppError::new("没有选目录"));
     }
     ensure_stopped(&state, &config, "再更改这台电脑的用途").await?;
+    // 改成服务器以后就没有 Fika 端了。趁档案备份还记在原来那一端名下，先把两端的存档同步好
+    if role == "server" && !before.headless_path.is_empty() {
+        if let Err(err) = crate::save_sync::auto_sync(&state.paths, &state.records, &before, true).await {
+            crate::applog::warn("saves", format!("更改用途前没能自动同步存档：{}", err.error));
+        }
+    }
     match role {
         "server" => crate::role::to_server(&state.paths, &mut config, path).await?,
         "play" => crate::role::to_play(&state.paths, &mut config, path).await?,
         _ => return Err(AppError::new("无效的用途")),
     }
+    if let Err(err) = crate::save_sync::leaving(&state.paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     save_config(&state.paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(&state.paths, &state.records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     crate::applog::info("config", format!("已更改这台电脑的用途: {}", crate::role::describe(&config)));
     Ok(json!({ "ok": true }))
 }
@@ -2433,7 +2453,7 @@ pub async fn spt_prepare(state: tauri::State<'_, AppState>, body: Value) -> AppR
 ///
 /// 以前安装流程只在日志里写「已设为主端」，配置里的主端目录并没有更新，
 /// 「设置 → 目录」仍显示未设置，概览、模组管理等也都读不到新装的 SPT。
-pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &mut Value) -> AppResult<()> {
+pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, records: &crate::records::Records, summary: &mut Value) -> AppResult<()> {
     let target = summary.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if target.is_empty() {
         return Ok(());
@@ -2444,6 +2464,7 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
         return Ok(());
     }
     let mut config = load_config(paths).await;
+    let before = config.clone();
     let previous = config.main_path.clone();
     let changed = previous.is_empty() || !crate::util::same_location(Path::new(&previous), Path::new(&target));
     config.main_path = crate::util::normalize_path(Path::new(&target)).to_string_lossy().to_string();
@@ -2454,7 +2475,13 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
         config.headless_path.clear();
         config.headless_enabled = false;
     }
+    if let Err(err) = crate::save_sync::leaving(paths, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     save_config(paths, &config).await?;
+    if let Err(err) = crate::save_sync::switched(paths, records, &before, &config).await {
+        crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
+    }
     summary["mainSet"] = json!(true);
     summary["mainName"] = json!(crate::config::project_from_config(&config, "main").map_or("主端".into(), |p| p.name));
     summary["previousMain"] = json!(if changed { previous } else { String::new() });
@@ -2465,6 +2492,7 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, summary: &
 pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let installer = state.installer.clone();
     let paths = state.paths.clone();
+    let records = state.records.clone();
     let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         let mut summary = installer
@@ -2476,7 +2504,7 @@ pub async fn spt_install(state: tauri::State<'_, AppState>, body: Value) -> AppR
                 }
             })
             .await?;
-        adopt_installed_main(&paths, &mut summary).await?;
+        adopt_installed_main(&paths, &records, &mut summary).await?;
         crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
         Ok(summary)
     })
@@ -2545,6 +2573,7 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let net = state.net.clone();
     let paths = state.paths.clone();
+    let records = state.records.clone();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         let log = {
             let job = job.clone();
@@ -2577,7 +2606,7 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
             .await;
         installer.discard(&token).await;
         let mut summary = result?;
-        adopt_installed_main(&paths, &mut summary).await?;
+        adopt_installed_main(&paths, &records, &mut summary).await?;
         crate::jobs::log_line(&job, main_adopted_message(&summary)).await;
         Ok(summary)
     })
@@ -3083,7 +3112,7 @@ pub async fn restore_profile_backup(state: tauri::State<'_, AppState>, body: Val
     let target = require_project(&config, body.get("project").and_then(Value::as_str).unwrap_or("main"))?;
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let only = body.get("file").and_then(Value::as_str).unwrap_or("");
-    crate::profile_backup::restore(&state.paths, &target.id, Path::new(&target.path), id, only).await
+    crate::save_sync::restore_backup(&state.paths, &state.records, &config, &target, id, only).await
 }
 
 /// 在资源管理器中打开某个端的档案备份目录。
@@ -3103,19 +3132,28 @@ pub async fn open_profile_backup_dir(state: tauri::State<'_, AppState>, project:
 }
 
 /// 存档管理。`action`：list 列出、check 检查、fix 修复、bring 从旧目录带过来、moved 核对完收起、
-/// backup 手动备份、peek 查看一块、edit 按路径修改。各自的参数见 `saves.rs`。
+/// backup 手动备份、peek 查看一块、edit 按路径修改；compare 比较两端、sync 同步、unsync 换回同步前、
+/// remove 删除（进回收站）、restore 从回收站恢复、purge 彻底删除。各自的参数见 `saves.rs` 和 `save_sync.rs`。
 #[tauri::command]
 pub async fn saves(state: tauri::State<'_, AppState>, action: String, body: Value) -> AppResult<Value> {
     let paths = &state.paths;
     match action.as_str() {
         "list" => crate::saves::list(paths, &body).await,
         "check" => crate::saves::check(paths, &body).await,
-        "fix" => crate::saves::fix(paths, &body).await,
-        "bring" => crate::saves::bring(paths, &body).await,
+        "fix" => crate::saves::fix(paths, &state.records, &body).await,
+        "bring" => crate::saves::bring(paths, &state.records, &body).await,
         "moved" => crate::saves::forget_move(paths, &body).await,
         "backup" => crate::saves::backup(paths, &body).await,
         "peek" => crate::saves::peek(paths, &body).await,
-        "edit" => crate::saves::edit(paths, &body).await,
+        "edit" => crate::saves::edit(paths, &state.records, &body).await,
+        "compare" => crate::save_sync::compare(paths, &body).await,
+        "sync" => crate::save_sync::sync(paths, &state.records, &body).await,
+        "auto" => crate::save_sync::auto_sync(paths, &state.records, &load_config(paths).await, true).await,
+        "follow" => crate::save_sync::follow(paths, &body).await,
+        "unsync" => crate::save_sync::unsync(paths, &state.records, &body).await,
+        "remove" => crate::save_sync::remove(paths, &state.records, &body).await,
+        "restore" => crate::save_sync::restore(paths, &state.records, &body).await,
+        "purge" => crate::save_sync::purge(paths, &body).await,
         _ => Err(AppError::new("不认识的存档操作")),
     }
 }
@@ -3298,7 +3336,7 @@ mod adopt_tests {
 
         // 没有主端 → 设为主端
         let mut summary = json!({ "target": first.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert_eq!(summary["mainSet"], json!(true));
         assert_eq!(summary["previousMain"], json!(""));
         let config = load_config(&paths).await;
@@ -3310,7 +3348,7 @@ mod adopt_tests {
         config.headless_path = second.to_string_lossy().to_string();
         save_config(&paths, &config).await.unwrap();
         let mut summary = json!({ "target": second.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert!(summary["previousMain"].as_str().unwrap().ends_with("SPT-A"));
         let config = load_config(&paths).await;
         assert!(crate::util::same_location(Path::new(&config.main_path), &second));
@@ -3321,7 +3359,7 @@ mod adopt_tests {
         let bare = base.join("NoServer");
         std::fs::create_dir_all(&bare).unwrap();
         let mut summary = json!({ "target": bare.to_string_lossy() });
-        adopt_installed_main(&paths, &mut summary).await.unwrap();
+        adopt_installed_main(&paths, &Default::default(), &mut summary).await.unwrap();
         assert_eq!(summary["mainSet"], json!(false));
         assert!(crate::util::same_location(Path::new(&load_config(&paths).await.main_path), &second));
         assert!(main_adopted_message(&summary).contains("未设为主端"));

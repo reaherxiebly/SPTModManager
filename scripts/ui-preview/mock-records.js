@@ -22,7 +22,7 @@
   const prof = (o, raids) => Object.assign({ key: `${o.end}/${o.id}`, role: o.end === (F ? 'headless' : 'main') ? 'user' : 'idle', headless: false, created: true, version: '4.1.5', achievementsAll: 53, raids }, o);
   const ends = F ? 'headless' : 'main';
   const list = [
-    prof({ id: 'p1', end: ends, name: 'Kestrel', side: 'Usec', edition: 'unheard_edition', level: 27, exp: 517400, levelAt: 485000, nextAt: 535640, since: sec(9, 5, 20, 0), seconds: 310320, sessions: 143, survived: 97, deaths: 46, kills: 812, killsPmc: 214, killsScav: 598, heads: 276, streak: 14, far: 312.4, quests: 86, achievements: 19 }, [
+    prof({ id: '6a0000000000000000000a01', end: ends, name: 'Kestrel', side: 'Usec', edition: 'unheard_edition', level: 27, exp: 517400, levelAt: 485000, nextAt: 535640, since: sec(9, 5, 20, 0), seconds: 310320, sessions: 143, survived: 97, deaths: 46, kills: 812, killsPmc: 214, killsScav: 598, heads: 276, streak: 14, far: 312.4, quests: 86, achievements: 19 }, [
       raid(sec(12, 22, 21, 40), 'bigmap', 31, 'ok', 7, 0, [552318, 612400, 598700, 41200, 28350, 9, 1]),
       lost,
       raid(sec(12, 21, 23, 15), 'Interchange', 36, 'ok', 11, 2, [421600, 540100, 455200, 18600, 33900, 8, 1]),
@@ -30,10 +30,10 @@
       raid(sec(12, 20, 20, 31), 'factory4_day', 6, 'dead', 4, 8, null, killer('Nikto_77', 'pmc', 'AK-74M', 'Chest')), raid(sec(12, 19, 22, 44), 'Lighthouse', 38, 'ok', 9, 1), raid(sec(12, 19, 21, 50), '', 21, 'run', 0, 0),
       raid(sec(12, 18, 23, 2), 'bigmap', 29, 'ok', 6, 5), raid(sec(12, 18, 22, 10), 'laboratory', 14, 'dead', 2, 7, null, killer('', 'raid', '', '')), raid(sec(12, 17, 22, 10), 'Sandbox', 0, 'mia', 2, 7),
     ]),
-    prof({ id: 'p2', end: ends, name: 'Marlow', side: 'Bear', edition: 'standard', level: 8, exp: 41693, levelAt: 39936, nextAt: 51204, since: sec(12, 1, 20, 0), seconds: 3960, sessions: 5, survived: 4, deaths: 1, kills: 32, killsPmc: 5, killsScav: 27, heads: 11, streak: 9, far: 38.6, quests: 11, achievements: 1 }, [
+    prof({ id: '6b02d3f18a4e7c9912ab30de', end: ends, name: 'Marlow', side: 'Bear', edition: 'standard', level: 8, exp: 41693, levelAt: 39936, nextAt: 51204, since: sec(12, 1, 20, 0), seconds: 3960, sessions: 5, survived: 4, deaths: 1, kills: 32, killsPmc: 5, killsScav: 27, heads: 11, streak: 9, far: 38.6, quests: 11, achievements: 1 }, [
       raid(sec(12, 12, 3, 25), 'bigmap', 21, 'ok', 5, 0, [215300, 592200, 231800, 30200, 11400, 6, 1]), raid(sec(12, 12, 0, 13), 'bigmap', 18, 'dead', 9, 2, [0, 587200, 0, 146400, 0, 0, 5], killer('Феликс Легкий', 'snip', 'RGD-5', '')), raid(sec(12, 7, 7, 49), 'Sandbox', 14, 'ok', 8, 4),
     ]),
-    prof({ id: 'p3', end: 'main', name: 'Tern', side: 'Usec', edition: 'standard', level: 1, exp: 0, levelAt: 0, nextAt: 1000, since: sec(12, 22, 12, 0), seconds: 0, sessions: 0, survived: 0, deaths: 0, kills: 0, killsPmc: 0, killsScav: 0, heads: 0, streak: 0, far: 0, quests: 0, achievements: 0 }, []),
+    prof({ id: '6a0000000000000000000a04', end: 'main', name: 'Tern', side: 'Usec', edition: 'standard', level: 1, exp: 0, levelAt: 0, nextAt: 1000, since: sec(12, 22, 12, 0), seconds: 0, sessions: 0, survived: 0, deaths: 0, kills: 0, killsPmc: 0, killsScav: 0, heads: 0, streak: 0, far: 0, quests: 0, achievements: 0 }, []),
   ];
   const view = () => {
     if (mode === 'none' || mode === 'old' || mode === 'err') return { state: mode, error: mode === 'err' ? '存档内容读不出来，可能正在写入' : '', profiles: [], rev };
