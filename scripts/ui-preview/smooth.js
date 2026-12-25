@@ -19,7 +19,7 @@ const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SC
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-const DEMO = `many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}`;
+const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
 
@@ -42,6 +42,8 @@ const CASES = [
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
   ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
+  ['存档：看另一端的', `SV.alt=false;go('save');$$('[data-act=sv-pick]')[0].click();rerender('save')`, `$$('[data-change=sy-end]')[1].click()`, '#scr-save .view'],
+  ['存档：开关自动同步', `go('save')`, `$('[data-act=sy-auto]').click()`, '#scr-save .view', { after: `$('[data-act=sy-auto]').click();await new Promise(r=>setTimeout(r,800))` }], // 打开以后还要同步、重读列表，等它换完再量下一次
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
   ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1, turn: 1 }],
@@ -125,7 +127,8 @@ async function open(n, errs) {
   await send('Page.enable'); await send('Runtime.enable'); await send('Animation.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: SCALE, mobile: false });
   await load(DEMO);
-  await until(`typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 8000);
+  // 电脑忙的时候后面的脚本会晚一点才到
+  if (!await until(`document.readyState==='complete'&&typeof go==='function'&&typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 20000)) throw new Error('预览页 20 秒还没打开');
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };

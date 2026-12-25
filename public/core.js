@@ -464,6 +464,7 @@ function toast(msg, o = {}) {
   toastBox.appendChild(t);
   while (toastBox.childElementCount > 3) toastBox.firstElementChild.remove();
   placeToasts();
+  return gone;
 }
 window.addEventListener('resize', () => { placeToasts(); placePop(); });
 

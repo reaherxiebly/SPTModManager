@@ -1,7 +1,7 @@
 'use strict';
 /* 启动页与侧栏运行状态：进程轮询、一键启动（服务端 → Headless → 启动器）、单独启停、暂停恢复、旧服务端占用、建议处理 */
 const PS = { p: null, busy: false, polling: false, failed: false, seen: new Set() };
-const LN = { seq: 0, running: false, step: '', fail: '', stopping: false, addr: '', relShown: false };
+const LN = { seq: 0, own: 0, running: false, step: '', fail: '', stopping: false, addr: '', relShown: false };
 const PSTAT = { stopped: '未运行', running: '运行中', paused: '已暂停', mixed: '部分暂停' };
 const STEPS = ['server', 'headless', 'launcher', 'game'];
 const grp = k => PS.p?.groups?.[k] || { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] };
@@ -10,14 +10,19 @@ const stepName = k => ({ server: serverLabel(), headless: 'Headless', launcher: 
 /** 步骤名。「Fika 端服务端」只有「服务端」三个字和导航栏里的对应，前半截留在原处 */
 const stepHtml = k => { const n = stepName(k), i = k === 'server' ? Math.max(0, n.lastIndexOf('服务端')) : 0; return `${esc(n.slice(0, i))}<span class="fxn">${esc(n.slice(i))}</span>`; };
 const anyRunning = () => !!PS.p && ['server', 'headless', 'launcher', 'game'].some(k => grp(k).running);
+/** Fika 端的服务端、Headless 还在运行。目录清掉或换掉以后，管理器就认不出它们，也停不掉了 */
+const fkLive = () => hasFika() && !!PS.p && !!(PS.p.headlessServer || PS.p.headlessManager || PS.p.headlessGame);
 const headlessOn = () => hasFika() && !!D.state?.headlessEnabled;
 
 function renderProcs(p) {
-  const was = anyRunning();
+  const was = anyRunning(), served = grp('server').running, live = fkLive(), busy = svBusy();
   PS.p = p;
+  // 服务端关掉时才把进度写完：重新看一遍两端谁更新
+  if (served && !grp('server').running && SV.st) setTimeout(() => loadSaves(true, U.page !== 'save'), 800);
   if (was !== anyRunning()) rerender('mods', 'updates');
-  for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); }
-  watchRecords(p.recordsRev);
+  if (was !== anyRunning() || live !== fkLive() || busy !== svBusy()) rerender('savedlg', 'save'); // 开着的窗口里「先停止服务端」跟着变
+  for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); syNews(e); }
+  watchRecords(p.recordsRev); watchSaves(p.savesRev);
   rerender('launch', 'shell');
 }
 async function pollProcs() {
@@ -67,8 +72,9 @@ function updatingNow() {
 async function launchAll() {
   if (!hasMain() || LN.running || PS.busy || updatingNow()) return;
   const seq = ++LN.seq, cancelled = () => seq !== LN.seq;
-  LN.running = true; LN.fail = ''; LN.step = 'check'; rerender('launch', 'shell');
+  LN.own = seq; LN.running = true; LN.fail = ''; LN.step = 'check'; rerender('launch', 'shell');
   try {
+    if (!await syGate(cancelled) || cancelled()) return;
     const procs = await api('/api/procs');
     renderProcs(procs);
     if (cancelled()) return;
@@ -101,8 +107,7 @@ async function launchAll() {
   } catch (e) {
     if (!cancelled()) { LN.fail = e.message; log('一键启动失败：' + e.message, 'err'); }
   } finally {
-    if (seq === LN.seq || !LN.running) { LN.running = false; LN.step = ''; }
-    else LN.running = false;
+    if (LN.own === seq) { LN.running = false; LN.step = ''; } // 中断以后又点了启动的，状态归后来那一次
     await pollProcs();
     rerender('launch', 'shell');
   }
@@ -110,7 +115,7 @@ async function launchAll() {
 async function startOne(k) {
   if (PS.busy || LN.running || updatingNow()) return;
   PS.busy = true; LN.single = k; rerender('launch', 'shell');
-  try { await launchOne(k, stepName(k)); } finally { PS.busy = false; LN.single = ''; await pollProcs(); }
+  try { if (k !== 'server' || await syGate()) await launchOne(k, stepName(k)); } finally { PS.busy = false; LN.single = ''; await pollProcs(); }
 }
 on('launch-all', () => launchAll());
 on('launch-cancel', () => { LN.seq++; LN.running = false; LN.step = ''; log('已中断一键启动，已经启动的程序保持运行', 'warn'); rerender('launch', 'shell'); });
@@ -158,6 +163,8 @@ function todoItems() {
   if (n && !sptMuted(n.v)) list.push({ w: false, key: 'rel', n: `SPT ${n.v} 已发布`, d: `当前是 ${n.cur}。${n.same ? '同一系列内升级，已装模组一般可以继续使用。' : '跨系列升级需要全新安装，先看看哪些模组还能用。'}`, a: '查看并检查模组', act: 'data-act="sg-open"', x: `data-act="todo-x" data-v="${esc(n.v)}"` });
   const old = saveTodo();
   if (old) list.unshift(old);
+  const lag = syncTodo();
+  if (lag) list.unshift(lag);
   const plan = planTodo();
   if (plan) list.unshift(plan);
   return list;

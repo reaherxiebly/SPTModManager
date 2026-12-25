@@ -51,11 +51,16 @@ impl Monitor {
     }
 
     pub async fn notify(&self, message: impl Into<String>, kind: &str) {
+        self.notify_with(message, kind, Value::Null).await;
+    }
+
+    /// `more`：界面要另外弹出短提示时，写明内容和点了去哪
+    pub async fn notify_with(&self, message: impl Into<String>, kind: &str, more: Value) {
         let message = message.into();
         crate::applog::log_level(kind, "monitor", &message);
         let mut events = self.events.lock().await;
         let id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), events.len());
-        events.push(json!({ "id": id, "message": message, "type": kind }));
+        events.push(json!({ "id": id, "message": message, "type": kind, "more": more }));
         let len = events.len();
         if len > 30 {
             events.drain(0..len - 30);
@@ -134,6 +139,7 @@ pub async fn process_status(
         "headlessOnGameExit": config.headless_on_game_exit,
         "monitorError": monitor.last_error.lock().await.clone(),
         "recordsRev": crate::records::revision(),
+        "savesRev": crate::save_sync::revision(),
     }))
 }
 
@@ -439,6 +445,21 @@ async fn watch_headless_prefs(
     }
 }
 
+/// 自动同步了哪些存档、哪些要用户决定
+async fn tell_saves(monitor: &Monitor, done: &Value) {
+    let list = |key: &str| done.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    for it in list("did") {
+        let (name, to) = (text(&it, "nickname"), crate::save_sync::end_name(&text(&it, "to")));
+        monitor.notify_with(format!("已自动把存档 {name} 同步到{to}（进度编号 {}）", it["no"]), "ok", json!({ "toast": format!("{name} 已同步到{to}") })).await;
+    }
+    for it in list("news") {
+        let (name, why) = (text(&it, "nickname"), text(&it, "say"));
+        let more = json!({ "toast": format!("{name} {why}"), "save": it["id"], "why": it["why"] });
+        monitor.notify_with(format!("存档 {name} {why}，在「存档」页查看"), "warn", more).await;
+    }
+}
+
 /// 启动后台循环（每 3 秒读取一次配置并检查）。
 pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>, records: Arc<crate::records::Records>) {
     tokio::spawn(async move {
@@ -451,6 +472,7 @@ pub fn start_monitor(paths: Paths, monitor: Arc<Monitor>, records: Arc<crate::re
             for note in records.sync(&paths, &config, &detected, active).await.unwrap_or_default() {
                 monitor.notify(note, "ok").await;
             }
+            tell_saves(&monitor, &crate::save_sync::watch(&paths, &records, &config).await).await;
         }
     });
 }

@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `upgrade.js` + `saves.js` + `save-sync.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，汉化 / 联机 / 安装 SPT / 设置 / 上报问题，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -41,6 +41,10 @@
 | `server_probe.rs` | 服务端选择、日志解析、就绪探测、启动 |
 | `monitor.rs` | 后台轮询：主端退出后处理 Headless、检测 Headless 写入画面设置 |
 | `headless.rs` | Headless 报错日志归因 |
+| `save_versions.rs` | 两端同一个存档谁的进度更多（纯函数）：指纹、轨迹、编号、分叉 |
+| `save_sync.rs` | 两端同步、换回、删除、从回收站恢复，以及 Fika 端存档的副本；台账 `save-versions.json` |
+| `save_auto.rs` | 自动同步：什么时候做、什么时候停下来问；用户改动一端后另一端跟上 |
+| `save_bin.rs` | 存档的回收站，以及和存档成组的文件 |
 | `save_owner.rs` | 存档归谁：玩家正在用的、没在用的、Headless 的；上次进游戏连的哪台服务端。「存档」页和战绩共用 |
 | `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
 | `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
@@ -102,6 +106,13 @@
   - **Scav 局**：物品在结算界面才提交，先记为等待（`Wait`），下一次保存后再算。
   - 数据变化时 `revision()` 加一，随 `procs` 返回，界面据此决定要不要重新读取。
 - **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
+- **存档同步**：
+  - 所有改动存档的操作（同步、恢复备份、修复、AI 修改、带过来、删除）都经过 `save_sync.rs` 的同一把锁。新加会改存档的操作时，用 `Touch::begin` 开头，结束时按情况调 `swapped`（整个换掉）、`edited`（改了几处）、`trimmed`（移出内容）或 `brought`（带过来），不然另一端会被当成有冲突。它们返回的 `{ to, ok }` 说明另一端跟上了没有，放进结果的 `followed`，界面用 `syAlso` 说出来。
+  - 换服务端所在的目录分两步：存下新设置之前调 `save_sync::leaving(paths, 之前的设置, 之后的设置)` 记住原来的 Fika 目录，存好以后调 `switched(paths, records, 之前的设置, 之后的设置)` 按原来的设置同步。少了第一步，后台可能先按新设置看一遍，以为原来那边的进度没有了。
+  - 后台每 3 秒看一次目录列表，有变化才读存档；服务端在运行时只看不动。需要用户决定的事写进台账的 `asks`，同一件事只提醒一次。文件没变、但用户刚做过决定时，用 `AGAIN_NOW` 让它再看一遍。`savesRev` 随 `procs` 返回，变了界面就重新读列表。
+  - 数据目录里的文件：`save-versions.json`（编号台账，读坏了用旁边的 `.bak`）、`save-copies\`（Fika 端存档的副本）、`save-bin\`（回收站）、`save-undo\<存档编号>\`（能换回的上一份）、`save-undo-failed-*`（换回到一半失败时挪开的唯一一份，不会自动清掉）、`save-removed\`（移出内容的清单）。
+  - 改了 `save_versions.rs` 里指纹的算法，要把 `RULES` 加一。
+  - 用真实目录的副本复验：`SPT_SAVES_DIR=<主端副本> SPT_SAVES_TO=<Fika 端副本> SPT_SAVES_RUN='[{"action":"list"},{"action":"auto"},{"action":"list"}]' cargo test --lib runs_one_action_on_a_copy -- --ignored --nocapture`，再启动副本里的服务端看能不能读。装着 fika-server 时，端口以它的 `assets\configs\fika.jsonc` 为准，先改掉，免得占用正在用的 6969。
 - **数据目录优先级**：环境变量 `SPT_MM_DATA_DIR` → 可执行文件旁的 `data\`（便携模式）→ `%APPDATA%\com.sptmodmanager.desktop\`。
 
 ---
@@ -166,7 +177,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?svtwin=old`（两端各有一份，另有 new、fork、same、bad）、`?svoff=user`（自动同步关着，另有 undo、back、who）、`?svlack=1`（另一端缺模组）。存档的后台自动同步平时不会自己动，要在控制台调 `__mock.tick()`，或者加 `svauto=1`。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」、「存档」和「战绩」的流程检查，用法和各流程对应的地址写在文件开头。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 

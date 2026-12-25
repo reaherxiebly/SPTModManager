@@ -107,8 +107,9 @@
     for (const [p, n] of [['lib', '模组库'], ['lang', '汉化'], ['fika', '联机'], ['set', '设置']]) if (on(p)) { go(p); await nap(250); await calm(); await controls(out, n, { skip: SIDE }); }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作
     if (on('save')) {
-      go('save'); await wait(() => SV.list.length && SV.list.every(s => s.error || svChk(s)), 9000); await calm(); await controls(out, '存档', {});
-      await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), SV.list.map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
+      go('save'); await wait(() => SV.list.length && svShown().every(s => s.error || svChk(s)), 9000); await calm(); await controls(out, '存档', {});
+      if (document.querySelectorAll('[data-change=sy-end]').length > 1) await each(out, '存档 · 看另一端的', () => document.querySelector('#scr-save .syp'), [['另一端', 1], ['正在用的', 0]].map(([n, i]) => [n, () => document.querySelectorAll('[data-change=sy-end]')[i].click()]));
+      await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), svShown().map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
     }
     // 升级 SPT 的弹窗：?spt5=1 时才有不能用、说不准的模组
     if (on('spt') && newSpt()) {

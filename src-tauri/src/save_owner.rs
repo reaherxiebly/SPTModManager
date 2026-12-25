@@ -72,10 +72,11 @@ pub fn last_session(game: &Path) -> Session {
     runs.iter().take(8).find_map(|(_, dir)| session_in(dir)).unwrap_or_default()
 }
 
+static PICKED: Lazy<Regex> = Lazy::new(|| Regex::new(r"SelectProfile ProfileId:([0-9a-fA-F]{24})").unwrap());
+
 fn session_in(dir: &Path) -> Option<Session> {
     static ANSWER: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"<--- Response [^\n]*?URL: https?://(\[[^\]\s]+\]|[^/:,\s]+)(:\d+)?").unwrap());
-    static PICKED: Lazy<Regex> = Lazy::new(|| Regex::new(r"SelectProfile ProfileId:([0-9a-fA-F]{24})").unwrap());
     let files = |kind: &str| -> Vec<_> {
         let entries = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
         entries.filter(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy().to_lowercase(); n.contains(kind) && n.ends_with(".log") })).collect()
@@ -90,6 +91,32 @@ fn session_in(dir: &Path) -> Option<Session> {
         .find_map(|f| PICKED.captures_iter(&head(f, 16 << 20)).last().map(|c| c[1].to_lowercase()))
         .unwrap_or_default();
     Some(Session { remote: if is_here(&host) { String::new() } else { host + &port }, profile })
+}
+
+/// 在这台电脑的游戏里登录过的存档编号，这些就是用户自己的。`since`：上次看到的日志时间，返回新的
+pub fn logins(game: &Path, since: i64) -> (Vec<String>, i64) {
+    /// 第一次最多看这么多次游戏的日志
+    const RUNS: usize = 60;
+    let mut runs: Vec<_> = std::fs::read_dir(game.join("Logs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| Some((crate::install_tx::mtime_ms(&e.metadata().ok()?), e.path())))
+        // 最后一次的日志可能还在写，下次要重新看
+        .filter(|(at, _)| *at >= since)
+        .collect();
+    runs.sort_by(|a, b| b.cmp(a));
+    let newest = runs.first().map_or(since, |(at, _)| *at);
+    let ids = runs.iter().take(RUNS).flat_map(|(_, dir)| {
+        let logs = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+        let logs = logs.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with("application.log")));
+        logs.flat_map(|f| PICKED.captures_iter(&head(&f, 4 << 20)).map(|c| c[1].to_lowercase()).collect::<Vec<_>>()).collect::<Vec<_>>()
+    });
+    let mut ids: Vec<String> = ids.collect();
+    ids.sort_unstable();
+    ids.dedup();
+    (ids, newest)
 }
 
 fn head(file: &Path, max: u64) -> String {

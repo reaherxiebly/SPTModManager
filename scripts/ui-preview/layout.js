@@ -23,6 +23,9 @@ const PAGE = [
   ['模组 · 压缩包', `MU.sub='arc';go('mods');rerender('mods')`],
   ['模组 · 安装记录', `MU.sub='his';go('mods');rerender('mods')`],
   ['存档', `go('save')`],
+  ['存档 · 同步窗口', `go('save');for(let i=0;i<80&&!$('[data-act=sy-open]');i++)await new Promise(r=>setTimeout(r,60));$('[data-act=sy-open]')?.click();for(let i=0;i<80&&DLG.length&&!SY.v;i++){await new Promise(r=>setTimeout(r,60));if(!SY.from)$('[data-change=sy-pick]')?.click()}`, `closeDlg()`],
+  ['联机 · 不再使用 Fika 端窗口', `go('fika');await new Promise(r=>setTimeout(r,200));$('[data-act=fk-off]')?.click();for(let i=0;i<60&&!DLG.length&&hasFika();i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['存档 · 删除窗口', `go('save');for(let i=0;i<80&&!$('[data-act=sv-del]');i++)await new Promise(r=>setTimeout(r,60));$('[data-act=sv-del]').click()`, `closeDlg()`],
   ['模组库', `go('lib')`],
   ['汉化', `go('lang')`],
   ['联机', `go('fika')`],
@@ -44,6 +47,8 @@ function inspect() {
     if (e.closest('svg,.wg,.sr') || !seen(e)) continue;
     const s = getComputedStyle(e), r = e.getBoundingClientRect(), button = e.matches('button,input,select');
     if (s.overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1 && s.textOverflow !== 'ellipsis' && !button && !e.matches('.tw,.tags,.utags,.who,textarea')) out.add(`横向滚动 ${label(e)}：内容宽 ${e.scrollWidth}，只有 ${e.clientWidth}`);
+    // 放不下又不能滚动，下面的内容看不到也点不到
+    if (s.overflowY === 'hidden' && !button && e.scrollHeight > e.clientHeight + 2 && s.webkitLineClamp === 'none' && !e.matches('.tags,.utags')) out.add(`切掉下面 ${label(e)}：内容高 ${e.scrollHeight}，只有 ${e.clientHeight}`);
     // 自己带文字的元素，按文字真正占的位置算
     const text = [...e.childNodes].filter(n => n.nodeType === 3 && n.nodeValue.trim());
     if (!text.length && !button) continue;

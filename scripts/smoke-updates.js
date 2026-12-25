@@ -1,6 +1,6 @@
 'use strict';
 // 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 升级 SPT 前的检查 → 安装时关联 → 自动更新」，以及
-// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来、分清哪个在用」→「启动页的个人记录」，再核对磁盘上的结果。
+// 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来、分清哪个在用、两端同步、删除和回收站、不再使用 Fika 端」→「启动页的个人记录」，再核对磁盘上的结果。
 // 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
 //   npm run build:debug -- --no-bundle
@@ -125,7 +125,7 @@ async function connect(port) {
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('连不上调试端口')); });
   ws.onmessage = e => { const m = JSON.parse(e.data); wait.get(m.id)?.(m); wait.delete(m.id); };
   return async body => {
-    const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ')); }; ${body} })()`;
+    const expression = `(async () => { const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { try { const v = f(); if (v) return v; } catch {} await new Promise(r => setTimeout(r, 40)); } throw new Error('等不到：' + f + '｜开着的窗口：' + (DLG.map(d => d.box.textContent.replace(/\\s+/g, ' ').slice(0, 160)).join('、') || '没有') + '｜日志：' + LOGS.slice(-6).map(l => l.m).join(' / ')); }; ${body} })()`;
     const m = await new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })); });
     if (m.error) throw new Error(m.error.message);
     const bad = m.result?.exceptionDetails; if (bad) throw new Error(bad.exception?.description?.split('\n')[0] || bad.text);
@@ -230,19 +230,70 @@ async function run(js) {
   ok('修好以后写回存档', /修好了/.test(fixed) && !JSON.stringify(after).includes(MOD_ITEM) && after.dialogues?.['59e7125688a45068a6249071']?.messages[0].items.data.length === 2, fixed);
   await js(`$('.dlg [data-act=fx-undo]').click(); await until(() => !DLG.length && /2 处需要处理/.test($('.svv')?.textContent));`);
   ok('换回修改前，和原来一字不差', saveFile('game', SAVE) === save0);
-  const moved = await js(`openBring('dir'); BR.dir = ${JSON.stringify(at('old'))}; brList(); (await until(() => { const b = $('.dlg [data-act=br-go]'); return BR.chk && !b.disabled && b; })).click(); await until(() => BR.err || /已经带过来/.test($('.dlg').textContent)); const t = BR.err || $('.dlg').textContent; closeDlg(); await until(() => SV.list.length === 2 && svCur().moved); return t;`);
+  const moved = await js(`openBring('dir'); BR.dir = ${JSON.stringify(at('old'))}; brList(); (await until(() => { const b = $('.dlg [data-act=br-go]'); return BR.chk && !b.disabled && b; })).click(); const pick = await until(() => BR.err || $('.dlg [data-change=br-same]')), asked = $('.dlg').textContent, off = $('.dlg [data-act=br-go]').disabled; pick.value = 'ren'; pick.dispatchEvent(new Event('change', { bubbles: true })); (await until(() => { const b = $('.dlg [data-act=br-go]'); return !b.disabled && b; })).click(); await until(() => BR.err || /已经带过来/.test($('.dlg').textContent)); const t = BR.err || (off && /已经有一个同名存档/.test(asked) ? '' : '没有问同名：') + $('.dlg').textContent; closeDlg(); await until(() => SV.list.length === 2 && svCur().moved); return t;`);
   ok('从旧目录带过来，旧存档没有变', /Marlow 已经带过来/.test(moved) && saveFile('game', SAVE2).includes('Marlow') && saveFile('old', SAVE2) === old0, moved);
+  const login = (dir, id) => JSON.parse(saveFile(dir, id) || '{}').info?.username;
+  ok('登录名相同的先问，两份都留下来，名字不再一样', !/没有问同名/.test(moved) && login('game', SAVE2) && login('game', SAVE) && login('game', SAVE2) !== login('game', SAVE), moved);
   const ai = await js(`const a = { save: 'Kestrel', why: '试试', ops: [{ op: 'set', path: '/characters/pmc/Info/Level', value: 10 }] }, t = AIT.get('edit_save'), p = await t.plan(a), d = (await AIT.get('read_save').run({ save: 'Kestrel', path: '/info' })).d; await t.run(a, p); return JSON.stringify([p.list, d]);`);
   ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
   // 存档归属：加上 Fika 端，那边有同一个编号、进度更多的存档，还有 Headless 客户端的
   prepareFika();
   const who = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
-    const shown = rows().join('|'), all = await flip(4); await flip(1); return { active: SV.active, roles: SV.list.map(s => [s.end, s.id, s.role, s.summary?.level].join()).sort(), shown, all };`);
+    const shown = rows().join('|'), all = await flip(3); await flip(1); return { active: SV.active, roles: SV.list.map(s => [s.end, s.id, s.role, s.summary?.level].join()).sort(), shown, all };`);
   ok('分清正在用的、没在用的和 Headless 的存档', who.active === 'headless' && who.roles.join(' ') === ['headless,' + SAVE + ',user,21', 'headless,' + BOT + ',bot,1', 'main,' + SAVE + ',idle,10', 'main,' + SAVE2 + ',idle,9'].sort().join(' '), JSON.stringify(who));
-  ok('默认只列正在用的，展开后都能看到', /Kestrel.*21 级/.test(who.shown) && !/Marlow|专用客户端/.test(who.shown) && /Marlow/.test(who.all) && /专用客户端/.test(who.all), JSON.stringify(who));
+  ok('默认只列正在用的，展开后都能看到', /Kestrel.*21 级/.test(who.shown) && !/Marlow|只读/.test(who.shown) && /Marlow/.test(who.all) && /只读/.test(who.all), JSON.stringify(who));
   ok('列存档不改动文件', saveFile('fika', BOT) === fika0[BOT] && saveFile('fika', SAVE) === fika0[SAVE]);
   const rec = await js(`const r = await api('/api/raid-records'); go('launch'); const t = () => $('#scr-launch').textContent.replace(/\\s+/g, ' '); await until(() => /Kestrel/.test(t()), 4000).catch(() => {}); return { state: r.state, list: r.profiles.map(p => p.key + ',' + p.role), text: t() };`);
   ok('启动页的个人记录用的是正在用的存档', rec.state === 'ok' && rec.list[0] === 'headless/' + SAVE + ',user' && !rec.list.some(x => x.includes(BOT)) && /21/.test(rec.text), JSON.stringify(rec));
+  // 两端同步：Fika 端打过一局，更新；存档里有主端没装的模组物品，要先决定怎么处理。
+  // 这台电脑的游戏里还没有登录过它，可能是朋友的，不会自己同步
+  // 主端 9 级是编号 1，上面让 AI 改成 10 级是编号 2，所以 Fika 端是 3
+  const game1 = saveFile('game', SAVE), btn = act => `(await until(() => { const b = $('.dlg [data-act=${act}]'); return b && !b.disabled && b; })).click()`, flat = s => s.replace(/\s+/g, ' ');
+  const ends = await js(`go('save'); await loadSaves(true); return (await until(() => $('#scr-save [data-key=ends]'))).textContent;`);
+  ok('两端的进度有编号，知道哪边最新', /Fika 端正在用21 级 · 1 局.*最新编号 3.*主端10 级 · 0 局.*编号 2/.test(flat(ends)), flat(ends));
+  await new Promise(r => setTimeout(r, 4500)); // 后台每 3 秒看一次
+  ok('不认识的存档不自动同步', /可能是朋友的，不自动同步/.test(flat(ends)) && saveFile('game', SAVE) === game1, flat(ends));
+  // 游戏日志里有了它的登录记录，就是自己的
+  put(at('game', 'Logs', 'log_2026.12.24_10-00-00_4.1.5', '2026.12.24_10-00-00_4.1.5 application.log'), `2026-12-24 10:00:00.000|Info|application|SelectProfile ProfileId:${SAVE} AccountId:1\n`);
+  const asks = await js(`const r = await syAuto(); await loadSaves(true); return { asks: r.asks.map(x => x.why), text: (await until(() => $('#scr-save [data-key=ends] .wn'))).textContent, todo: syncTodo()?.d };`);
+  ok('自己的会自动同步，缺模组就停下来问', asks.asks.join() === 'mods' && /主端没有装 .*存档里有它的内容.*去处理/.test(asks.text) && saveFile('game', SAVE) === game1, JSON.stringify(asks));
+  const synced = await js(`$('[data-act=sy-open]').click(); await until(() => SY.v && SY.d); const asked = $('.dlg').textContent, off = $('.dlg [data-act=sy-go]').disabled; const s = $('.dlg [data-change=sy-how]'); s.value = 'out'; s.dispatchEvent(new Event('change', { bubbles: true })); ${btn('sy-go')}; await until(() => SY.err || SY.st === 'done'); return { asked, off, end: SY.err || $('.dlg').textContent };`);
+  const main2 = JSON.parse(saveFile('game', SAVE) || '{}');
+  ok('缺的模组要先决定，才能同步', synced.off && /来源不明的模组/.test(synced.asked), JSON.stringify(synced));
+  ok('同步到主端，模组物品没有带过去', /已经同步到主端.*进度编号 3.*以后每次玩完会自动同步/.test(flat(synced.end)) && main2.characters?.pmc.Info.Level === 21 && !JSON.stringify(main2).includes(MOD_ITEM), synced.end);
+  ok('Fika 端的存档没有改动', saveFile('fika', SAVE) === fika0[SAVE] && saveFile('fika', BOT) === fika0[BOT]);
+  await js(`${btn('sy-undo')}; await until(() => !DLG.length && /编号 2/.test($('#scr-save [data-key=ends]')?.textContent));`);
+  await new Promise(r => setTimeout(r, 4500));
+  ok('换回同步前，和原来一字不差，也不会马上又同步过去', saveFile('game', SAVE) === game1 && /你换回过同步前的存档，自动同步先停了/.test(await js(`return $('#scr-save [data-key=ends]').textContent;`)));
+  // 删除：先放回收站，撤销、恢复、彻底删除
+  const bins = () => { try { return fs.readdirSync(at('data', 'save-bin')).length; } catch { return 0; } };
+  const gone = await js(`$('#scr-save [data-act=sv-del]').click(); await until(() => DLG.length); const t = $('.dlg').textContent; ${btn('sx-go')}; await until(() => SX.err || (!DLG.length && SV.bin.length === 1)); return SX.err || t;`);
+  ok('删除 Fika 端的，主端的还在，回收站里有一份', !saveFile('fika', SAVE) && saveFile('game', SAVE) === game1 && bins() === 1 && /只剩编号 2 的旧进度/.test(gone), gone);
+  await js(`$$('.toast .ta').at(-1).click(); await until(() => !SV.bin.length && svLink(svCur())?.state === 'ahead');`);
+  ok('撤销删除，和原来一字不差', saveFile('fika', SAVE) === fika0[SAVE] && bins() === 0);
+  await js(`$('#scr-save [data-act=sv-del]').click(); await until(() => DLG.length); ${btn('sx-go')}; await until(() => !DLG.length && SV.bin.length === 1); SV.show = { bin: true }; SV.cur = svKey(SV.bin[0]); rerender('save'); (await until(() => $('[data-act=bin-back]:not([disabled])'))).click(); await until(() => !SV.bin.length);`);
+  ok('从回收站恢复', saveFile('fika', SAVE) === fika0[SAVE]);
+  const no = await js(`const out = []; for (const [a, b] of [['remove', { id: '${BOT}', ends: ['headless'] }], ['sync', { id: '${BOT}', from: 'headless', to: 'main' }], ['fix', { id: '${BOT}', end: 'headless', out: [''] }], ['edit', { id: '${BOT}', end: 'headless', ops: [{ op: 'set', path: '/characters/pmc/Info/Level', value: 9 }] }]]) out.push(await saves(a, b).then(() => '改了', e => e.message)); return out;`);
+  ok('Headless 的存档改不了、删不掉', no.every(x => /Headless/.test(x)) && saveFile('fika', BOT) === fika0[BOT], JSON.stringify(no));
+  // 刚恢复过一端，两端又不一样：打开自动同步要先选接着哪份玩。上次选过移出的照着做；之后在 Fika 端又打了一局，后台自己同步过去
+  const pick = await js(`(await until(() => $('#scr-save [data-act=sy-auto]'))).click(); (await until(() => $('.dlg [data-change=sy-pick][data-v=headless]'))).click(); const t = $('.dlg').textContent; ${btn('sy-go')}; await until(() => SY.err || SY.st === 'done'); if (SY.err) throw new Error(SY.err); closeDlg(); return t;`);
+  ok('恢复过一端，打开自动同步前先选', /你恢复或修改过一端的存档，两端不一样了/.test(pick), flat(pick));
+  await js(`await until(() => /两端一样，从哪边启动都能接着玩/.test($('#scr-save [data-key=ends]')?.textContent)).catch(() => { throw new Error('没有同步：' + $('#scr-save [data-key=ends] .syf')?.textContent + JSON.stringify(SV.links)); });`);
+  ok('打开自动同步，照上次的选择做', JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 21 && !saveFile('game', SAVE).includes(MOD_ITEM) && saveFile('fika', SAVE) === fika0[SAVE]);
+  const again = JSON.parse(fika0[SAVE]), eft = again.characters.pmc.Stats.Eft; Object.assign(again.characters.pmc.Info, { Level: 22, Experience: 330000 }); eft.LastSessionDate += 2400; eft.TotalInGameTime += 1500;
+  for (const x of eft.OverallCounters.Items) if (/Sessions|Survived/.test(x.Key.join())) x.Value = 2; else if (x.Key[0] === 'LifeTime') x.Value += 1500;
+  await js(`await until(() => !$$('.toast').some(x => /Kestrel/.test(x.textContent)), 20000);`); // 等上一次的提示消失
+  const played = JSON.stringify(again); put(at('fika', 'SPT_Runtime', 'user', 'profiles', SAVE + '.json'), played);
+  const toast = await js(`return (await until(() => $$('.toast').find(x => /Kestrel 已同步到主端/.test(x.textContent)), 20000)).textContent;`).catch(e => e.message);
+  const main3 = saveFile('game', SAVE), page = await js(`return (await until(() => /编号 4.*编号 4/.test($('#scr-save [data-key=ends]')?.textContent.replace(/\\s+/g, ' ')) && $('#scr-save [data-key=ends]'))).textContent;`).catch(e => e.message);
+  ok('又打了一局，后台自动同步，页面和提示都跟着变', JSON.parse(main3).characters.pmc.Info.Level === 22 && !main3.includes(MOD_ITEM) && saveFile('fika', SAVE) === played && /已同步到主端/.test(toast) && /两端一样/.test(page), JSON.stringify({ toast, page }));
+  // 不再使用 Fika 端：已经同步过，直接清掉
+  const stop = await js(`go('fika'); (await until(() => $('[data-act=fk-off]'))).click(); await until(() => FO.d); const t = $('.dlg').textContent; ${btn('fo-go')}; await until(() => !hasFika() && !DLG.length); go('save'); await loadSaves(true); return t;`);
+  ok('清掉前写明主端已经有最新的进度', /Kestrel主端也是编号 4，清掉以后接着玩/.test(flat(stop)) && !/headless_/.test(stop), stop);
+  const solo = await js(`return { list: SV.list.map(s => s.end + ',' + s.role + ',' + s.summary?.level), links: Object.keys(SV.links).length, text: $('#scr-save').textContent };`);
+  ok('只剩主端，接着 22 级玩，不再出现 Fika 端', solo.list[0] !== undefined && solo.list.includes('main,user,22') && !/正在用的 Fika/.test(solo.text), JSON.stringify(solo.list));
+  const copies = (() => { try { return fs.readdirSync(at('data', 'save-copies')).flatMap(d => fs.readdirSync(at('data', 'save-copies', d, 'profiles'))); } catch { return []; } })();
+  ok('管理器留着 Fika 端存档的副本，不含 Headless 的', copies.join() === SAVE + '.json', copies.join());
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
   // 切换过渡：这台电脑的 WebView2 支持就要真的用上；不支持时直接换
   const soft = await js(`wake(); go('mods'); await until(() => !$('#scr-mods').hidden && !$('[data-vt]')); const out = []; for (const p of ['set', 'lib', 'save', 'mods']) { const t0 = performance.now(); go(p); const nav = $('#nav [aria-current]').dataset.go === p, vt = await until(() => $('#stage[data-vt=page]') || !APP.startViewTransition); await until(() => !$('.screen[data-page=' + p + ']').hidden); out.push([nav, !!vt, Math.round(performance.now() - t0)]); await until(() => !$('[data-vt]')); } return { can: !!APP.startViewTransition, ver: navigator.userAgent.match(/Edg\\/([\\d.]+)/)?.[1], out };`);

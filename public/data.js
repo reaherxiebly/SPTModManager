@@ -29,7 +29,7 @@ function cmpModVer(a, b) {
   return text(x.suffix, y.suffix) || (!!y.pre - !!x.pre) || text(x.pre, y.pre);
 }
 const sameModVer = (a, b) => !!a && !!b && a !== '?' && b !== '?' && cmpModVer(a, b) === 0;
-const SIDE = { main: '主端', headless: 'Fika 端' };
+const SIDE = { main: '主端', headless: 'Fika 端', past: '以前的 Fika 端' };
 const sideLabel = w => SIDE[w] || w;
 const PART = { client: '客户端', server: '服务端', patcher: '预补丁', root: '根文件' };
 const SKIPPED_SERVER_NOTE = '（该端没有 SPT 服务端，只装了客户端部分）';
@@ -142,10 +142,12 @@ async function loadState() {
 const HEALTH = {};
 /** 保存配置并刷新；成功返回 true */
 async function saveConfig(patch, okMsg) {
+  if ('headlessPath' in patch && patch.headlessPath !== D.state?.headlessPath && !await fkFree()) return false;
   try { await post('/api/config', patch); }
   catch (e) { log('保存失败：' + e.message, 'err'); await loadState().catch(() => {}); return false; }
   if (okMsg) { log(okMsg, 'ok'); toast(okMsg); }
   await loadState();
+  if (('mainPath' in patch || 'headlessPath' in patch) && SV.st) loadSaves(true, U.page !== 'save'); // 换了目录，存档要重新认
   return true;
 }
 
