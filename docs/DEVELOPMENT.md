@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `loc.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`loc.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，联机 / 安装 SPT / 设置 / 上报问题，汉化，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `loc.js` + `loc-find.js` + `upgrade.js` + `saves.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`loc.js`、`loc-find.js`、`upgrade.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，联机 / 安装 SPT / 设置 / 上报问题，汉化，查找和按模组导入汉化，以及升级 SPT（查看新版、升级前检查模组、装回清单）；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -45,7 +45,7 @@
 | `records.rs` | 战绩与对局：读存档，识别每一局，计算收益 |
 | `instances.rs` | Headless 实例创建（交接点 / 硬链接 / 硬拷贝） |
 | `localization.rs` / `community_loc.rs` | JSON 语言包；社区汉化包导入、备份、撤销（模组汉化的安装和卸载也用它的事务和记录） |
-| `mod_loc.rs` | 模组汉化：读设置文件里的原文、管理译文、写成 F12 中文插件的格式 |
+| `mod_loc.rs` + `mod_loc/` | 模组汉化：读设置文件里的原文、管理译文、写成 F12 中文插件的格式。`own.rs` 认自带中文和写在程序里的文字，`find.rs` 查找现成的中文，`import.rs` 认出并安装导入的汉化，`patch.rs` 管理带程序文件的汉化 |
 | `installer.rs` | SPT 安装向导、官方包下载与 MD5 校验 |
 | `jobs.rs` | 长任务的日志与状态 |
 | `util.rs` / `error.rs` | 通用工具（含 `APP_VERSION`）；统一错误类型 |
@@ -96,13 +96,17 @@
 - **AI 分工**：后端 `ai_chat` 只负责一次请求（过程经 `tauri::ipc::Channel` 逐条发给界面，返回这一步的完整结果），循环在 `public/ai-chat.js`：把模型要的操作交给 `public/ai-tools.js` 执行，再带着结果发下一次。工具执行的都是界面已有的命令，和手动操作排同一个队。新增工具时写明 `level`：`read` 只查看、`mark` 改标签和译文、`change` 改动、`danger` 删除或来源不明；后两类要有 `plan()`，在询问用户之前检查参数并列出要做什么。工具的 `s` 给用户看，`d` 给模型看。
 - **AI 接口兼容**：服务商返回的原始内容（思考签名、加密的推理、不认识的字段）存在消息的 `raw` 里，同一个模型继续对话时原样带回；换了模型就按统一格式重新生成。各家不支持的参数不预先判断，先按标准发，被拒后由 `fix.rs` 看报错决定去掉或替换，用户在「额外参数」里自己加的不动。
 - **译文安全**：说明是 HTML，翻译前去掉全部属性换成编号，代码不发出去；译完按编号还原，原文里没有的标签一律拆掉，显示前仍经过 `sanitizeHtml()`。
-- **模组汉化**（`mod_loc.rs`、`public/loc.js`）：翻译的是 ConfigurationManager 的设置界面。
+- **模组汉化**（`mod_loc.rs`、`mod_loc/`、`public/loc.js`、`public/loc-find.js`）：翻译的是 ConfigurationManager 的设置界面。
   - **原文**：`BepInEx\config\<GUID>.cfg` 由 BepInEx 在模组第一次运行时生成，里面有分类、名称、说明和枚举选项。GUID、名称和版本从 DLL 的 `BepInPlugin` 特性里读，不加载程序集；读过的 DLL 按大小和修改时间缓存。
   - **译文放在哪**：F12 中文插件读 `BepInEx\plugins\zh-cn\translations\`，同一条按 `_Manual.overrides`（游戏里改的）→ `_Manual`（社区汉化）→ `_API`（AI）→ `_MT`（机翻）的顺序取。管理器只写 `_API.jsonc`，停用时改名加 `.disabled`。规则来自插件 2.14.2 的源码，插件改了格式要重新核对。
   - **跟踪记录**：插件在译文文件里记着译的时候的原文，对不上就不显示。写入时去掉 `LayerTrackingVersion`、`Tracking`，并清掉 `cache\baselines` 里这几条过期的记录，否则新装的译文会被藏起来。
   - **译文库**：`<数据目录>\library\mod-loc\<GUID>.json`，两端共用。每条都存当时的原文，原文变了这一条就重新算没有译文。`by` 是 `ai` 或 `me`，`me` 的不会被 AI 盖掉。
   - **翻译**：循环在 `loc.js`，每批最多 40 条或 5000 字。第一批单独译，译出来的分类和常用词作为后面几批的参考，用词才一致。每批逐条校验占位符、标签和数字，没过的重试一次；回答太长或 JSON 坏了就对半拆开再问。
   - **运行时**：根目录有 `GameAssembly.dll` 就是 IL2CPP（SPT 5.0），否则是 Mono。两种插件包不能混用，装错时页面会提示更换。
+  - **认自带中文**（`own.rs`）：设置文件里要翻译的不到五分之一算自带中文；模组目录里有中文语言文件的，既看文件名也看内容里有没有汉字。只看文件名的判断（`lang_path`）同时用在 GitHub 的文件清单上。
+  - **写在程序里的文字**（`own.rs`）：读 .NET 元数据的 `#US` 堆，不加载程序集。要同时有自绘窗口、打开窗口的快捷键，并且去掉 F12 里已有的以后还剩至少 40 句英文，才提示「按某键打开的窗口还是英文」；宁可漏掉也不误报。这类文字不做 AI 翻译。
+  - **查找**（`find.rs`）：本机、Forge、GitHub 按关键词和文件名判断，每条依据都留着；没查成的和没查的不能写成「没有」。接了 AI 就把线索交给它核对，能联网搜索的格式再查一次网上（`ai::ask`），模型给出的网页必须出现在搜索结果里。结果存在 `library\mod-loc-finds.json`，两端共用。批量查找的循环在 `loc-find.js`，一次查一个，GitHub 次数用完就停。
+  - **导入**（`import.rs`、`patch.rs`）：先读到临时目录，给一个编号，确认后按编号安装，不重新下载。F12 译文写成 `_Manual.jsonc`，格式标准时原样保存；带 DLL 的靠 `BepInDependency` 和 GUID 认出是给谁的。装过什么记在 `library\mod-loc-patches.json`，现在在不在以磁盘为准，所以撤销和手动删除以后不用改记录。写文件、备份和撤销都走 `community_loc.rs` 的事务；带 DLL 的要求程序都已停止。
   - 想核对真实目录（只读）：`SPT_LOC_ROOT=<游戏目录> cargo test --lib real_root -- --ignored --nocapture`。
 - **对局收益**（`records.rs`）：SPT 没有战绩接口，存档里也没有收益。`monitor.rs` 每 3 秒调用 `Records::sync`，存档的大小和修改时间没变就不读。
   - **怎么认出一局**：`Stats.Eft.LastSessionDate` 是开局时间，变了就是新的一局。对局进行中存档里仍是开局时的装备，结算后的第一次保存是离局时的装备，两份相减就是收益。
@@ -162,7 +166,7 @@ node scripts\check-ui.js           # 界面脚本语法检查，PR 检查也会�
 node scripts\check-design.js       # 功能与画板对照表检查，PR 检查也会跑
 node scripts\ui-preview\server.js  # 界面预览，见下文
 node scripts\smoke-ai.js           # 在 debug 程序里用本机的假 AI 服务走一遍四种格式，用法见文件开头
-node scripts\smoke-loc.js          # 在 debug 程序里走一遍模组汉化，核对写进游戏目录的文件
+node scripts\smoke-loc.js          # 在 debug 程序里走一遍模组汉化、查找和导入，核对写进游戏目录的文件
 npm run dev                        # 开发模式（前端改动刷新即生效）
 npm run build:debug                # debug 构建 → src-tauri\target\debug\spt-mod-manager.exe
 npm run build                      # release 构建 + NSIS 安装包
@@ -176,7 +180,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-loc.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?ai=1&locfresh=1`（接入了 AI，还没有汉化过，其余参数见 `mock-loc.js` 开头）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」、「战绩」和「模组汉化」的流程检查，用法和各流程对应的地址写在文件开头；`node scripts\ui-preview\run-flow.js` 用无头浏览器一次跑完全部流程，一两分钟，后面写名字开头只跑一部分，例如 `run-flow.js loc`。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次；`node scripts\ui-preview\run-steady.js` 用无头浏览器自动跑，窗口大小用环境变量 `SIZE` 指定，例如 `SIZE=1120x720`。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-loc.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?ai=1&locfresh=1`（接入了 AI，还没有汉化过）、`?ai=1&aiweb=1&locmore=1`（AI 能联网搜索，多两个自带中文的模组；其余参数见 `mock-loc.js` 开头）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」、「战绩」和「模组汉化」的流程检查，用法和各流程对应的地址写在文件开头；`node scripts\ui-preview\run-flow.js` 用无头浏览器一次跑完全部流程，一两分钟，后面写名字开头只跑一部分，例如 `run-flow.js loc`。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次；`node scripts\ui-preview\run-steady.js` 用无头浏览器自动跑，窗口大小用环境变量 `SIZE` 指定，例如 `SIZE=1120x720`。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1` 再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -276,7 +280,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
 
-`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`scripts/smoke-loc.js` 用同样的办法走一遍模组汉化。
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`scripts/smoke-loc.js` 用同样的办法走一遍模组汉化、查找现成的中文和按模组导入。
 
 ## 版本历史
 

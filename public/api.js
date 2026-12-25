@@ -148,6 +148,12 @@
     if (path === '/api/mod-loc/install') return invoke('mod_loc_install', { body });
     if (path === '/api/mod-loc/toggle') return invoke('mod_loc_toggle', { body });
     if (path === '/api/mod-loc/remove') return invoke('mod_loc_remove', { body });
+    if (path === '/api/mod-loc/find/stop') return invoke('mod_loc_find_stop', { runId: body.runId || '' });
+    if (path === '/api/mod-loc/read') return invoke('mod_loc_read', { body });
+    if (path === '/api/mod-loc/import') return invoke('mod_loc_import', { body });
+    if (path === '/api/mod-loc/patch/toggle') return invoke('mod_loc_patch_toggle', { body });
+    if (path === '/api/mod-loc/patch/remove') return invoke('mod_loc_patch_remove', { body });
+    if (path === '/api/community-language/redo') return invoke('community_redo', { body });
 
     // 实例 / 任务 / 进程 / 启动
     if (path === '/api/instances/create') return invoke('create_instance_job', { body });
@@ -187,13 +193,16 @@
   };
   window.api = api;
 
-  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
-  window.aiStream = async function (body, onEvent) {
+  async function stream(command, body, onEvent) {
     if (!tauri.core || !tauri.core.Channel) throw new Error('Tauri 桥接不可用，请通过桌面应用启动');
     const channel = new tauri.core.Channel();
     channel.onmessage = onEvent;
-    try { return await invoke('ai_chat', { body, onEvent: channel }); } catch (err) { throw toError(err); }
-  };
+    try { return await invoke(command, { body, onEvent: channel }); } catch (err) { throw toError(err); }
+  }
+  /** 发一次 AI 请求：过程逐条交给 onEvent，返回这一步的完整结果 */
+  window.aiStream = (body, onEvent) => stream('ai_chat', body, onEvent);
+  /** 查一个模组有没有现成的中文：正在看哪个地方逐条交给 onEvent */
+  window.modLocFind = (body, onEvent) => stream('mod_loc_find', body, onEvent);
 
   // 远程图片（Forge 图床有防盗链、部分简介插图也可能被墙）统一由后端取回并缓存，
   // 换成 data URL 显示。仅处理 http(s) 外链，不碰应用自身资源。

@@ -248,7 +248,7 @@ let aiDropQueued = () => {};
     if (!v?.length) return all;
     return pickMods(v).map(it => { const m = all.find(x => x.it === it); if (!m) throw new Error(`${it.name} 没有 F12 设置界面，或者没有装在${sideLabel(e)}`); return m; });
   }
-  const locInfo = m => { const x = lzState(m); return { mod: m.name, status: lzText(x), translated: x.done, total: x.n, source: x.by.map(b => LZ_BY[b]).join('、') || undefined }; };
+  const locInfo = m => { const x = lzState(m); return { mod: m.name, status: lzText(x), translated: x.done, total: x.n, source: x.by.map(b => LZ_BY[b]).join('、') || undefined, ...(x.key && { still_english: `${x.win}，文字写在程序里，翻译 F12 设置改不了它，要装社区做的汉化` }), ...(x.plug && { patch: `${x.plug.name}${x.plug.on ? '' : '（已停用）'}` }) }; };
   tool('list_mod_translations', 'read', '查看汉化情况', '查看各个模组 F12 设置界面的汉化情况：译了多少条、装没装、F12 中文插件有没有装好。汉化分三步：翻译（存在管理器里）、用户看内容、安装到游戏。', { end: LOC_END }, [], {
     run: async a => {
       const e = locEnd(a.end), all = await locMods(null, e), f = lzFront(e), n = k => all.filter(m => LZ_G[k](lzState(m))).length;
@@ -263,10 +263,30 @@ let aiDropQueued = () => {};
       return { s: `${m.name}，${rows.length} 条`, d: { ...locInfo(m), rows: rows.slice(0, 200), more: Math.max(0, rows.length - 200) || undefined }, list: rows.slice(0, 60).map(r => `${r.text}：${r.zh || '没有译文'}`) };
     },
   });
+  tool('find_mod_chinese', 'read', '查找现成的中文', '查模组现在支不支持中文：是不是自带中文、新版有没有加入、有没有人做过社区汉化。依次看本机文件、Forge 页面、GitHub 仓库；接入的模型能联网搜索时，还会查论坛和网页。用户问某个模组支不支持中文时先用它，不要凭记忆回答。没查到不等于没有，要如实说。', { mods: list('模组的 id 或名称，一次最多 10 个'), end: LOC_END }, ['mods'], {
+    label: a => a.mods?.length > 1 ? `查找 ${a.mods.length} 个模组有没有现成的中文` : '查找现成的中文',
+    stop: () => lzHalt(),
+    run: async (a, _, run) => {
+      if (!a.mods?.length) throw new Error('没有指定模组');
+      if (a.mods.length > 10) throw new Error('一次最多查 10 个模组');
+      const e = locEnd(a.end), ids = (await locMods(a.mods, e)).map(m => m.id);
+      await until(() => !LZ.look);
+      if (run?.stop) throw new Error('已停止');
+      const r = await lzLook(ids, e, { quiet: true }), got = (r?.done || []).map(id => lzMod(id, e)).filter(Boolean).map(m => ({ m, x: lzState(m), h: lzHit(m) }));
+      if (!got.length) throw new Error(r?.stopped ? '已停止，还没有查到结果' : '没有查成，刷新列表后再试');
+      const one = got.length === 1, w = lzMode();
+      return {
+        s: one ? got[0].h.t : `${got.length} 个模组，${got.filter(({ h }) => /own|new|pack/.test(h.k)).length} 个有现成的中文${r.stopped ? '，后面的没有查' : ''}`,
+        d: { mods: got.map(({ m, x, h }) => ({ ...locInfo(m), installed: m.version || undefined, result: h.t, detail: h.d, url: h.url || undefined, checked: h.proofs.map(p => `${LZ_SRC[p.from]}：${p.text}`), ai_can_translate: lzCan(x) && x.left ? `F12 里的 ${x.left} 条设置` : undefined })),
+          searched_web: w === 'web', note: '社区汉化要用户自己在浏览器里下载，下载好以后在「汉化」页选中这个模组，点「导入汉化…」。你不能代替用户下载' },
+        list: one ? got[0].h.proofs.map(p => `${LZ_SRC[p.from]}：${p.text}`) : got.map(({ m, h }) => `${m.name}：${h.t}，${h.d}`),
+      };
+    },
+  });
   tool('translate_mod_settings', 'mark', '翻译模组设置', '用翻译模型把模组 F12 设置界面的名称、说明和选项译成中文，存在管理器里，不动游戏目录。不填 mods 就翻译全部没有中文的。译完提醒用户先到「汉化」页看内容，再安装。', { mods: list('模组的 id 或名称'), end: LOC_END }, [], {
     plan: async a => {
       if (LZ.run) throw new Error('正在翻译，等它做完再开始');
-      const e = locEnd(a.end), all = (await locMods(a.mods, e)).map(m => ({ m, x: lzState(m) })), todo = all.filter(r => lzCan(r.x) && (a.mods?.length ? lzCount(r.x) : r.x.left));
+      const e = locEnd(a.end), all = (await locMods(a.mods, e)).map(m => ({ m, x: lzState(m) })), todo = all.filter(r => lzCan(r.x) && (a.mods?.length ? lzCount(r.x) : lzNeed(r.x)));
       if (!todo.length) throw new Error(a.mods?.length ? `不用翻译：${all.map(r => `${r.m.name} ${r.x.st === 'cfg' ? '还没有设置文件，要先进一次游戏' : lzText(r.x)}`).join('；')}` : '都已经有中文了');
       const n = todo.reduce((k, r) => k + lzCount(r.x), 0);
       return { e, ids: todo.map(r => r.m.id), title: `翻译 ${todo.length} 个模组的设置`, ok: '翻译', list: [['模组', todo.map(r => r.m.name).join('、')], ['内容', `${n} 条，约 ${todo.reduce((k, r) => k + Math.max(1, Math.ceil(lzCount(r.x) / LZ_BATCH)), 0)} 次请求`], ['模型', lzModel()]] };

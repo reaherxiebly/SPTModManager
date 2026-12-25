@@ -49,6 +49,11 @@ const CASES = [
   ['页签：模组汉化 → 添加汉化', `LZ.tab='mods';go('lang');rerender('lang')`, `$('[data-act=lz-tab][data-v=add]').click()`, '#main', { move: 1, after: `LZ.tab='mods'` }],
   ['弹窗：汉化内容的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.V){lzOpen(lzMods('main').find(m=>m.name==='SAIN').id,'main')}LZ.V.f='all';rerender('loc')`, `$('.dlg [data-act=lz-vf][data-v=no]').click()`, '.scrim .dlg', { after: `if(LZ.V)closeDlg()`, move: 1 }],
   ['弹窗：翻译窗口的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.T)lzPick();LZ.T.only='need';rerender('loc')`, `$('.dlg [data-act=lz-only][data-v=all]').click()`, '.scrim .dlg', { after: `if(LZ.T)closeDlg()`, move: 1 }],
+  ['汉化：详情里开始查找', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})})`, `$('.side [data-act=lz-look]').click()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
+  ['汉化：详情里出结果', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})});for(let i=0;i<90&&$('#scr-lang .side [data-act=lz-look]')?.dataset.id!==LZ.sel;i++)await new Promise(r=>setTimeout(r,16));if(!LZ.look)$('#scr-lang .side [data-act=lz-look]').click()`, `__fin()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
+  ['弹窗：查找窗口的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.S)lzFind();LZ.S.only='need';rerender('loc')`, `$('.dlg [data-act=lz-sonly][data-v=all]').click()`, '.scrim .dlg', { after: `if(LZ.S)closeDlg()`, move: 1 }],
+  ['弹窗：开始查找', `LZ.tab='mods';go('lang');rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})});if(!LZ.S)lzFind();LZ.S.on=new Set(lzMods('main').slice(0,1).map(m=>m.id));LZ.S.only='all';rerender('loc')`, `$('.dlg [data-act=lz-sgo]').click()`, '.scrim .dlg .db', { after: `window.__fin?.();modLocFind=window.__find;if(LZ.S)closeDlg()`, move: 1 }],
+  ['弹窗：导入窗口换成结果', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.M)lzImp(lzMods('main').find(m=>m.name==='SAIN').id);LZ.M.r=null;LZ.M.url='E:\\\\SAIN.ZhCN-v3.zip';rerender('loc')`, `post('/api/mod-loc/read',{project:'main',guid:'me.sol.sain',source:LZ.M.url}).then(r=>{LZ.M.r=r;soft('dlg');rerender('loc')})`, '.scrim .dlg', { after: `if(LZ.M)closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
@@ -193,6 +198,8 @@ async function ends(c, prep, run, o) {
   })()`);
   await sleep(150);
   // 前后都没选中的导航项和标题一直不该变；正在过渡的区域第一刻还是旧样子。页签条、分段按钮和运行状态是马上换的，不算；进出启动页（fly）时导航的选中项也是
+  // 小窗口里弹窗会盖住导航栏右边一截，那里露出来的是弹窗，不是导航项
+  const over = Math.min(Infinity, ...(await rects('.scrim .dlg')).map(r => r[0]));
   const s = await shot(), now = await rects(idle), still = was.filter(p => now.some(q => p.every((v, i) => Math.abs(v - q[i]) < 1)));
   const zone = o.fixed || o.look ? [] : await rects('[data-vt]'), skip = [...await rects('.tabs,.seg,.run'), ...cur, ...o.fly ? await rects('.ni[aria-current]') : []];
   await c.ev('for(const a of __held)a.currentTime=a.effect.getComputedTiming().endTime;1'); await sleep(150);
@@ -202,8 +209,9 @@ async function ends(c, prep, run, o) {
   const z = await shot();
   await c.ev('if(window.__raf){window.requestAnimationFrame=__raf;__late.forEach(f=>__raf(f));window.__raf=null}1'); await c.calm();
   if (o.after) { await c.ev(`${o.after};1`); await c.calm(); }
-  const first = o.turn ? far(a, s) : o.look ? 0 : far(a, s, [...still, ...zone], skip), last = far(e, z);
+  const first = o.turn ? far(a, s) : o.look ? 0 : far(a, s, [...still.map(([x0, y0, x1, y1]) => [x0, y0, Math.min(x1, over), y1]), ...zone], skip), last = far(e, z);
   const bad = info.n ? first > 60 || last > 60 || (o.ind && info.ind) : !o.fixed;
+  if (process.env.SHOT && first > 60) console.log('首帧不同的位置', where(a, s).map(v => Math.round(v / SCALE)).join('，'), run);
   if (process.env.SHOT && last > 60) console.log('末帧不同的位置', where(e, z).map(v => Math.round(v / SCALE)).join('，'), run);
   return { bad, text: !info.n && !o.fixed ? '没有等到过渡' : `首帧 ${first}，末帧 ${last}${o.ind && info.ind ? '，选中条没有直接就位' : ''}` };
 }

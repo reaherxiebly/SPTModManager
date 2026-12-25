@@ -123,7 +123,7 @@
     if (H[cmd]) { await new Promise(r => setTimeout(r, 25)); return H[cmd](args || {}); }
     return base(cmd, args);
   };
-  window.__mock = { MODS, FORGE, setRunning: v => { running = v; },
+  window.__mock = { MODS, FORGE, setRunning: v => { running = v; }, running: () => running,
     // 假装已经把 SPT 装到新文件夹：主端换成新版本，只剩 SPT 自带的组件
     async upgraded(version, mainPath, keep = []) {
       const s = await H.app_state(); s.mainPath = mainPath; s.main.detected.sptVersion = version;

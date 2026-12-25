@@ -750,6 +750,24 @@ pub struct Found {
     pub warning: String,
 }
 
+/// 问一次的结果。没查成和没有要分开说。
+pub enum Asked<T> {
+    Ok(T),
+    Missing,
+    /// 到这个时间（毫秒）才能再查
+    Limited(i64),
+    Failed(String),
+}
+
+/// 一个发布写了什么
+pub struct Note {
+    pub tag: String,
+    pub version: String,
+    pub text: String,
+    /// 不是给别的 SPT 版本的；作者没写时也算
+    pub fits: bool,
+}
+
 pub struct GitHub {
     net: Arc<Net>,
     base: String,
@@ -929,6 +947,47 @@ impl GitHub {
             "description": repo.about.clone().unwrap_or_default(),
             "releases": repo.releases_json(),
         })
+    }
+
+    // ------------------------------------------------------------ 发布说明和文件清单
+
+    /// 每个发布的说明，从新到旧。`family` 用来判断它是不是给别的 SPT 版本的。
+    pub async fn notes(&self, name: &str, family: Option<&Family>) -> Asked<Vec<Note>> {
+        let (repo, found) = self.repo(name, 3_600_000).await;
+        let Some(repo) = repo else {
+            return if found.limited_until > 0 { Asked::Limited(found.limited_until) } else { Asked::Failed(found.warning) };
+        };
+        if repo.missing {
+            return Asked::Missing;
+        }
+        let notes = repo.releases.iter().map(|r| Note {
+            tag: r.tag.clone(),
+            version: r.version.clone(),
+            text: r.notes.clone(),
+            fits: r.mains().next().is_none() || r.mains().any(|f| f.level(family) != Some(CompatLevel::Other)),
+        });
+        Asked::Ok(notes.collect())
+    }
+
+    /// 仓库里的全部文件路径。`at` 是标签名，`HEAD` 是现在的。
+    pub async fn files_at(&self, name: &str, at: &str) -> Asked<Vec<String>> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let until = self.load().await.limited_until;
+        if until > now {
+            return Asked::Limited(until);
+        }
+        match self.get(&format!("/repos/{name}/git/trees/{}?recursive=1", crate::forge::urlencode(at))).await {
+            Answer::Ok(value) => {
+                let list = value.get("tree").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                Asked::Ok(list.iter().filter(|f| text(f, "type") == "blob").map(|f| text(f, "path")).collect())
+            }
+            Answer::Missing => Asked::Missing,
+            Answer::Limited(until) => {
+                self.save(&Found { limited_until: until, ..Default::default() }).await;
+                Asked::Limited(until)
+            }
+            Answer::Failed(reason) => Asked::Failed(reason),
+        }
     }
 
     // ------------------------------------------------------------ 下载与安装

@@ -3,11 +3,14 @@
 // ---------------- 添加汉化：官方语言库、社区汉化包、JSON 语言包 ----------------
 const LT = { to: 'main', tw: false, off: false, offProg: '', url: '', busy: false, prog: '', kind: '', plan: null, mode: 'structured', folders: [], folder: '', files: [], file: '', json: null, jsonName: '', his: [], refs: false, err: '' };
 bindRoot('LT', LT);
+/** 安装记录的种类。后三种带程序文件，撤销前要先退出游戏 */
+const LT_KIND = { mods: '模组汉化', 'mods-remove': '卸载模组汉化', patch: '独立的汉化插件', 'patch-remove': '卸载汉化插件', swap: '替换了模组本体' };
+const LT_UNDO = { json: '恢复这个文件的原文。', mods: '恢复安装前的译文文件。AI 译文还留在管理器里。', 'mods-remove': '把当时卸载的译文文件放回去。', patch: '删除这个汉化插件的文件，换掉过的文件会恢复。', 'patch-remove': '把当时卸载的汉化插件放回去，重启游戏后生效。', swap: '从安装时的备份恢复模组原来的文件，你的设置不受影响。' };
 async function loadLang() {
   const p = LT.to, n = LT.req = (LT.req || 0) + 1;
   try {
     // 安装记录两端一起列，语言文件和前置目录只看当前选的那一端
-    const his = Promise.all(ENDS().map(async e => { const [h, c] = await Promise.all([api('/api/localization/history?project=' + e), api('/api/community-language/history?project=' + e)]); return [...(h.records || []).map(x => ({ e, k: 'json', id: x.id, n: x.relativePath, s: x.source, c: 1, t: x.appliedAt, gone: !!x.restoredAt })), ...(c.records || []).map(x => ({ e, k: x.kind || 'pack', id: x.id, n: x.source, s: { mods: '模组汉化', 'mods-remove': '卸载模组汉化' }[x.kind] || '', c: x.files, t: x.appliedAt, gone: !!x.restoredAt }))]; }));
+    const his = Promise.all(ENDS().map(async e => { const [h, c] = await Promise.all([api('/api/localization/history?project=' + e), api('/api/community-language/history?project=' + e)]); return [...(h.records || []).map(x => ({ e, k: 'json', id: x.id, n: x.relativePath, s: x.source, c: 1, t: x.appliedAt, gone: !!x.restoredAt })), ...(c.records || []).map(x => ({ e, k: x.kind || 'pack', id: x.id, n: x.source, s: LT_KIND[x.kind] || '', c: x.files, t: x.appliedAt, gone: !!x.restoredAt }))]; }));
     const [list, fo, lf] = await Promise.all([his, api('/api/community-language/folders?project=' + p), api('/api/localization/files?project=' + p)]);
     if (n !== LT.req) return;
     LT.his = list.flat().sort((a, b) => String(b.t).localeCompare(String(a.t))); LT.folders = fo.targets || []; LT.files = lf.files || [];
@@ -66,6 +69,11 @@ on('lt-go', async () => {
   LT.err = ''; LT.busy = true; LT.prog = ''; rerender('lang');
   try {
     let path = src;
+    // 带程序文件的汉化会在游戏里运行，或者会替换模组本体，不和译文走同一条路
+    if (/\.(zip|7z|rar|dll)([?#]|$)/i.test(src)) {
+      const r = await post('/api/mod-loc/read', { project: LT.to, guid: '', source: src }).catch(() => null);
+      if (/plug|swap/.test(r?.kind)) { LT.kind = 'dll'; LT.plan = { ...r, project: LT.to }; return; }
+    }
     if (isUrl(src)) {
       const r = await downloadByUrl({ url: src, mode: 'language', targets: [LT.to], autoInstall: true, onProg: t => { LT.prog = t.split('\n').slice(-3).join('\n'); rerender('lang'); } });
       if (r.kind !== 'text') {
@@ -107,15 +115,18 @@ on('lt-apply', async () => {
 });
 on('lt-undo', async el => {
   const h = LT.his.find(x => x.id === el.dataset.id && x.e === el.dataset.e); if (!h) return;
-  const text = h.k === 'json' ? '恢复这个文件的原文。' : h.k === 'mods' ? '恢复安装前的译文文件。AI 译文还留在管理器里。' : h.k === 'mods-remove' ? '把当时卸载的译文文件放回去。' : '恢复被覆盖的原文件，并删除这个包新增的汉化文件。';
-  if (!await ask({ title: h.k === 'mods-remove' ? '撤销这次卸载？' : '撤销这次汉化？', text, ok: '撤销' })) return;
+  const back = /remove/.test(h.k);
+  if (/patch|swap/.test(h.k) && lzLocked()) return;
+  if (!await ask({ title: back ? '撤销这次卸载？' : '撤销这次汉化？', text: LT_UNDO[h.k] || '恢复被覆盖的原文件，并删除这个包新增的汉化文件。', ok: '撤销' })) return;
   el.disabled = true;
   try {
     await post(h.k === 'json' ? '/api/localization/restore' : '/api/community-language/restore', { project: h.e, id: h.id });
-    log(`[${sideLabel(h.e)}] 已撤销：${h.n}`, 'ok'); toast(h.k === 'mods-remove' ? '已撤销，译文已放回' : '已撤销，原文已恢复');
+    log(`[${sideLabel(h.e)}] 已撤销：${h.n}`, 'ok'); toast(back ? `已撤销，${h.k === 'mods-remove' ? '译文' : '插件'}已放回` : /patch|swap/.test(h.k) ? '已撤销，重启游戏后生效' : '已撤销，原文已恢复');
+    if (/patch|swap/.test(h.k)) refreshMods();
     langChanged();
   } catch (e) { log('撤销失败：' + e.message, 'err'); el.disabled = false; }
 });
+on('lt-dll', () => { const p = LT.plan, m = p && lzByGuid(p.guid, p.project); if (!m) { LT.err = `没有在汉化列表里找到 ${p?.name || '这个模组'}，刷新后再试`; rerender('lang'); return; } lzImp(m.id, { end: p.project, url: LT.url, r: p, add: true }); });
 on('lt-refs', () => { LT.refs = !LT.refs; rerender('lang'); });
 on('ext', el => post('/api/open-external', { url: el.dataset.url }).catch(e => log('打开浏览器失败：' + e.message, 'err')));
 const LT_REFS = [['Volcano 汉化总览', 'GmS4W3xqsVJ'], ['F12 中文插件', 'HB89CkOwUUd'], ['Simple Translator', '8eBeN9QLJJL'], ['F12 汉化文件教程', 'DEG8A4TNkAZ'], ['插件自带的 AI 翻译', 'K89WXawkXUG'], ['旧 cfg 汉化转换', 'B3Zw6P9qIUT']];
@@ -124,7 +135,8 @@ function langAdd() {
   const p = LT.plan;
   const goT = LT.busy ? '正在读取' : isUrl(LT.url) ? '下载并安装' : '预览';
   let res = '';
-  if (LT.kind === 'pack' && p) res = `<div class="lzq" style="border-bottom:1px solid var(--line)"><div class="grow"><b>识别为汉化文本包</b><p class="dim">${esc(p.source || '')} · 共 <span class="num">${p.files.length}</span> 个文件，会覆盖 <span class="num">${p.files.filter(f => /覆盖|替换/.test(f.action)).length}</span> 个。下面是每个文件的去向。</p></div>${seg([['structured', '按压缩包目录'], ['folder', '放进指定文件夹']], LT.mode, 'lt-mode')}</div>
+  if (LT.kind === 'dll' && p) res = `<div class="lzq"><div class="grow"><b>识别为 ${esc(p.name)} 的汉化</b><p class="dim">里面有程序文件，先看清楚会改什么再装。</p></div><button type="button" class="btn pri" data-act="lt-dll">查看并安装…</button><button type="button" class="btn gho" data-act="lt-cancel">取消</button></div>`;
+  else if (LT.kind === 'pack' && p) res = `<div class="lzq" style="border-bottom:1px solid var(--line)"><div class="grow"><b>识别为汉化文本包</b><p class="dim">${esc(p.source || '')} · 共 <span class="num">${p.files.length}</span> 个文件，会覆盖 <span class="num">${p.files.filter(f => /覆盖|替换/.test(f.action)).length}</span> 个。下面是每个文件的去向。</p></div>${seg([['structured', '按压缩包目录'], ['folder', '放进指定文件夹']], LT.mode, 'lt-mode')}</div>
     ${fold(LT.mode === 'folder', `<div style="padding:14px 16px">${sel('LTF.folder', LT.folders.length ? LT.folders.map(t => [t.path, `${t.path}（${t.label}）`]) : [['', '还没有发现汉化前置的目录，先安装前置']], LT.folder, '汉化文件夹', ' full')}</div>`)}
     <div class="tw"><table class="t"><thead><tr><th scope="col" style="width:70%">安装位置（相对游戏目录）</th><th scope="col" style="width:30%">操作</th></tr></thead><tbody>${p.files.map(f => `<tr><td class="mono">${esc(f.relativePath)}</td><td>${/覆盖|替换/.test(f.action) ? `<span class="warn">${esc(f.action)}，先备份</span>` : esc(f.action)}</td></tr>`).join('')}</tbody></table></div>
     ${p.ignored?.length ? `<p class="dim" style="padding:10px 16px 0;font-size:12.5px">跳过说明和图片：${esc(p.ignored.join('、'))}</p>` : ''}
@@ -134,7 +146,7 @@ function langAdd() {
     <div class="ftr"><button type="button" class="btn pri" data-act="lt-apply"${attr('disabled', !p || LT.busy || !p.changed)}>${LT.busy ? '<span class="spin"></span>' : ''}备份并合并</button><button type="button" class="btn gho" data-act="lt-cancel">取消</button></div>`;
   return `<div class="view"><div data-blend="list" style="max-width:1080px">
   <section class="pan ln" style="margin-bottom:28px"><div style="flex:1 1 340px"><h2>SPT 官方中文语言库</h2><p class="dim">服务端和界面文字，来自官方仓库 SP-Tushonka/server-csharp。替换前自动备份。</p></div><label class="lbl">${tick(LT.tw, 'lt-tw', '', '同时安装繁体')}同时安装繁体</label><button type="button" class="btn" data-act="lt-official"${attr('disabled', LT.off)}>${LT.off ? '<span class="spin"></span>' : ''}安装或更新</button>${LT.offProg ? `<pre class="prog" style="flex-basis:100%">${esc(LT.offProg)}</pre>` : ''}</section>
-  <section aria-labelledby="h-add" style="margin-bottom:28px"><div class="sec"><h2 id="h-add">添加社区汉化</h2><span class="dim">链接、压缩包、文件夹或 JSON 都可以</span><button type="button" class="lnk end" data-act="lib-lang">在模组库里找汉化</button></div>
+  <section aria-labelledby="h-add" style="margin-bottom:28px"><div class="sec"><h2 id="h-add">添加社区汉化</h2><span class="dim">链接、压缩包、文件夹或 JSON 都可以。只给一个模组用的，也可以在它的详情里导入</span><button type="button" class="lnk end" data-act="lib-lang">在模组库里找汉化</button></div>
   <div class="pan"><div class="intake"><input type="text" class="fld big" placeholder="粘贴链接，或选择下载好的文件" aria-label="汉化链接或文件" data-bind="LT.url" data-input="lt-url" value="${esc(LT.url)}" data-enter="lt-go"${attr('disabled', LT.busy)}><button type="button" class="btn" data-act="lt-pick"${attr('disabled', LT.busy)}>选择压缩包…</button><button type="button" class="btn" data-act="lt-json"${attr('disabled', LT.busy)}>选择 JSON…</button><button type="button" class="btn${LT.url ? ' pri' : ''}" data-act="lt-go"${attr('disabled', LT.busy || !LT.url.trim())}>${LT.busy && !LT.plan ? '<span class="spin"></span>' : ''}${goT}</button></div>
   <input type="file" id="ltJsonFile" accept=".json,.jsonc,application/json" hidden data-change="lt-json-file">
   ${LT.busy && !LT.plan && LT.kind !== 'json' ? `<div class="recing" role="status" style="padding:4px 16px 18px"><span class="spin"></span><span>${esc(LT.prog || '正在读取汉化文件…')}</span></div>` : ''}
@@ -151,7 +163,7 @@ function langHis() {
 R.lang = function renderLang() {
   const el = $('#scr-lang'), F = hasFika(), R0 = LZ.run, n = lzMods().length;
   const ends = F ? `<span class="row" style="gap:8px;flex-wrap:nowrap"><span class="dim">安装到</span>${seg([['main', '主端'], ['headless', 'Fika 端']], LT.to, 'lt-to')}</span>` : '';
-  const end = LZ.tab === 'mods' ? `<div class="end">${ends}<button type="button" class="icb bare" data-act="lz-reload" aria-label="刷新列表" title="刷新列表">${LZ.ref ? '<span class="spin"></span>' : ic('refresh')}</button>${aiReady() && hasMain() ? `<button type="button" class="btn pri" data-act="lz-pick">${hold(R0 ? `<span class="spin on"></span>正在翻译 ${Math.min(R0.n + 1, R0.ids.length)} / ${R0.ids.length}` : ic('spark') + 'AI 翻译…', ['正在翻译 88 / 88'], true)}</button>` : ''}</div>` : LZ.tab === 'add' && F ? `<div class="end">${ends}</div>` : '';
+  const end = LZ.tab === 'mods' ? `<div class="end">${ends}<button type="button" class="icb bare" data-act="lz-reload" aria-label="刷新列表" title="刷新列表">${LZ.ref ? '<span class="spin"></span>' : ic('refresh')}</button>${hasMain() ? `<button type="button" class="btn" data-act="lz-find" title="查模组是不是自带中文、新版有没有中文、有没有社区汉化">${hold(LZ.look && !LZ.look.one ? `<span class="spin"></span>正在查找 ${Math.min(LZ.look.n + 1, LZ.look.ids.length)} / ${LZ.look.ids.length}` : ic('search') + '查找中文…', ['正在查找 88 / 88'], true)}</button>` : ''}${aiReady() && hasMain() ? `<button type="button" class="btn pri" data-act="lz-pick">${hold(R0 ? `<span class="spin on"></span>正在翻译 ${Math.min(R0.n + 1, R0.ids.length)} / ${R0.ids.length}` : ic('spark') + 'AI 翻译…', ['正在翻译 88 / 88'], true)}</button>` : ''}</div>` : LZ.tab === 'add' && F ? `<div class="end">${ends}</div>` : '';
   const tab = (v, t, k) => `<button type="button" class="tab" data-act="lz-tab" data-v="${v}"${LZ.tab === v ? ' aria-current="page"' : ''}>${lb(t)}${k != null ? `<span class="num">${k}</span>` : ''}</button>`;
   // 换页签时整块换新，各页的滚动位置分别记住，和模组页一样
   const was = el.dataset.sub, swap = was && was !== LZ.tab;
@@ -168,7 +180,7 @@ ENTER.lang = () => { if (LT.to === 'headless' && !hasFika()) LT.to = 'main'; loa
 
 // ---------------- 模组汉化：F12 设置界面 ----------------
 /* 原文来自模组自己的设置文件，译文先存在管理器里，看过内容再装。原理见 docs/DEVELOPMENT.md「模组汉化」 */
-const LZ = { tab: 'mods', q: '', tag: '', f: 'all', sel: '', ck: new Set(), data: { main: null, headless: null }, req: {}, err: '', ref: false, busy: '', run: null, top: {}, V: null, T: null };
+const LZ = { tab: 'mods', q: '', tag: '', f: 'all', sel: '', ck: new Set(), data: { main: null, headless: null }, req: {}, err: '', ref: false, busy: '', run: null, look: null, bad: {}, ev: false, top: {}, V: null, T: null, S: null, M: null };
 bindRoot('LZ', LZ);
 const LZ_REPO = 'VolcanoVVV/ConfigurationManager.zh-cn';
 const LZ_TABS = ['mods', 'add', 'his'];
@@ -205,18 +217,27 @@ function lzMods(e = lzEnd()) {
   (LZ.memo ||= {})[e] = { d, u: D.unified, list };
   return list;
 }
+const lzByGuid = (guid, e) => lzMods(e).find(m => m.parts.some(p => p.guid.toLowerCase() === String(guid).toLowerCase())) || null;
+/** 一个模组带好几个插件时，查找和导入都对着主要的那个：查过的优先，其次是设置最多的 */
+const lzMain = m => m.parts.find(p => p.find) || m.parts.reduce((a, b) => (b.sets || 0) + (b.opts || 0) > (a.sets || 0) + (a.opts || 0) ? b : a);
 const lzMod = (id, e) => lzMods(e).find(m => m.id === id) || null;
-/** 一个模组现在的情况。st：cfg 没有设置文件、self 自带中文、none 没有中文、run、draft 译好没装、dirty 改过没更新、new 有新内容、on、off */
+/**
+ * 一个模组现在的情况。st：cfg 没有设置文件、self 自带中文、part 一部分是中文、none 没有中文、run、draft 译好没装、dirty 改过没更新、new 有新内容、on、off。
+ * self 有两种：own 为 cfg 时设置文件里就是中文；为 file 时中文在模组自己的语言文件里，F12 里可能还是英文，所以仍然可以翻译。
+ * n、done、left 只算要翻译的；got、tot 把本来就是中文的也算上，给用户看的条数用这两个。
+ */
 function lzState(m) {
   const cf = m.parts.filter(p => p.cfg), sum = k => cf.reduce((n, p) => n + (p[k] || 0), 0), ins = m.parts.filter(p => p.installed);
   const at = ins.length ? { on: ins.some(p => p.on) } : null, n = sum('n'), done = sum('done'), some = sum('some'), fresh = sum('fresh'), R = LZ.run, dirty = !!at && cf.some(p => p.dirty || (!p.installed && p.some > 0));
   const run = R?.ids.includes(m.id) && R.got[m.id] !== 'ok' ? (R.cur === m.id ? R.got[m.id] || 0 : -1) : null;
-  const st = run !== null ? 'run' : !cf.length ? 'cfg' : !at && cf.every(p => p.self) ? 'self' : !at ? (some ? 'draft' : 'none') : !at.on ? 'off' : fresh ? 'new' : dirty ? 'dirty' : 'on';
-  return { st, n, done, some, left: n - done, fresh, chars: sum('chars'), fixed: sum('fixed'), at, dirty, run, by: [...new Set(cf.flatMap(p => p.by))], shut: m.parts.every(p => !p.enabled), all: sum('sets') + sum('opts') + cf.reduce((k, p) => k + p.cats.length, 0) };
+  const main = lzMain(m), own = !cf.length ? '' : cf.every(p => p.self) ? 'cfg' : m.parts.some(p => p.langs?.length) || main.find?.kind === 'own' ? 'file' : '';
+  const plug = m.parts.find(p => p.plug)?.plug || null, key = m.parts.find(p => p.window)?.window || '', zh = sum('zh');
+  const st = run !== null ? 'run' : !cf.length ? 'cfg' : !at && own === 'cfg' ? 'self' : !at ? (some ? 'draft' : own ? 'self' : cf.some(p => p.part) ? 'part' : 'none') : !at.on ? 'off' : fresh ? 'new' : dirty ? 'dirty' : 'on';
+  return { st, own, plug, win: key ? `按 ${key} 打开的窗口` : '', key: key && !plug?.on, zh, got: zh + done, tot: zh + n, n, done, some, left: n - done, fresh, chars: sum('chars'), fixed: sum('fixed'), at, dirty, run, by: [...new Set(cf.flatMap(p => p.by))], shut: m.parts.every(p => !p.enabled), all: sum('sets') + sum('opts') + cf.reduce((k, p) => k + p.cats.length, 0) };
 }
-const lzText = x => ({ cfg: x.shut ? '模组已关闭' : '还没有设置文件', self: '自带中文', none: '没有中文', draft: '还没有安装', dirty: '改过，还没更新', new: `${x.fresh} 条新内容`, on: '已汉化', off: '已停用', run: x.run < 0 ? '排队中' : '正在翻译' }[x.st]);
+const lzText = x => ({ cfg: x.shut ? '模组已关闭' : '还没有设置文件', self: '自带中文', part: '部分中文', none: x.plug ? 'F12 还是英文' : '没有中文', draft: '还没有安装', dirty: '改过，还没更新', new: `${x.fresh} 条新内容`, on: x.key ? 'F12 已汉化' : '已汉化', off: '已停用', run: x.run < 0 ? '排队中' : '正在翻译' }[x.st]);
 const lzModel = () => (aiFind(AI.cfg?.translate) || aiChatModel())?.m.name || '';
-const lzCan = x => !/cfg|self|run/.test(x.st);
+const lzCan = x => !/cfg|run/.test(x.st) && !(x.st === 'self' && x.own === 'cfg');
 /** F12 中文插件的情况 → [说明, 按钮] */
 const lzFront = e => { const f = LZ.data[e]?.front || { state: 'none', version: '' }; return { ...f, ok: f.state === 'ok', t: { ok: f.version || '已安装', none: '没装它，游戏里看不到译文', off: '已关闭，译文不会显示', old: `${f.version} 太旧，读不到 AI 译文`, bad: f.want === 'Mono' ? '装的是 SPT 5.0 用的版本' : '装的不是 SPT 5.0 用的版本' }[f.state], b: { none: '安装', off: '开启', old: '更新', bad: '更换' }[f.state] || '' }; };
 /** 和其他模组操作排同一个队，不会同时改文件 */
@@ -424,32 +445,35 @@ async function lzRun(ids, e = lzEnd(), quiet = false) {
 }
 function lzStop() { const R = LZ.run; if (!R || R.stop) return; R.stop = true; for (const c of R.ctls) trStop(c); rerender('lang', 'loc'); }
 
+/** 还有内容要翻译。自带语言文件的游戏里多半已经是中文，不主动列进来 */
+const lzNeed = x => x.left > 0 && x.st !== 'self';
 /** 翻译窗口：选择 → 进行中 → 译好。ids 有内容时只勾这几个，没有就勾上所有需要翻译的 */
 function lzPick(ids, o = {}) {
   if (LZ.T) return;
   const e = o.end || lzEnd(), list = lzMods(e).map(m => [m, lzState(m)]).filter(([, x]) => lzCan(x));
-  const want = ids || list.filter(([, x]) => x.left && (!x.at || x.st === 'new')).map(([m]) => m.id);
-  LZ.T = { end: e, only: ids?.some(id => list.some(([m, x]) => m.id === id && !x.left)) ? 'all' : 'need', on: new Set(o.done || want), done: o.done?.length ? o.done : null, err: o.err || '' };
+  const want = ids || list.filter(([, x]) => lzNeed(x) && (!x.at || x.st === 'new')).map(([m]) => m.id);
+  LZ.T = { end: e, only: ids?.some(id => list.some(([m, x]) => m.id === id && !lzNeed(x))) ? 'all' : 'need', on: new Set(o.done || want), done: o.done?.length ? o.done : null, err: o.err || '' };
   LZ.T.d = openDlg({ cls: 'w fix lzd', render: lzPickHtml, onClose: () => { LZ.T = null; } });
 }
 function lzTView() {
   const T = LZ.T, R = LZ.run, ph = R ? 'run' : T.done ? 'done' : 'pick', e = R ? R.end : T.end, all = lzMods(e).map(m => ({ m, x: lzState(m) }));
   const pool = ph === 'run' ? R.ids.map(id => all.find(r => r.m.id === id)).filter(Boolean) : ph === 'done' ? T.done.map(id => all.find(r => r.m.id === id)).filter(Boolean) : all.filter(r => lzCan(r.x));
-  const need = pool.filter(r => r.x.left > 0), rows = ph === 'pick' && T.only === 'need' ? need : pool;
+  const need = pool.filter(r => lzNeed(r.x)), rows = ph === 'pick' && T.only === 'need' ? need : pool;
   return { ph, e, pool, need, rows, on: rows.filter(r => T.on.has(r.m.id) && (ph !== 'pick' || lzCount(r.x))) };
 }
 /** 要送去翻译几条。都译好了就是重译：自己改过的、社区汉化里有的不动 */
 const lzCount = x => x.left || Math.max(0, x.n - x.fixed);
 function lzPickHtml() {
   const T = LZ.T, R = LZ.run, { ph, e, pool, need, rows, on } = lzTView(), E = sideLabel(e), tot = on.reduce((n, r) => n + lzCount(r.x), 0), req = on.reduce((n, r) => n + Math.max(1, Math.ceil(lzCount(r.x) / LZ_BATCH)), 0);
+  const unseen = r => r.x.st !== 'self' && !lzMain(r.m).find, un = on.filter(unseen);
   const [t, sub] = ph === 'run' ? ['正在翻译', '可以关掉这个窗口，翻译会继续。'] : ph === 'done' ? ['译好了，还没有安装', `先查看内容，确认没问题再装到${E}。`] : ['用 AI 翻译模组设置', '只发送设置的名称、说明和选项，不发送你设的数值。译文先存在管理器里，不动游戏目录。'];
   const all = on.length > 0 && on.length === rows.filter(r => ph !== 'pick' || lzCount(r.x)).length;
   const line = ({ m, x }) => {
     const got = R?.got[m.id], cur = ph === 'run' && R.cur === m.id && got !== 'ok', k = Math.min(got || 0, R?.tot[m.id] || 0);
-    const right = ph === 'pick' ? `<span class="dim">${!x.done ? '没有中文' : x.left ? (x.fresh ? `补译 ${x.left} 条新内容` : `补译 ${x.left} 条`) : !lzCount(x) ? '都是社区汉化或自己改过的，不用重译' : '已有译文，会重新翻译，自己改过的保留'}</span>`
+    const right = ph === 'pick' ? `<span class="dim">${x.st === 'self' ? '自带中文，按 F12 还是英文时再译' : x.st === 'part' ? '一部分是中文，只译剩下的' : !x.done ? '没有中文' : x.left ? (x.fresh ? `补译 ${x.left} 条新内容` : `补译 ${x.left} 条`) : !lzCount(x) ? '都是社区汉化或自己改过的，不用重译' : '已有译文，会重新翻译，自己改过的保留'}</span>`
       : cur ? `<span class="bar" style="width:120px"><i style="width:${Math.round(k / Math.max(1, R.tot[m.id]) * 100)}%"></i></span>` : ph === 'run' && got !== 'ok' ? '<span class="dim">排队中</span>'
       : `${x.left ? `<span class="flag">${ic('warn')}${x.left} 条没译好</span>` : `<span class="good">${ic('chk')}译好了</span>`}<button type="button" class="btn sm" data-act="lz-view" data-id="${esc(m.id)}">查看内容</button>`;
-    return `<div class="lzr" data-key="${esc(m.id)}"><label>${ph === 'run' ? '' : tick(T.on.has(m.id) && (ph !== 'pick' || lzCount(x) > 0), 'lz-tk', ` data-id="${esc(m.id)}"`, '选择 ' + m.name, { dis: ph === 'pick' && !lzCount(x) })}<b title="${esc(m.name)}">${esc(m.name)}</b><span class="num dim">${esc(m.version)}</span></label><span class="num dim">${ph === 'pick' ? `${lzCount(x)} 条` : cur ? `${k} / ${R.tot[m.id]}` : `${x.done} / ${x.n}`}</span><span class="us">${right}</span></div>`;
+    return `<div class="lzr" data-key="${esc(m.id)}"><label>${ph === 'run' ? '' : tick(T.on.has(m.id) && (ph !== 'pick' || lzCount(x) > 0), 'lz-tk', ` data-id="${esc(m.id)}"`, '选择 ' + m.name, { dis: ph === 'pick' && !lzCount(x) })}<b title="${esc(m.name)}">${esc(m.name)}</b><span class="num dim">${esc(m.version)}</span></label><span class="num dim">${ph === 'pick' ? `${lzCount(x)} 条` : cur ? `${k} / ${R.tot[m.id]}` : `${x.got} / ${x.tot}`}</span><span class="us">${right}</span></div>`;
   };
   const foot = ph === 'run' ? `${R.stop ? '正在停止' : `${R.n} / ${R.ids.length} 个模组`}` : ph === 'done' ? `已选 ${on.length} 个` : on.length ? `${on.length} 个模组，${tot} 条，约 ${req} 次请求，按服务商的价格计费` : '没有选择';
   const btns = ph === 'pick' ? `<button type="button" class="btn" data-act="dlg-x">取消</button><button type="button" class="btn pri" data-act="lz-go" data-af${attr('disabled', !on.length || !aiReady())}>${ic('spark')}开始翻译</button>`
@@ -457,6 +481,7 @@ function lzPickHtml() {
     : `<button type="button" class="btn" data-act="dlg-x">以后再装</button><button type="button" class="btn pri" data-act="lz-t-ins" data-af${attr('disabled', !on.length || !!LZ.busy)}>${hold(on.length ? `安装 ${on.length} 个到${E}` : `安装到${E}`, [`安装 ${rows.length} 个到${E}`])}</button>`;
   return `${dlgHead(t, sub)}<div class="db" style="gap:12px">
   ${ph === 'pick' ? `<div class="row">${seg([['need', '要翻译的', need.length], ['all', '全部', pool.length]], T.only, 'lz-only')}<span class="dim push">使用 ${esc(lzModel() || '（没有模型）')} <button type="button" class="lnk" data-act="lz-ai">更改</button></span></div>` : ''}
+  ${ph === 'pick' && !T.err && rows.some(unseen) ? `<div class="note info">${ic('search')}<div>${un.length ? `有 <span class="num">${un.length}</span> 个还没查过有没有现成的中文。` : '选中的都查过有没有现成的中文了。'}</div><button type="button" class="btn sm" data-act="lz-t-find"${attr('disabled', !un.length || !!LZ.look)}>先查一下</button></div>` : ''}
   ${T.err ? `<div class="note bad" role="alert">${ic('warn')}<div><b>没有全部完成</b><p>${esc(T.err)}。译好的已经存下，可以稍后再补译。</p></div></div>` : ''}
   <div class="pan lzl">${rows.length ? `<div class="lzh">${ph === 'run' ? '<span>模组</span>' : `<label class="lbl">${tick(all, 'lz-tka', '', '全选', { mixed: !all && on.length > 0 })}模组</label>`}</div>${rows.map(line).join('')}` : `<div class="empty"><b>${ph === 'pick' && T.only === 'need' && pool.length ? '都已经有中文了' : '没有可以翻译的模组'}</b>${pool.length ? '<p>想重新翻译，可以切换到「全部」。</p>' : ''}</div>`}</div></div>
   <footer class="df"><span class="row dim" role="status" style="gap:8px">${ph === 'run' ? '<span class="spin"></span>' : ''}${foot}</span><span class="end">${btns}</span></footer>`;
@@ -466,6 +491,7 @@ on('lz-only', el => { LZ.T.only = el.dataset.v; soft('dlg'); rerender('loc'); })
 on('lz-tk', el => { el.checked ? LZ.T.on.add(el.dataset.id) : LZ.T.on.delete(el.dataset.id); rerender('loc'); });
 on('lz-tka', el => { for (const { m } of lzTView().rows) el.checked ? LZ.T.on.add(m.id) : LZ.T.on.delete(m.id); rerender('loc'); });
 on('lz-go', () => { const { on: list, e } = lzTView(); if (!list.length) return; LZ.T.err = ''; soft('dlg'); lzRun(list.map(r => r.m.id), e).catch(x => log('AI 汉化失败：' + x.message, 'err')); });
+on('lz-t-find', () => { const { on: list, e } = lzTView(), ids = list.filter(r => r.x.st !== 'self' && !lzMain(r.m).find).map(r => r.m.id); if (ids.length) lzFind(ids, e); });
 on('lz-stop', () => lzStop());
 on('lz-t-ins', () => { const { on: list, e } = lzTView(); closeDlg(LZ.T.d); lzInstall(list.map(r => r.m.id), e); });
 on('lz-ai', () => { while (topDlg()) if (!closeDlg()) break; go('set'); setTimeout(() => ACT['set-toc']({ dataset: { v: 'ai' } }), 80); });
@@ -492,14 +518,14 @@ async function lzRead(V) {
   rerender('loc');
 }
 function lzViewHtml() {
-  const V = LZ.V, m = lzMod(V.id, V.end), x = m && lzState(m), E = sideLabel(V.end), rows = V.rows || [], many = new Set(rows.map(r => r.guid)).size > 1, self = x?.st === 'self';
-  const top = r => r.by === 'pack' || r.by === 'game', edit = r => !self && !top(r), grp = r => r.guid + '|' + (r.kind === 'opt' ? '\u0001' : r.cat);
+  const V = LZ.V, m = lzMod(V.id, V.end), x = m && lzState(m), E = sideLabel(V.end), rows = V.rows || [], many = new Set(rows.map(r => r.guid)).size > 1, self = x?.st === 'self', file = self && x.own === 'file';
+  const top = r => r.by === 'pack' || r.by === 'game', edit = r => !self && !top(r) && !(r.own && !r.need), grp = r => r.guid + '|' + (r.kind === 'opt' ? '\u0001' : r.cat);
   const groups = new Map();
   for (const r of rows) { const g = grp(r); if (!groups.has(g)) groups.set(g, { g, head: null, name: r.kind === 'opt' ? '选项' : r.cat, part: r.part, opt: r.kind === 'opt', rows: [] }); if (r.kind === 'cat') groups.get(g).head = r; else groups.get(g).rows.push(r); }
   const q = V.q.trim().toLowerCase(), hit = r => (!q || [r.a, r.z, r.da, r.dz].some(t => t.toLowerCase().includes(q))) && (V.f === 'all' || (V.f === 'no' ? !r.ok : r.by === 'me'));
-  const tag = r => r.by === 'me' ? ' <span class="zh">自己改的</span>' : !self && top(r) ? ` <span class="zh">${LZ_BY[r.by]}</span>` : '';
+  const tag = r => r.by === 'me' ? ' <span class="zh">自己改的</span>' : !self && top(r) ? ` <span class="zh">${LZ_BY[r.by]}</span>` : r.own && !r.by && x?.own !== 'cfg' ? ' <span class="zh">自带</span>' : '';
   const right = (r, head) => V.ed === r.k ? `<div class="lze"><input type="text" class="fld" data-bind="LZ.V.v" data-enter="lz-save" aria-label="${esc(r.a)} 的译文" placeholder="留空就显示原文" value="${esc(V.v)}"${attr('disabled', V.busy)}>${r.da ? `<textarea class="fld" rows="2" data-bind="LZ.V.dv" aria-label="${esc(r.a)} 的说明译文" placeholder="说明的译文"${attr('disabled', V.busy)}>${esc(V.dv)}</textarea>` : ''}<span class="row" style="gap:6px"><button type="button" class="btn sm pri" data-act="lz-save"${attr('disabled', V.busy)}>保存</button><button type="button" class="btn sm gho" data-act="lz-no">取消</button></span></div>`
-    : `<div>${r.z || (r.ok && !r.need) || (r.dz && r.need && !lzForeign(r.a)) ? `<span>${esc(r.z || r.a)}</span>${tag(r)}` : `<span class="dim">没有译文</span>${r.dz ? tag(r) : ''}`}${head || !r.da ? '' : r.dz ? `<small>${esc(r.dz)}</small>` : lzForeign(r.da) ? (r.z ? '<small>说明没有译文</small>' : '') : `<small>${esc(r.da)}</small>`}</div>${edit(r) ? `<button type="button" class="icb bare" data-act="lz-ed" data-k="${esc(r.k)}" aria-label="修改「${esc(r.a)}」的译文" title="修改译文">${ic('pen')}</button>` : ''}`;
+    : `<div>${r.z || (r.ok && !r.need) || (r.own && !lzForeign(r.a)) || (r.dz && r.need && !lzForeign(r.a)) ? `<span>${esc(r.z || r.a)}</span>${tag(r)}` : `<span class="dim">没有译文</span>${r.dz ? tag(r) : ''}`}${head || !r.da ? '' : r.dz ? `<small>${esc(r.dz)}</small>` : lzForeign(r.da) ? (r.z || r.own ? '<small>说明没有译文</small>' : '') : `<small>${esc(r.da)}</small>`}</div>${edit(r) ? `<button type="button" class="icb bare" data-act="lz-ed" data-k="${esc(r.k)}" aria-label="修改「${esc(r.a)}」的译文" title="修改译文">${ic('pen')}</button>` : ''}`;
   let shown = '';
   for (const g of groups.values()) {
     if (V.c && V.c !== g.g) continue;
@@ -509,11 +535,11 @@ function lzViewHtml() {
     shown += `<section class="lzg" data-key="${esc(g.g)}"><div class="lzi hd"><div><b>${esc(g.name)}</b>${note}</div><div class="lzz">${g.opt || !g.head ? '<div><span class="dim">下拉框里的文字</span></div>' : right(g.head, true)}</div></div>${kids.map(r => `<div class="lzi" data-key="${esc(r.k)}"><div><span>${esc(r.a)}</span>${r.da ? `<small>${esc(r.da)}</small>` : r.kind === 'opt' ? `<small>${esc(r.cat)}</small>` : ''}</div><div class="lzz">${right(r)}</div></div>`).join('')}</section>`;
   }
   const nNo = rows.filter(r => !r.ok).length, nMe = rows.filter(r => r.by === 'me').length, pack = x?.by.some(b => b === 'pack' || b === 'game');
-  const sub = self ? '这个模组自带中文，不用翻译。' : pack ? '里面有社区汉化或在游戏里改过的，要改这些，请在游戏的 F12 界面里改。' : x?.done ? '安装前先看一遍，不合适的可以直接改。' : '还没有译文，可以自己填写，也可以让 AI 翻译。';
+  const sub = file ? '这里是设置文件里的原文，中文在模组自己的语言文件里。' : self ? '这个模组自带中文，不用翻译。' : x?.st === 'part' ? '标着「自带」的本来就是中文，只需要译剩下的。' : pack ? '里面有社区汉化或在游戏里改过的，要改这些，请在游戏的 F12 界面里改。' : x?.done ? '安装前先看一遍，不合适的可以直接改。' : '还没有译文，可以自己填写，也可以让 AI 翻译。';
   const newer = x && (!x.at || x.dirty), insT = !x?.at ? `安装到${E}` : newer ? `更新到${E}` : `已装到${E}`;
   return `${dlgHead(`${m?.name || ''} 的汉化内容`, sub)}<div class="db" style="gap:12px"><div class="row">${srch('LZ.V.q', '搜索原文或译文', '搜索内容', V.q)}${sel('LZ.V.c', [['', '全部分类'], ...[...groups.values()].map(g => [g.g, many ? `${g.name}（${g.part}）` : g.name])], V.c, '按分类查看', '', 150)}<div class="push">${seg([['all', '全部', rows.length], ['no', '没有译文', nNo], ['me', '自己改的', nMe]], V.f, 'lz-vf', '', rows.length)}</div></div>
   <div class="pan lzl" data-key="list"><div class="lzh two"><span>原文</span><span>中文</span></div>${shown || `<div class="empty">${!V.rows ? '<span class="spin dim"></span><p>正在读取内容</p>' : V.err ? `<b>读取失败</b><p>${esc(V.err)}</p>` : `<b>${esc(q ? `没有找到「${V.q.trim()}」` : V.f === 'no' ? '全部译好了' : V.f === 'me' ? '还没有改过译文' : '没有内容')}</b>`}</div>`}</div></div>
-  <footer class="df"><span class="row" style="gap:6px 14px"><span class="dim">${!x ? '' : self ? `${rows.length} 条` : `已译 ${x.done} / ${x.n} 条`}</span>${x && !self && x.some > 0 && x.left > 0 ? `<span class="warn">${x.left} 条会显示原文</span>` : ''}</span><span class="end">${V.back ? '<button type="button" class="btn" data-act="dlg-x" data-af>返回</button>' : `<button type="button" class="btn" data-act="dlg-x">关闭</button>${aiReady() && x?.left > 0 && !self && !LZ.run ? `<button type="button" class="btn" data-act="lz-fix">${ic('spark')}${x.done ? `补译 ${x.left} 条` : 'AI 翻译…'}</button>` : ''}${self ? '' : `<button type="button" class="btn pri" data-act="lz-v-ins"${attr('disabled', !x?.some || !newer || !!LZ.busy)}>${insT}</button>`}`}</span></footer>`;
+  <footer class="df"><span class="row" style="gap:6px 14px"><span class="dim">${!x ? '' : self ? `${rows.length} 条` : `${x.st === 'part' ? '已有中文' : '已译'} ${x.got} / ${x.tot} 条`}</span>${x && !self && (x.some > 0 || x.st === 'part') && x.left > 0 ? `<span class="warn">${x.left} 条会显示原文</span>` : ''}</span><span class="end">${V.back ? '<button type="button" class="btn" data-act="dlg-x" data-af>返回</button>' : `<button type="button" class="btn" data-act="dlg-x">关闭</button>${aiReady() && x?.left > 0 && !self && !LZ.run ? `<button type="button" class="btn" data-act="lz-fix">${ic('spark')}${x.st === 'part' ? `翻译剩下的 ${x.left} 条…` : x.done ? `补译 ${x.left} 条` : 'AI 翻译…'}</button>` : ''}${self ? '' : `<button type="button" class="btn pri" data-act="lz-v-ins"${attr('disabled', !x?.some || !newer || !!LZ.busy)}>${insT}</button>`}`}</span></footer>`;
 }
 const lzFocus = q => requestAnimationFrame(() => { const e = LZ.V && $(q, LZ.V.d.box); if (e) { e.focus({ preventScroll: true }); e.select?.(); } });
 /** 收起输入框，焦点回到那一条的修改按钮 */
@@ -536,15 +562,15 @@ on('lz-save', async () => {
 });
 on('lz-fix', () => { const id = LZ.V.id; closeDlg(LZ.V.d); lzPick([id]); });
 on('lz-v-ins', () => { const { id, end } = LZ.V; closeDlg(LZ.V.d); lzInstall([id], end); });
-/** 两个窗口都在 rerender('loc') 时重画，切换时才能和页面一样交叉淡化 */
-R.loc = () => { for (const x of [LZ.T, LZ.V]) if (x?.d) drawDlg(x.d); };
+/** 几个窗口都在 rerender('loc') 时重画，切换时才能和页面一样交叉淡化 */
+R.loc = () => { for (const x of [LZ.T, LZ.V, LZ.S, LZ.M]) if (x?.d) drawDlg(x.d); };
 on('lz-help', () => openDlg({
-  render: () => `${dlgHead('模组汉化怎么用')}<div class="db"><ol class="lzo"><li><b>装好 F12 中文插件</b><p>在游戏里按 F12 会打开模组设置界面，由这个插件显示中文。SPT 自带的英文版不用卸载。</p><span class="mono dim">BepInEx\\plugins\\ConfigurationManager.zh-cn.dll</span></li><li><b>进一次游戏</b><p>到主菜单就行。每个模组会生成自己的设置文件，原文从这里读取。</p><span class="mono dim">BepInEx\\config\\模组标识.cfg</span></li><li><b>让 AI 翻译，或者自己填写</b><p>只发送设置的名称、说明和选项，不发送你设的数值。译文先存在管理器里。</p></li><li><b>看过内容再安装</b><p>写成汉化文件后，插件会自动读取，游戏开着也能装。</p><span class="mono dim">BepInEx\\plugins\\zh-cn\\translations\\模组标识_API.jsonc</span></li></ol>
-  <ul class="tips"><li>同一条有几份译文时，先用游戏里改过的，再用社区汉化，最后才用 AI 译文。</li><li>这里翻译的是模组的设置界面。任务、物品和界面文字在「添加汉化」里安装。</li></ul></div><footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x" data-af>知道了</button></span></footer>`,
+  render: () => `${dlgHead('模组汉化怎么用')}<div class="db"><ol class="lzo"><li><b>装好 F12 中文插件</b><p>在游戏里按 F12 会打开模组设置界面，由这个插件显示中文。SPT 自带的英文版不用卸载。</p><span class="mono dim">BepInEx\\plugins\\ConfigurationManager.zh-cn.dll</span></li><li><b>进一次游戏</b><p>到主菜单就行。每个模组会生成自己的设置文件，原文从这里读取。</p><span class="mono dim">BepInEx\\config\\模组标识.cfg</span></li><li><b>先看有没有现成的中文</b><p>有的模组自带中文，有的有人做过汉化。查到的可以直接用，也可以自己导入压缩包或 JSON。</p></li><li><b>没有就让 AI 翻译，或者自己填写</b><p>只发送设置的名称、说明和选项，不发送你设的数值。译文先存在管理器里。</p></li><li><b>看过内容再安装</b><p>写成汉化文件后，插件会自动读取，游戏开着也能装。</p><span class="mono dim">BepInEx\\plugins\\zh-cn\\translations\\模组标识_API.jsonc</span></li></ol>
+  <ul class="tips"><li>同一条有几份译文时，先用游戏里改过的，再用社区汉化，最后才用 AI 译文。</li><li>有的模组把文字写在程序里，比如 SAIN 按 F6 打开的窗口。AI 译不了这些，要装社区做的汉化。</li><li>这里翻译的是模组的设置界面。任务、物品和界面文字在「添加汉化」里安装。</li></ul></div><footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x" data-af>知道了</button></span></footer>`,
 }));
 
 // ---------------- 模组汉化页 ----------------
-const LZ_G = { no: x => !x.at && /none|cfg|run/.test(x.st), wait: x => /draft|dirty/.test(x.st), on: x => /^(on|off|self|new|dirty)$/.test(x.st), nw: x => x.st === 'new' };
+const LZ_G = { no: x => !x.at && /none|part|cfg|run/.test(x.st), wait: x => /draft|dirty/.test(x.st), on: x => /^(on|off|self|new|dirty)$/.test(x.st), nw: x => x.st === 'new' };
 function lzRows() {
   const all = lzMods().map(m => ({ m, x: lzState(m) })), q = LZ.q.trim().toLowerCase();
   const hit = ({ m }) => { const tags = m.it ? tagsOf(m.it) : []; return (!q || [m.name, m.author, ...m.parts.flatMap(p => [p.guid, p.key, p.name]), ...tags.map(t => t.name)].some(t => t && String(t).toLowerCase().includes(q))) && (!LZ.tag || (LZ.tag === '-' ? !tags.length : tags.some(t => t.id === LZ.tag))); };
@@ -564,7 +590,7 @@ function lzCell({ m, x }, e, ai) {
   const id = ` data-id="${esc(m.id)}"`;
   if (x.at && x.st !== 'run') { const v = lzOn(m, x), off = lzFront(e).state === 'off'; return sw(String(v), 'lz-sw', `在${sideLabel(e)}启用 ${m.name} 的汉化`, id, { wait: LZ.flip?.has(m.id), dis: off || !!LZ.busy, title: off ? 'F12 中文插件已关闭，先开启它' : v ? '点一下停用，游戏里显示原文' : '点一下启用' }); }
   if (x.st === 'draft') return `<button type="button" class="btn xs" data-act="lz-ins"${id} title="安装到${sideLabel(e)}"${attr('disabled', !!LZ.busy)}>安装</button>`;
-  if (x.st === 'none') return `<button type="button" class="btn xs" data-act="${ai ? 'lz-pick' : 'lz-view'}"${id} title="${ai ? '让 AI 翻译这个模组的设置' : '自己填写译文'}"${attr('disabled', !!LZ.run)}>${ai ? '翻译' : '填写'}</button>`;
+  if (/none|part/.test(x.st)) return `<button type="button" class="btn xs" data-act="${ai ? 'lz-pick' : 'lz-view'}"${id} title="${x.st === 'part' ? `还有 ${x.left} 条是英文` : ai ? '让 AI 翻译这个模组的设置' : '自己填写译文'}"${attr('disabled', !!LZ.run)}>${ai ? '翻译' : '填写'}</button>`;
   return '<span class="dim">—</span>';
 }
 function lzStatus(x) {
@@ -576,7 +602,7 @@ function lzPage() {
   if (!hasMain()) return '<div class="view"><div class="empty" style="padding-top:110px"><b>还没有设置主端</b><p>设置好装有 SPT 的游戏目录后，这里会列出能汉化的模组。</p><button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button></div></div>';
   if (!rows.some(r => r.m.id === LZ.sel)) LZ.sel = rows[0]?.m.id || '';
   for (const id of LZ.ck) if (!all.some(r => r.m.id === id)) LZ.ck.delete(id);
-  const cnt = x => x.st === 'cfg' ? '—' : x.st === 'self' ? `${x.all} 条` : `${x.st === 'run' && x.run > 0 ? Math.min(x.n, x.done + x.run) : x.done} / ${x.n}`;
+  const cnt = x => !x.tot || (x.st === 'self' && x.own === 'file') ? '—' : `${x.st === 'run' && x.run > 0 ? Math.min(x.tot, x.got + x.run) : x.got} / ${x.tot}`;
   const html = rows.map(r => { const { m, x } = r; return `<tr class="${m.id === LZ.sel ? 'cur' : ''}" data-key="${esc(m.id)}" data-act="lz-sel" data-id="${esc(m.id)}"><td>${tick(LZ.ck.has(m.id), 'lz-ck', ` data-id="${esc(m.id)}"`, '选择 ' + m.name)}</td><th scope="row"><span class="nm"><button type="button" class="tn" title="${esc(m.name)}" data-act="lz-sel" data-id="${esc(m.id)}">${esc(m.name)}</button><span class="num">${esc(m.version)}</span>${m.it ? tagChips(m.it) : ''}</span></th><td class="num dim w">${cnt(x)}</td><td>${lzStatus(x)}</td><td class="c">${lzCell(r, e, ai)}</td></tr>`; }).join('');
   const ck = all.filter(r => LZ.ck.has(r.m.id)), ins = ck.filter(r => r.x.at), can = ck.filter(r => /draft|dirty/.test(r.x.st) || (r.x.st === 'new' && r.x.dirty)), tr = ck.filter(r => lzCan(r.x)), flipOn = ins.length > 0 && ins.every(r => !r.x.at.on);
   const allOn = rows.length > 0 && rows.every(r => LZ.ck.has(r.m.id)), n = k => base.filter(r => LZ_G[k](r.x)).length, q = LZ.q.trim();
@@ -585,28 +611,29 @@ function lzPage() {
     : `<div class="empty"><b>${esc(!all.length ? `${E}还没有带设置界面的模组` : q ? `没有找到「${q}」` : '没有符合条件的模组')}</b>${all.length ? '<button type="button" class="btn sm" data-act="lz-reset">清除筛选</button>' : '<p>只有客户端模组才有 F12 设置界面。</p><button type="button" class="btn sm" data-act="go" data-go="mods">去看已安装的模组</button>'}</div>`;
   return `${lzPrep(all)}<div class="split"><div class="view col">
   <div class="row mf" style="margin-bottom:14px">${srch('LZ.q', '搜索模组、作者或标签', '搜索模组', LZ.q)}${sel('LZ.tag', [['', '全部标签'], ...TG.tags.map(t => [t.id, t.name]), ['-', '没有标签']], LZ.tag, '按标签筛选', '', 132)}${seg([['all', '全部', base.length], ['no', '没汉化', n('no')], ['wait', '待安装', n('wait')], ['on', '已汉化', n('on')], ['nw', '有新内容', n('nw')]], LZ.f, 'lz-f', '', Math.max(10, all.length, D.unified.length))}</div>
-  <div class="pan tw" data-blend="list"><table class="t fx mods pick lzt"><thead><tr><th scope="col" class="w-ck">${tick(allOn, 'lz-cka', '', '全选当前列表', { mixed: !allOn && rows.some(r => LZ.ck.has(r.m.id)) })}</th><th scope="col">模组</th><th scope="col" class="w lz-c">译好的条数</th><th scope="col" class="lz-s">状态</th><th scope="col" class="c lz-a">启用</th></tr></thead><tbody>${html}</tbody></table>${rows.length ? '' : empty}</div>
+  <div class="pan tw" data-blend="list"><table class="t fx mods pick lzt"><thead><tr><th scope="col" class="w-ck">${tick(allOn, 'lz-cka', '', '全选当前列表', { mixed: !allOn && rows.some(r => LZ.ck.has(r.m.id)) })}</th><th scope="col">模组</th><th scope="col" class="w lz-c">中文条数</th><th scope="col" class="lz-s">状态</th><th scope="col" class="c lz-a">启用</th></tr></thead><tbody>${html}</tbody></table>${rows.length ? '' : empty}</div>
   <div class="lzf dim">${hid && all.length ? `<span>另有 <span class="num">${hid}</span> 个模组没有 F12 设置界面，没有列出。</span>` : ''}${hasFika() && e === 'headless' ? '<span>Fika 端跑的是 Headless，没有界面，一般只给主端装汉化。</span>' : ''}</div>
-  ${ck.length ? `<section class="act${LZ.actIn ? ' fx-in' : ''}" aria-label="批量操作"><b>已选 <span class="num">${ck.length}</span> 个</b><button type="button" class="lnk dim" data-act="lz-none">取消选择</button><span class="end"><button type="button" class="btn del" data-act="lz-del"${attr('disabled', !ins.length || !!LZ.busy)}>卸载…</button><button type="button" class="btn gho" data-act="lz-flip" data-to="${flipOn ? 1 : ''}"${attr('disabled', !ins.length || !!LZ.busy || lzFront(e).state === 'off')}>${flipOn ? '启用' : '停用'}</button>${ai ? `<button type="button" class="btn" data-act="lz-tr"${attr('disabled', !tr.length || !!LZ.run)}>AI 翻译…</button>` : ''}<button type="button" class="btn pri" data-act="lz-ins"${attr('disabled', !can.length || !!LZ.busy)}>${hold(can.length ? `安装 ${can.length} 个` : '安装', [`安装 ${all.length} 个`])}</button></span></section>` : ''}
+  ${ck.length ? `<section class="act${LZ.actIn ? ' fx-in' : ''}" aria-label="批量操作"><b>已选 <span class="num">${ck.length}</span> 个</b><button type="button" class="lnk dim" data-act="lz-none">取消选择</button><span class="end"><button type="button" class="btn del" data-act="lz-del"${attr('disabled', !ins.length || !!LZ.busy)}>卸载…</button><button type="button" class="btn gho" data-act="lz-flip" data-to="${flipOn ? 1 : ''}"${attr('disabled', !ins.length || !!LZ.busy || lzFront(e).state === 'off')}>${flipOn ? '启用' : '停用'}</button><button type="button" class="btn" data-act="lz-fd"${attr('disabled', !!LZ.look)}>查找中文…</button>${ai ? `<button type="button" class="btn" data-act="lz-tr"${attr('disabled', !tr.length || !!LZ.run)}>AI 翻译…</button>` : ''}<button type="button" class="btn pri" data-act="lz-ins"${attr('disabled', !can.length || !!LZ.busy)}>${hold(can.length ? `安装 ${can.length} 个` : '安装', [`安装 ${all.length} 个`])}</button></span></section>` : ''}
   </div><aside class="side" data-blend="side" aria-label="汉化详情">${lzDetail(all.find(r => r.m.id === LZ.sel), e, ai)}</aside></div>`;
 }
 /** 右侧详情：现在的情况、内容概览、文件位置 */
 function lzDetail(r, e, ai) {
   if (!r) return LZ.data[e] ? '<div class="side-in"><p class="dim">选中一个模组查看详情。</p></div>' : '';
   const { m, x } = r, E = sideLabel(e), id = ` data-id="${esc(m.id)}"`, f = lzFront(e), cf = m.parts.filter(p => p.cfg), bz = !!LZ.busy, tr = `<button type="button" class="btn sm pri" data-act="lz-pick"${id}${attr('disabled', !!LZ.run)}>补译…</button>`;
-  const count = `<b>译好 <span class="num">${x.done} / ${x.n}</span>`;
+  const count = `<b>译好 <span class="num">${x.got} / ${x.tot}</span>`, file = x.st === 'self' && x.own === 'file', langs = m.parts.flatMap(p => p.langs || []);
   let ub;
   if (x.st === 'cfg') ub = x.shut ? '<div class="ub q"><div><b>模组已关闭</b><small>开启后进一次游戏，才会生成设置文件。</small></div></div>' : '<div class="ub q"><div><b>还没有设置文件</b><small>进一次游戏到主菜单，模组就会生成自己的设置文件，之后才能翻译。</small></div><div class="row"><button type="button" class="btn sm" data-act="go" data-go="launch">去启动游戏</button></div></div>';
+  else if (file) ub = `<div class="ub q"><div><b>自带中文</b><small>${langs.length ? '模组目录里有中文语言文件，游戏语言选中文就会显示。' : esc(lzMain(m).find.text) + '。'}按 F12 看到的还是英文时，再让 AI 翻译。</small>${langs.length ? `<small class="mono">${esc(langs[0].replace(/\//g, '\\'))}</small>` : ''}</div>${ai && x.left ? `<div class="row"><button type="button" class="btn sm" data-act="lz-pick"${id}${attr('disabled', !!LZ.run)}>翻译 F12 设置…</button></div>` : ''}</div>`;
   else if (x.st === 'self') ub = '<div class="ub q"><div><b>自带中文，不用翻译</b><small>设置文件里已经是中文。</small></div></div>';
-  else if (x.st === 'none') ub = `<div class="ub q"><div><b>还没有中文</b><small><span class="num">${x.n}</span> 条，约 <span class="num">${x.chars.toLocaleString('en-US')}</span> 个字符</small></div><div class="row" style="gap:6px">${ai ? `<button type="button" class="btn pri" data-act="lz-pick"${id}${attr('disabled', !!LZ.run)}>${ic('spark')}AI 翻译…</button><button type="button" class="btn gho" data-act="lz-view"${id}>自己填写</button>` : `<button type="button" class="btn" data-act="lz-view"${id}>自己填写…</button>`}</div></div>`;
+  else if (/none|part/.test(x.st)) ub = `<div class="ub q"><div><b>${x.st === 'part' ? '一部分是中文' : x.plug ? 'F12 还是英文' : '还没有中文'}</b><small>${x.st === 'part' ? `<span class="num">${x.got}</span> 条已经是中文，还有 <span class="num">${x.left}</span> 条是英文` : `<span class="num">${x.n}</span> 条，约 <span class="num">${x.chars.toLocaleString('en-US')}</span> 个字符`}</small></div><div class="row" style="gap:6px">${ai ? `<button type="button" class="btn pri" data-act="lz-pick"${id}${attr('disabled', !!LZ.run)}>${ic('spark')}${x.st === 'part' ? `翻译剩下的 ${x.left} 条…` : 'AI 翻译…'}</button><button type="button" class="btn gho" data-act="lz-view"${id}>自己填写</button>` : `<button type="button" class="btn" data-act="lz-view"${id}>自己填写…</button>`}</div></div>`;
   else if (x.st === 'run') { const tot = LZ.run.tot[m.id] || 1, k = Math.min(tot, Math.max(0, x.run)); ub = `<div class="ub"><div class="row" role="status" style="gap:8px"><span class="spin"></span><span>${x.run < 0 ? '排队中' : `正在翻译，${k} / ${tot}`}</span></div><button type="button" class="btn sm" data-act="lz-stop"${attr('disabled', LZ.run.stop)}>停止</button><span class="bar" style="grid-column:1/-1;margin-top:10px"><i style="width:${Math.round(k / tot * 100)}%"></i></span></div>`; }
   else if (x.st === 'draft') ub = `<div class="ub"><div>${count}，还没有安装</b><small>先看一遍内容，再装到游戏里</small></div><div class="row" style="gap:6px;grid-column:1/-1;margin-top:10px"><button type="button" class="btn pri" data-act="lz-ins"${id}${attr('disabled', bz)}>${LZ.busy === 'ins' ? '<span class="spin"></span>' : ''}安装到${E}</button><button type="button" class="btn" data-act="lz-view"${id}>查看内容…</button></div></div>`;
   else { const v = lzOn(m, x), t = !v ? '已停用，游戏里显示原文' : !f.ok ? '已安装，但插件没有生效' : x.by.includes('pack') ? '正在使用社区汉化' : '已装好，按 F12 查看'; ub = `<div class="ub"><div>${count}</b><small>${t}</small></div>${sw(String(v), 'lz-sw', `在${E}启用 ${m.name} 的汉化`, id, { wait: LZ.flip?.has(m.id), dis: bz || f.state === 'off' })}${x.dirty ? `<div class="lzx"><span>译文改过，游戏里还是旧的</span><button type="button" class="btn sm pri" data-act="lz-ins"${id}${attr('disabled', bz)}>更新</button></div>` : ''}${!x.dirty && x.left ? `<div class="lzx"><span>${x.fresh ? `模组更新后多了 ${x.fresh} 条` : `${x.left} 条还没有译文`}</span>${ai ? tr : `<button type="button" class="btn sm" data-act="lz-view"${id}>填写…</button>`}</div>` : ''}</div>`; }
   const cats = cf.flatMap(p => p.cats), sum = k => cf.reduce((n, p) => n + p[k], 0), opts = sum('opts'), top = cats.slice(0, 12);
   const src = [...new Set(x.by.map(b => b === 'ai' ? `AI 翻译${cf.find(p => p.model)?.model ? '，' + cf.find(p => p.model).model : ''}` : LZ_BY[b]))].join('；'), at = cf.map(p => p.savedAt).filter(Boolean).sort().at(-1) || Math.max(0, ...cf.map(p => p.installedAt || 0));
   const paths = (list, root) => { const s = list.slice(0, 3).map(t => `<div>${esc(root + t.replace(/\//g, '\\'))}</div>`).join(''); return s + (list.length > 3 ? `<div class="dim">等 ${list.length} 个文件</div>` : ''); };
-  return `<div class="side-in" data-key="${esc(m.id)}"><div><div class="nm"><h2>${esc(m.name)}</h2><span class="num" style="font-size:15px">${esc(m.version)}</span></div><p class="dim">${esc(m.author || '作者未知')}</p>${m.it ? tagLine(m.it) : ''}</div>${ub}
-  ${cats.length ? `<div><div class="sec" style="margin-bottom:4px"><h2 style="font-size:14px">汉化内容</h2><span class="dim">设置 <span class="num">${sum('sets')}</span>${opts ? `，选项 <span class="num">${opts}</span>` : ''}</span></div><ul class="lzc">${top.map(c => `<li><span title="${esc(c.a)}">${esc(c.a)}</span>${c.z || c.ok ? `<b title="${esc(c.z || c.a)}">${esc(c.z || c.a)}</b>` : '<span class="dim">没有译文</span>'}<span class="num dim">${c.n}</span></li>`).join('')}</ul>${cats.length > top.length ? `<p class="dim" style="margin-top:6px;font-size:12.5px">还有 <span class="num">${cats.length - top.length}</span> 个分类</p>` : ''}<button type="button" class="btn" style="width:100%;margin-top:10px" data-act="lz-view"${id}>${x.done || x.st === 'self' ? '查看全部内容…' : '查看原文…'}</button></div>` : ''}
+  return `<div class="side-in" data-key="${esc(m.id)}"><div><div class="nm"><h2>${esc(m.name)}</h2><span class="num" style="font-size:15px">${esc(m.version)}</span></div><p class="dim">${esc(m.author || '作者未知')}</p>${m.it ? tagLine(m.it) : ''}</div>${ub}${lzPlugCard(m, x)}${lzFindCard(m, x, e)}
+  ${cats.length ? `<div><div class="sec" style="margin-bottom:4px"><h2 style="font-size:14px">汉化内容</h2><span class="dim">设置 <span class="num">${sum('sets')}</span>${opts ? `，选项 <span class="num">${opts}</span>` : ''}</span></div><ul class="lzc">${top.map(c => `<li><span title="${esc(c.a)}">${esc(c.a)}</span>${c.z || c.ok ? `<b title="${esc(c.z || c.a)}">${esc(c.z || c.a)}</b>` : `<span class="dim">${file ? '看语言文件' : '没有译文'}</span>`}<span class="num dim">${c.n}</span></li>`).join('')}</ul>${cats.length > top.length ? `<p class="dim" style="margin-top:6px;font-size:12.5px">还有 <span class="num">${cats.length - top.length}</span> 个分类</p>` : ''}<button type="button" class="btn" style="width:100%;margin-top:10px" data-act="lz-view"${id}>${x.got && !file ? '查看全部内容…' : '查看原文…'}</button></div>` : ''}
   <dl class="dl">${src ? `<dt>来源</dt><dd>${esc(src)}</dd><dt>时间</dt><dd class="num">${esc(fmtDate(at) || '—')}</dd>` : ''}${x.at ? `<dt>译文</dt><dd class="mono">${paths(m.parts.flatMap(p => p.files || []), '')}</dd>` : ''}<dt>原文</dt><dd class="mono">${paths(m.parts.map(p => p.guid + '.cfg'), 'config\\')}</dd></dl>
   <div class="row" style="gap:8px">${x.at && ai && !x.by.includes('pack') && x.st !== 'run' ? `<button type="button" class="btn" data-act="lz-pick"${id}${attr('disabled', !!LZ.run)}>重新翻译…</button>` : ''}${m.it ? `<button type="button" class="btn" data-act="lz-mod"${id}>在模组页查看</button>` : ''}</div>
   ${x.at && x.st !== 'run' ? `<button type="button" class="btn del" style="margin:auto 0 0 -13px;align-self:flex-start" data-act="lz-del"${id}${attr('disabled', bz)}>卸载汉化…</button>` : ''}</div>`;
@@ -635,6 +662,7 @@ on('lz-plug', () => lzPlug());
 on('lz-sw', el => { const m = lzMod(el.dataset.id); if (m) return lzToggle([m.id], !lzState(m).at?.on); });
 const lzPicked = f => lzRows().all.filter(r => LZ.ck.has(r.m.id) && f(r.x)).map(r => r.m.id);
 on('lz-flip', el => lzToggle(lzPicked(x => x.at), !!el.dataset.to));
+on('lz-fd', () => lzFind(lzPicked(() => true)));
 on('lz-tr', () => lzPick(lzPicked(lzCan)));
 on('lz-ins', el => lzInstall(el.dataset.id ? [el.dataset.id] : lzPicked(x => /draft|dirty/.test(x.st) || (x.st === 'new' && x.dirty))));
 on('lz-del', el => lzRemove(el.dataset.id ? [el.dataset.id] : lzPicked(x => x.at)));

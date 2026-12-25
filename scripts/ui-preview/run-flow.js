@@ -20,7 +20,10 @@ async function main() {
     while (next < jobs.length) {
       const [name, q] = jobs[next++];
       await c.ev(`for(const k of Object.keys(localStorage))if(k.startsWith('spt-mm.'))localStorage.removeItem(k);1`);
-      await c.load(q); await c.until(`document.readyState==='complete'&&typeof D!=='undefined'`, 8000);
+      // 旧页面本来就是加载完的，电脑忙时会被当成新页面；先做个记号，记号没了才算换过去
+      let fresh = false;
+      for (let i = 0; i < 3 && !fresh; i++) { await c.ev('window.__old=1').catch(() => 0); await c.load(q); fresh = await c.until(`!window.__old&&document.readyState==='complete'&&typeof D!=='undefined'`, 8000); }
+      if (!fresh) { lines.push(`== ${name}\n!! 页面没有打开`); continue; }
       let r; try { r = await c.ev(`await (async()=>{eval(await(await fetch('/__flow.js')).text());return T.${name}()})()`); } catch (e) { r = '!! 中断：' + e.message.split('\n')[0]; }
       lines.push(`== ${name}\n${r}`);
     }

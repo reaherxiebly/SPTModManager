@@ -20,6 +20,9 @@ fn new_ids(calls: &[Call], place: usize) -> Vec<(String, String)> {
     calls.iter().enumerate().map(|(k, c)| (c.id.clone(), id(k, &c.id))).collect()
 }
 
+/// 一次请求最多让模型搜索几次
+const MAX_SEARCHES: u32 = 6;
+
 /// 按预算思考的旧模型：把思考强度换算成 token。
 pub fn budget_of(effort: &str) -> u64 {
     match effort {
@@ -74,7 +77,8 @@ pub fn build(req: &Req) -> Value {
     }
     let cache = json!({ "type": "ephemeral" });
     // 每一步都要重发前面的全部内容，缓存能省下大部分费用。思考块上不能加缓存标记
-    if let Some(block) = messages.last_mut().and_then(|m| m["content"].as_array_mut()).and_then(|l| l.last_mut()) {
+    // 接着做没做完的搜索时，最后一条是模型自己的，要原样发回去
+    if let Some(block) = messages.last_mut().filter(|m| m["role"] == "user").and_then(|m| m["content"].as_array_mut()).and_then(|l| l.last_mut()) {
         if block["type"] != "thinking" && block["type"] != "redacted_thinking" {
             block["cache_control"] = cache.clone();
         }
@@ -92,6 +96,14 @@ pub fn build(req: &Req) -> Value {
             .iter()
             .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema() }))
             .collect();
+    }
+    if req.web {
+        // 这个版本的搜索工具所有型号都认
+        let search = json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": MAX_SEARCHES });
+        match body["tools"].as_array_mut() {
+            Some(list) => list.push(search),
+            None => body["tools"] = json!([search]),
+        }
     }
     let supports = |kind: &str| model.thinking.iter().any(|t| t == kind);
     let listed = supports("adaptive") || supports("enabled") || supports("disabled");
@@ -192,6 +204,15 @@ impl Reader for ClaudeReader {
                         emit(Event::Think { d: get("thinking").into() });
                     }
                     "signature_delta" => self.append(index, "signature", get("signature")),
+                    // 引用也是原文的一部分，接着做的时候要原样带回去
+                    "citations_delta" => {
+                        if let Some(block) = self.blocks.get_mut(index) {
+                            match block["citations"].as_array_mut() {
+                                Some(list) => list.push(delta["citation"].clone()),
+                                None => block["citations"] = json!([delta["citation"]]),
+                            }
+                        }
+                    }
                     "input_json_delta" => {
                         if let Some(partial) = self.partial.get_mut(index) {
                             partial.push_str(get("partial_json"));
@@ -230,7 +251,21 @@ impl Reader for ClaudeReader {
 
     fn finish(mut self: Box<Self>, tag: &str, _emit: Emit) -> Turn {
         let mut calls = Vec::new();
+        let (mut sources, mut searches) = (Vec::new(), 0);
         for (block, partial) in self.blocks.iter_mut().zip(&self.partial) {
+            match block["type"].as_str().unwrap_or("") {
+                "server_tool_use" if !partial.is_empty() => block["input"] = parse_args(partial),
+                // 搜索失败时这里是一个写着原因的对象，不是列表，不算搜过
+                "web_search_tool_result" => {
+                    if let Some(list) = block["content"].as_array() {
+                        searches += 1;
+                        for page in list {
+                            add_source(&mut sources, page["url"].as_str().unwrap_or(""), page["title"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
+                _ => {}
+            }
             if block["type"] == "tool_use" {
                 if !partial.is_empty() {
                     block["input"] = parse_args(partial);
@@ -248,6 +283,7 @@ impl Reader for ClaudeReader {
             _ if !calls.is_empty() => "tools",
             "max_tokens" | "model_context_window_exceeded" => "length",
             "refusal" => "refusal",
+            "pause_turn" => "pause",
             _ => "end",
         };
         Turn {
@@ -259,6 +295,8 @@ impl Reader for ClaudeReader {
             usage: Some(self.usage).filter(|u| u.input + u.output > 0),
             stop: stop.into(),
             cut: false,
+            sources,
+            searches,
         }
     }
 }

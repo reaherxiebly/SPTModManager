@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use types::{Emit, Event, Msg, Part, Reader, Req, Tool, Turn};
+pub use types::WebSource;
 
 const MAX_FIXES: usize = 8;
 const MAX_RETRIES: u32 = 2;
@@ -189,6 +190,9 @@ pub struct ChatBody {
     /// 这次用的思考强度，不传则用模型设置里的
     #[serde(default)]
     effort: Option<String>,
+    /// 让模型自己上网搜索，见 `Req::web`
+    #[serde(default)]
+    web: bool,
 }
 
 /// 一次请求的停止信号。点「停止」可能比请求登记得早（附件大时解析要一会儿），所以谁先来都行。
@@ -231,7 +235,9 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
     let tag = format!("{:?}:{}:{}", provider.format, provider.id, model.id).to_lowercase();
     // 设置变了，之前摸清的参数调整可能不再合适，所以键里带上设置的指纹
     let settings = format!("{}|{}", provider.base_url, serde_json::to_string(model)?);
-    let memo = format!("{tag}|{effort}|{}", crate::util::sha256_hex(settings.as_bytes()));
+    // 上网搜索的单独记：中转不支持搜索时会去掉工具，不能影响平常的对话
+    let web = body.web && provider.format != Format::Openai;
+    let memo = format!("{tag}|{effort}|{}{}", if web { "web|" } else { "" }, crate::util::sha256_hex(settings.as_bytes()));
 
     let mut messages = body.messages;
     prepare(&mut messages, model);
@@ -250,7 +256,7 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
 
     let started = Instant::now();
     let mut partial = Turn { stop: "cancel".into(), ..Default::default() };
-    let req = Req { model, effort, system: &system, messages: &messages, tools, tag: &tag, memo: &memo };
+    let req = Req { model, effort, system: &system, messages: &messages, tools, web, tag: &tag, memo: &memo };
     let result = {
         let mut relay = |event: Event| {
             match &event {
@@ -282,6 +288,73 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
         ),
     );
     Ok(turn)
+}
+
+/// 后端自己要问模型的一次提问，不进对话记录。
+pub struct Ask<'a> {
+    pub run_id: &'a str,
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub system: &'a str,
+    pub text: String,
+    /// 让模型上网搜索，见 `searches`
+    pub web: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Answer {
+    pub text: String,
+    pub sources: Vec<WebSource>,
+    /// 真的搜索了几次。0 表示没有搜，不能当成「搜过了，没有」
+    pub searches: u32,
+    pub cancelled: bool,
+}
+
+/// 搜索太久时服务商会先停下，最多接着做几次
+const MAX_PAUSES: usize = 4;
+
+/// 问一次，等模型说完。
+pub async fn ask(paths: &Paths, net: &NetSettings, ask: Ask<'_>) -> AppResult<Answer> {
+    let mut out = Answer::default();
+    let mut messages = vec![Msg::User { parts: vec![Part::Text { text: ask.text, hidden: false }] }];
+    for step in 0..=MAX_PAUSES {
+        let body = ChatBody {
+            run_id: ask.run_id.into(),
+            provider: ask.provider.into(),
+            model: ask.model.into(),
+            system: ask.system.into(),
+            messages: messages.clone(),
+            tools: Vec::new(),
+            effort: None,
+            web: ask.web,
+        };
+        let turn = chat(paths, net, body, &mut |_| {}).await?;
+        out.text.push_str(&turn.text);
+        out.searches += turn.searches;
+        for page in &turn.sources {
+            types::add_source(&mut out.sources, &page.url, &page.title);
+        }
+        match turn.stop.as_str() {
+            "cancel" => out.cancelled = true,
+            "pause" if step < MAX_PAUSES => {
+                messages.push(Msg::Assistant { text: turn.text, calls: Vec::new(), raw: turn.raw });
+                continue;
+            }
+            "pause" => return Err(AppError::new("搜索花的时间太长，已经停下")),
+            "refusal" => return Err(AppError::new("模型拒绝了这次查找")),
+            "length" => return Err(AppError::new("回答超过了模型的最大输出")),
+            _ if turn.cut => return Err(AppError::new("连接提前结束，结果不完整")),
+            _ => {}
+        }
+        break;
+    }
+    Ok(out)
+}
+
+/// 这个服务的接口格式有没有自带的上网搜索；服务不存在或 AI 没有启用时返回 `None`。
+pub async fn can_search(paths: &Paths, provider: &str) -> Option<bool> {
+    let config = config::load(paths).await.ok().filter(|c| c.enabled)?;
+    config.provider(provider).ok().map(|p| p.format != Format::Openai)
 }
 
 pub fn cancel(run_id: &str) {
@@ -389,7 +462,7 @@ pub async fn test(paths: &Paths, net: &NetSettings, body: &Value) -> AppResult<V
     };
     let tools = if model.tools == Some(false) { vec![] } else { vec![tool] };
     let tag = format!("test:{}", crate::util::uid());
-    let req = Req { model: &model, effort: &model.effort, system: "", messages: &messages, tools: &tools, tag: &tag, memo: &tag };
+    let req = Req { model: &model, effort: &model.effort, system: "", messages: &messages, tools: &tools, web: false, tag: &tag, memo: &tag };
     let mut notes: Vec<String> = Vec::new();
     let started = Instant::now();
     let result = run_turn(&endpoint, &req, &mut |event| {

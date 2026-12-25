@@ -81,6 +81,8 @@ pub struct Req<'a> {
     pub system: &'a str,
     pub messages: &'a [Msg],
     pub tools: &'a [Tool],
+    /// 让模型自己上网搜索。只有服务商自带搜索的格式才有，OpenAI 兼容格式没有
+    pub web: bool,
     /// 原样回放的标记，见 `Raw::tag`
     pub tag: &'a str,
     /// 参数调整的记忆键
@@ -101,6 +103,24 @@ pub struct Image {
     pub data: String,
 }
 
+/// 模型上网搜索时看到的一个网页。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WebSource {
+    pub url: String,
+    pub title: String,
+}
+
+/// 记下一个网页，同一个地址只记一次。
+pub fn add_source(list: &mut Vec<WebSource>, url: &str, title: &str) {
+    let ok = url.starts_with("https://") || url.starts_with("http://");
+    match list.iter_mut().find(|s| s.url == url) {
+        Some(old) if old.title.is_empty() => old.title = title.into(),
+        Some(_) => {}
+        None if ok => list.push(WebSource { url: url.into(), title: title.into() }),
+        None => {}
+    }
+}
+
 /// 一次请求的完整结果。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Turn {
@@ -110,10 +130,20 @@ pub struct Turn {
     pub images: Vec<Image>,
     pub raw: Option<Raw>,
     pub usage: Option<Usage>,
-    /// end / tools / length / refusal / cancel
+    /// end / tools / length / refusal / cancel / pause（搜索太久先停下，原样发回去就会接着做）
     pub stop: String,
     /// 没等到结束标记连接就断了，内容可能不完整
     pub cut: bool,
+    /// 上网搜索时看到的网页
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<WebSource>,
+    /// 真的搜索了几次。0 表示模型没有搜，不能当成「搜过了，没有」
+    #[serde(skip_serializing_if = "is_zero")]
+    pub searches: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// 服务商返回的图片。内容会直接显示在界面里，不像图片的一律不收。

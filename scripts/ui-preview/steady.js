@@ -114,6 +114,8 @@
       const q = () => document.querySelector('[data-bind="LZ.q"]'), type = v => () => { q().value = v; q().dispatchEvent(new Event('input', { bubbles: true })); };
       await each(out, '汉化 · 输入搜索', scr, [['空', type('')], ['sain', type('sain')], ['没有结果', type('zzzz')]], { skip: SIDE }); type('')(); await calm();
       lzOpen(lzMods().find(m => m.name === 'SAIN').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
+      lzFind(); await calm(); await controls(out, '查找窗口', { skip: '.lzl' }); closeDlg(); await calm();
+      lzImp(lzMods().find(m => m.name === 'SAIN').id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
       if (aiReady()) { lzPick(); await calm(); await controls(out, '翻译窗口', { skip: '.lzl' }); closeDlg(); await calm(); }
     }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作

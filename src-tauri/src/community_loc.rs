@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 static PERMITTED: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^(?:BepInEx[\\/](?:plugins|config|plugins_disabled[\\/]zh-cn)[\\/]|(?:SPT_Runtime|SPT)[\\/]user[\\/]mods[\\/]|(?:SPT_Runtime|SPT)[\\/]SPT_Data[\\/]database[\\/]locales[\\/])").unwrap()
+    Regex::new(r"(?i)^(?:BepInEx[\\/](?:plugins|config|plugins_disabled)[\\/]|(?:SPT_Runtime|SPT)[\\/]user[\\/]mods[\\/]|(?:SPT_Runtime|SPT)[\\/]SPT_Data[\\/]database[\\/]locales[\\/])").unwrap()
 });
 static INVALID_CHARS: Lazy<Regex> = Lazy::new(|| Regex::new(r#"[:*?"<>|\x00-\x1f]"#).unwrap());
 static TRAILING: Lazy<Regex> = Lazy::new(|| Regex::new(r"[. ]$").unwrap());
@@ -51,7 +51,8 @@ pub struct Plan {
     pub token: String,
     pub root: String,
     pub source: String,
-    /// 空的是社区汉化包；`mods` 装模组汉化，`mods-remove` 卸载模组汉化
+    /// 空的是社区汉化包；`mods` 装模组汉化，`mods-remove` 卸载模组汉化；
+    /// 带程序文件的：`patch` 装汉化插件，`patch-remove` 卸载它，`swap` 用汉化版替换模组本体
     pub kind: String,
     pub files: Vec<FilePlan>,
     pub created_at: i64,
@@ -240,13 +241,13 @@ impl CommunityLocalization {
         result
     }
 
-    /// 这条记录是不是模组汉化。它只动译文文件，游戏开着也能撤销。
+    /// 这条记录是不是只有译文文件的模组汉化，游戏开着也能撤销。带程序文件的不算。
     pub async fn is_mods(&self, id: &str) -> bool {
         id.len() == 32
             && id.chars().all(|c| c.is_ascii_hexdigit())
             && crate::util::read_json_safe(self.history_dir.join(format!("{id}.json")))
                 .await
-                .and_then(|r| r.get("kind").and_then(|k| k.as_str()).map(|k| k.starts_with("mods")))
+                .and_then(|r| r.get("kind").and_then(|k| k.as_str()).map(|k| k == "mods" || k == "mods-remove"))
                 .unwrap_or(false)
     }
 
@@ -384,6 +385,10 @@ impl CommunityLocalization {
                     joined
                 };
                 final_rel = final_rel.replace('\\', "/");
+                let low = final_rel.to_lowercase();
+                if low.starts_with("bepinex/plugins_disabled/") && !low.starts_with("bepinex/plugins_disabled/zh-cn/") {
+                    return Err(AppError::new("目标必须是已安装的模组或 SPT 语言目录"));
+                }
                 let dest = self.resolve(root, &final_rel)?;
                 if let Some(caps) = MOD_REL.captures(&final_rel) {
                     let mod_root = caps.get(0).unwrap().as_str().to_string();
@@ -626,48 +631,67 @@ impl CommunityLocalization {
         Ok(json!({ "records": records }))
     }
 
-    pub async fn restore(&self, root: &str, id: &str) -> AppResult<Value> {
+    /// 读出一条安装记录。`undone` 表示要已经撤销过的。
+    async fn recorded(&self, root: &str, id: &str, undone: bool) -> AppResult<Plan> {
         if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(AppError::new("无效汉化记录"));
         }
+        no_links(&self.history_dir).await?;
+        let record = crate::util::read_json_safe(self.history_dir.join(format!("{id}.json")))
+            .await
+            .ok_or_else(|| AppError::new("汉化记录不存在"))?;
+        let root_norm = crate::util::normalize_path(Path::new(root)).to_string_lossy().to_string();
+        let text = |value: &Value, field: &str| value.get(field).and_then(|v| v.as_str()).map(|s| s.to_string());
+        if text(&record, "root").as_ref() != Some(&root_norm)
+            || record.get("appliedAt").map(|v| v.is_null()).unwrap_or(true)
+            || record.get("restoredAt").map(|v| v.is_null()).unwrap_or(true) == undone
+        {
+            return Err(AppError::new("记录不属于当前目标或已恢复"));
+        }
+        let files = record.get("files").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default();
+        Ok(Plan {
+            token: id.to_string(),
+            root: root_norm,
+            source: text(&record, "source").unwrap_or_default(),
+            kind: text(&record, "kind").unwrap_or_default(),
+            files: files
+                .iter()
+                .map(|f| FilePlan {
+                    relative_path: text(f, "relativePath").unwrap_or_default(),
+                    before: text(f, "before"),
+                    before_hash: text(f, "beforeHash"),
+                    after: text(f, "after"),
+                    after_hash: text(f, "afterHash"),
+                })
+                .collect(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+        })
+    }
+
+    pub async fn restore(&self, root: &str, id: &str) -> AppResult<Value> {
         self.occupy().await?;
         let result = async {
-            no_links(&self.history_dir).await?;
-            let record_file = self.history_dir.join(format!("{id}.json"));
-            let record = crate::util::read_json_safe(&record_file)
-                .await
-                .ok_or_else(|| AppError::new("汉化记录不存在"))?;
-            let root_norm = crate::util::normalize_path(Path::new(root)).to_string_lossy().to_string();
-            if record.get("root").and_then(|v| v.as_str()) != Some(&root_norm)
-                || record.get("appliedAt").map(|v| v.is_null()).unwrap_or(true)
-                || !record.get("restoredAt").map(|v| v.is_null()).unwrap_or(true)
-            {
-                return Err(AppError::new("记录不属于当前目标或已恢复"));
+            let mut plan = self.recorded(root, id, false).await?;
+            let done = self.commit(&mut plan, true).await?;
+            if plan.kind == "patch" {
+                // 汉化插件自己的文件夹，撤销后不留空的
+                for file in plan.files.iter().filter(|f| f.before.is_none()) {
+                    crate::util::remove_empty_parents_up_to(&Path::new(root).join(&file.relative_path), Path::new(root)).await;
+                }
             }
-            let files: Vec<FilePlan> = record
-                .get("files")
-                .and_then(|v| v.as_array())
-                .map(|list| {
-                    list.iter()
-                        .map(|f| FilePlan {
-                            relative_path: f.get("relativePath").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            before: f.get("before").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                            before_hash: f.get("beforeHash").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                            after: f.get("after").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                            after_hash: f.get("afterHash").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut plan = Plan {
-                token: id.to_string(),
-                root: root_norm,
-                source: record.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                kind: record.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                files,
-                created_at: chrono::Utc::now().timestamp_millis(),
-            };
-            self.commit(&mut plan, true).await
+            Ok(done)
+        }
+        .await;
+        *self.busy.lock().await = false;
+        result
+    }
+
+    /// 撤销过的记录重新装上：撤销「换回原版」时用。文件和当时撤销后的不一样就不动。
+    pub async fn redo(&self, root: &str, id: &str) -> AppResult<Value> {
+        self.occupy().await?;
+        let result = async {
+            let mut plan = self.recorded(root, id, true).await?;
+            self.commit(&mut plan, false).await
         }
         .await;
         *self.busy.lock().await = false;

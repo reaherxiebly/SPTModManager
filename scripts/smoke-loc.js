@@ -1,5 +1,6 @@
 'use strict';
 // 在真实程序里走一遍「模组汉化」：读设置文件 → AI 翻译 → 看内容、改一条 → 连同 F12 中文插件一起安装 → 停用、启用 → 模组更新后补译 → 卸载、撤销，
+// 再走一遍「查找现成的中文」和「按模组导入」：认出写在程序里的窗口、查 GitHub 和网上、装独立插件、替换本体再换回来、导入译文，
 // 每一步都核对磁盘上的文件。界面预览用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
 //   npx tauri build --debug --no-bundle --config '{"identifier":"spt.smoke.test"}'
@@ -26,6 +27,14 @@ const KEY = 'sk-smoke-0123456789-ZZZZ', PRIVATE = 'my-private-value-42';
 function put(file, data) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); }
 /** 只有特性数据的假插件；attr 是 [GUID, 名称, 版本] */
 const dll = (attr, extra = 'ConfigEntry') => Buffer.concat([Buffer.from(`MZ....BSJB....BepInEx....BepInPlugin....UnityEngine....${extra}....`), Buffer.from([1, 0]), ...attr.map(t => Buffer.concat([Buffer.from([t.length]), Buffer.from(t)])), Buffer.alloc(18)]);
+/** 写在程序里的文字（`#US` 堆），和 mod_loc/own.rs 测试里的一样 */
+function heap(texts) {
+  const us = Buffer.concat([Buffer.from([0]), ...texts.map(t => { const b = Buffer.from(t, 'utf16le'), n = b.length + 1; return Buffer.concat([Buffer.from(n < 0x80 ? [n] : [0x80 | n >> 8, n & 0xff]), b, Buffer.from([0])]); })]);
+  const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  return Buffer.concat([Buffer.from('BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4.0\0\0\x01\0', 'latin1'), u32(36), u32(us.length), Buffer.from('#US\0'), us]);
+}
+/** 只有特性数据的插件，带上依赖和文字 */
+const plugin = (attr, dep, texts) => { const s = t => Buffer.concat([Buffer.from([Buffer.byteLength(t)]), Buffer.from(t)]); return Buffer.concat([Buffer.from('MZ....BepInPlugin....ConfigEntry....OnGUI\0GUILayout\0Window\0Toggle\0....' + (dep ? 'BepInDependency' : '')), Buffer.from([1, 0]), ...attr.map(s), Buffer.alloc(16), ...(dep ? [Buffer.from([1, 0]), s(dep), Buffer.from([1, 0, 0, 0, 0, 0])] : []), heap(texts)]); };
 /** 只存储不压缩的 zip */
 function zip(file, entries) {
   const parts = [], dir = []; let offset = 0;
@@ -85,19 +94,27 @@ const snapshot = () => files(game()).map(f => f + ':' + fs.readFileSync(f, 'lati
 
 // ---------------- 假的 GitHub 和 Forge ----------------
 function web(url) {
-  const p = new URL(url, 'http://x').pathname, repo = '/repos/volcanovvv/configurationmanager.zh-cn';
+  const p = decodeURIComponent(new URL(url, 'http://x').pathname), repo = '/repos/volcanovvv/configurationmanager.zh-cn';
   if (p.toLowerCase() === repo) return { description: '示例' };
   if (p.toLowerCase() === repo + '/releases') return [{
     tag_name: 'v2.14.2', name: '', body: 'SPT 4.1', draft: false, prerelease: false, published_at: '2026-10-20T00:00:00Z', html_url: 'https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/releases/tag/v2.14.2',
     assets: [...RUNTIMES].reverse().map(t => ({ name: asset(t), size: fs.statSync(at('downloads', asset(t))).size, digest: '', browser_download_url: `https://github.com/VolcanoVVV/ConfigurationManager.zh-cn/releases/download/v2.14.2/${asset(t)}` })),
   }];
+  // 两个演示仓库：window 在 1.1.0 加了中文，plain 一直没有
+  const [, , owner, name, what, ...rest] = p.split('/');
+  if (p.startsWith('/repos/demo/')) {
+    const rel = (v, body, day) => ({ tag_name: 'v' + v, name: '', body, draft: false, prerelease: false, published_at: `2026-10-${day}T00:00:00Z`, html_url: `https://github.com/demo/${name}/releases/tag/v${v}`, assets: [{ name: `${name}-${v}.zip`, size: 10, digest: '', browser_download_url: `https://github.com/demo/${name}/releases/download/v${v}/${name}-${v}.zip` }] });
+    if (!what) return { description: '示例' };
+    if (what === 'releases') return name === 'window' ? [rel('1.1.0', 'SPT 4.1\n- Added Chinese localization', '20'), rel('1.0.0', 'SPT 4.1\n- First release', '10')] : [rel('1.0.0', 'SPT 4.1\n- First release', '10')];
+    if (what === 'git') return { tree: [{ path: 'README.md', type: 'blob' }, ...(name === 'window' && !/v1\.0\.0/.test(rest.join('/')) ? [{ path: 'locales/zh-cn.json', type: 'blob' }] : [])] };
+  }
   if (p.startsWith('/repos/')) return null;
   if (p === '/spt/versions') return { success: true, data: [{ id: 1, version: '4.1.5' }], meta: { current_page: 1, last_page: 1 } };
   return { success: true, data: [], meta: { current_page: 1, last_page: 1 } };
 }
 
 // ---------------- 假的 AI 服务：照词表翻译，第一次故意丢掉占位符 ----------------
-const asked = [];
+const asked = [], looks = [];
 const WORDS = {
   '1. General': '1. 常规', '2. Keys': '2. 按键', Enabled: '启用面板', 'Shows the panel for {0} seconds.': '显示面板 {0} 秒。', Anchor: '面板位置', 'Where the panel goes.': '面板放在哪里。',
   'Server Token': '服务器令牌', TopLeft: '左上角', BottomRight: '右下角', 'Fade Time': '淡出时间', 'Seconds.': '单位为秒。',
@@ -107,6 +124,21 @@ function ai(req, res) {
   req.on('end', () => {
     if (!raw) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ data: [{ id: 'fake' }] })); }
     const body = JSON.parse(raw), last = body.messages.at(-1).content, q = JSON.parse(typeof last === 'string' ? last : last.find(x => x.text).text);
+    // 查找现成的中文：能上网搜索的（Claude 格式）回答搜到的网页，另外编一个没搜到过的
+    if (q.clues) {
+      looks.push({ q, tools: body.tools || [] });
+      const clues = q.clues.map(() => true), sse = list => list.map(x => `data: ${JSON.stringify(x)}\n\n`).join('');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (!body.tools) return res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ clues }) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      const url = looks.length === 3 ? 'https://example.com/made-up' : 'https://example.com/plain-zh';
+      return res.end(sse([
+        { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 's1', name: 'web_search', input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"query":"Demo Mod 汉化"}' } },
+        { type: 'content_block_start', index: 1, content_block: { type: 'web_search_tool_result', tool_use_id: 's1', content: [{ type: 'web_search_result', url: 'https://example.com/plain-zh', title: '演示汉化', encrypted_content: 'E' }] } },
+        { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: JSON.stringify({ clues, own: null, pack: { name: '演示汉化 v2', url, version: '1.0.0', date: '2026-12-07', how: 'plugin' } }) } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }]));
+    }
     asked.push(q);
     const zh = s => { const t = WORDS[s] || ''; return asked.length === 1 ? t.replace(' {0} ', '') : t; };
     const out = Object.fromEntries(Object.entries(q.items).map(([k, v]) => [k, { ...(v.name && { name: zh(v.name) }), ...(v.about && { about: zh(v.about) }) }]));
@@ -201,11 +233,103 @@ async function run(js, base) {
   const tools = await js(`const t = n => AIT.get(n), a = await t('list_mod_translations').run({}), c = await t('read_mod_translation').run({ mod: ${JSON.stringify(demo)}, query: 'fade' }), q = { mod: ${JSON.stringify(demo)}, items: [{ key: c.d.rows[0].key, zh: '淡出用时' }] }; await t('edit_mod_translation').run(q, await t('edit_mod_translation').plan(q)); const i = { action: 'install', mods: [${JSON.stringify(demo)}] }; await t('manage_mod_translations').run(i, await t('manage_mod_translations').plan(i)); return [a.s, c.s];`);
   ok('AI 助手能看、能改、能装', json(API)?.AI.ConfigEntries['[2. Keys]Fade Time'].DispName === '淡出用时', JSON.stringify(tools));
 
+  await finds(js, base, demo);
+  await imports(js);
+
   ok('设置文件和模组文件都没有动过', read(game('config', 'com.demo.mod.cfg')).includes(PRIVATE) && read(game('plugins', 'DemoMod', 'Demo.dll')).includes('com.demo.mod'));
   const errors = await js(`flushClientLogs(); await new Promise(r => setTimeout(r, 400)); return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`);
   ok('没有错误日志', !errors, errors);
   const leak = files(at('data')).filter(f => fs.readFileSync(f, 'latin1').includes(KEY));
   ok('数据目录里没有明文 Key', !leak.length, leak.join('、'));
+}
+
+// ---------------- 查找现成的中文 ----------------
+const WIN = 'WindowMod', WIN_CFG = `## Settings file was created by plugin WindowMod v1.0.0
+## Plugin GUID: com.demo.window
+
+[General]
+
+## Opens the editor window.
+# Setting type: KeyboardShortcut
+# Default value: F6
+Open Editor = F6
+
+# Setting type: Boolean
+# Default value: true
+Smart Bots = true
+`;
+const winDll = game('plugins', 'WindowMod', 'Window.dll'), lines = (n, t) => Array.from({ length: n }, (_, i) => t + ' ' + i);
+/** 汉化页里选中一个模组，右侧详情的文字 */
+const SIDE = `const side = () => $('#scr-lang .side').textContent.replace(/\\s+/g, ' '), pick = async n => { LZ.f = 'all'; LZ.q = ''; rerender('lang'); (await until(() => row(n))).click(); await until(() => $('#scr-lang .side h2').textContent === n); }, W = ${JSON.stringify(WIN)};`;
+async function finds(js, base, demo) {
+  put(winDll, plugin(['com.demo.window', WIN, '1.0.0'], '', lines(60, 'Window option number')));
+  put(game('config', 'com.demo.window.cfg'), WIN_CFG);
+  const before = snapshot();
+  const win = await js(`${SIDE} await refreshMods(); await loadLoc('main'); await until(() => row(W)); await pick(W); return { side: side(), x: lzState(lzMods('main').find(m => m.name === W)) };`);
+  ok('认出按快捷键打开的英文窗口', win.x.win === '按 F6 打开的窗口' && win.x.key && /还是英文/.test(win.side), JSON.stringify(win));
+
+  const alone = await js(`${SIDE} await pick(W); $('.side [data-act=lz-look]').click(); await until(() => !LZ.look && /没查成/.test(side())); return { side: side(), link: !!$('.side [data-act=lz-link]') };`);
+  ok('没有关联就不乱查，让用户先关联', alone.link && !looks.length && /没有关联 Forge 或 GitHub/.test(alone.side), JSON.stringify(alone));
+
+  const news = await js(`${SIDE} const it = lzMods('main').find(m => m.name === W).it; await linkItem(it, { id: 'github:demo/window#window', name: 'demo/window', file: 'window-*.zip' }, '1.0.0', false); await loadLoc('main'); await pick(W); $('.side [data-act=lz-look]').click(); await until(() => !LZ.look && /起自带中文/.test(side())); return { side: side(), find: lzMods('main').find(m => m.name === W).parts[0].find };`);
+  ok('查出新版才有中文，说清楚从哪个版本起', news.find.kind === 'new' && news.find.since === '1.1.0' && news.find.mode === 'ai' && /更新到 1\.1\.0…/.test(news.side), JSON.stringify(news.find));
+  ok('关键词找到的句子交给模型确认，没有别的信息', looks.length === 1 && !looks[0].tools.length && looks[0].q.clues.length > 0 && !JSON.stringify(looks).includes(path.basename(root)) && !JSON.stringify(looks).includes(PRIVATE), JSON.stringify(looks));
+
+  // 换成能上网搜索的模型
+  const pack = await js(`${SIDE} await post('/api/ai/provider', { name: '会搜索', format: 'claude', baseUrl: '${base}', key: '${KEY}', models: [{ id: 'web', input: ['text'] }] }).then(takeAi); await saveAi({ enabled: true, chat: { provider: AI.cfg.providers.at(-1).id, model: 'web' } });
+    const n = ${JSON.stringify(demo)}, it = lzMods('main').find(m => m.name === n).it; await linkItem(it, { id: 'github:demo/plain#plain', name: 'demo/plain', file: 'plain-*.zip' }, '1.0.0', false); await loadLoc('main'); go('lang'); await pick(n); $('.side [data-act=lz-look]').click(); const steps = await until(() => $$('.side .lzs li').length); await until(() => !LZ.look && /有社区汉化/.test(side())); return { mode: lzMode(), steps, url: $('.side [data-act=ext]').dataset.url, find: lzMods('main').find(m => m.name === n).parts[0].find };`);
+  ok('能上网的模型查到社区汉化，网页是搜索结果里的', pack.mode === 'web' && pack.steps === 4 && pack.url === 'https://example.com/plain-zh' && pack.find.title === '演示汉化 v2' && looks[1].tools.some(t => /web_search/.test(t.type)), JSON.stringify(pack));
+  const fake = await js(`${SIDE} const n = ${JSON.stringify(demo)}; await pick(n); $('.side [data-act=lz-look]').click(); await until(() => !LZ.look && /没查到/.test(side())); return lzMods('main').find(m => m.name === n).parts[0].find;`);
+  ok('模型编的网页不采用', fake.kind === 'none' && !fake.url, JSON.stringify(fake));
+  const kept = await js(`${SIDE} await loadLoc('main'); await pick(W); return side();`);
+  ok('结果存下来，重新读取还在；查找不动游戏目录', /1\.1\.0 起自带中文/.test(kept) && snapshot() === before);
+  const tool = await js(`return await AIT.get('find_mod_chinese').run({ mods: [${JSON.stringify(WIN)}] });`);
+  ok('AI 助手也能查', tool.s === '1.1.0 起自带中文' && tool.list.length === 4 && tool.d.searched_web, JSON.stringify(tool));
+}
+
+// ---------------- 按模组导入 ----------------
+async function imports(js) {
+  const zh = lines(45, '窗口里的中文第'), before = snapshot(), body = fs.readFileSync(winDll), mine = game('plugins', 'Window.ZhCN'), off = path.join(mine, 'Window.ZhCN.dll');
+  zip(at('inbox', 'Window.ZhCN-2.0.0.zip'), [['BepInEx/plugins/Window.ZhCN/Window.ZhCN.dll', plugin(['com.demo.window.zhcn', 'Window ZhCN', '2.0.0'], 'com.demo.window', zh)], ['BepInEx/plugins/Window.ZhCN/zh-cn.tsv', Buffer.from('a\t甲')], ['说明.txt', Buffer.from('说明')]]);
+  const cn = plugin(['com.demo.window', WIN, '0.9.0'], '', zh);
+  zip(at('inbox', 'WindowMod-汉化版.zip'), [['BepInEx/plugins/WindowMod/Window.dll', cn]]);
+  put(at('inbox', 'com.demo.window_Manual.jsonc'), '{\n  // 留着注释\n  "ConfigEntries": { "[General]Smart Bots": { "DispName": "更聪明的 AI" } }\n}');
+  const IMP = `${SIDE} const imp = async f => { go('lang'); LZ.tab = 'mods'; rerender('lang'); await pick(W); await until(() => !LZ.busy && !DLG.length); $('.side [data-act=lz-imp]').click(); set(await until(() => dlg('[data-bind="LZ.M.url"]')), f); (await until(() => { const b = dlg('[data-act=lz-mgo]'); return !b.disabled && b; })).click(); await until(() => LZ.M && !LZ.M.ld && (LZ.M.r || LZ.M.err)); return topDlg().box.textContent.replace(/\\s+/g, ' '); }, put = async () => { (await until(() => { const b = dlg('[data-act=lz-mput]'); return b && !b.disabled && b; })).click(); await until(() => !DLG.length && !LZ.busy, 30000); }, plug = () => lzState(lzMods('main').find(m => m.name === W)).plug, back = async t => { (await until(() => $$('#toasts .toast').find(x => x.textContent.includes(t))?.querySelector('.ta'))).click(); };`;
+
+  const seen = await js(`${IMP} const t = await imp(${JSON.stringify(at('inbox', 'Window.ZhCN-2.0.0.zip'))}); return t;`);
+  ok('认出独立的汉化插件，先不装', /独立的汉化插件，给 WindowMod 用/.test(seen) && /新增 Window\.ZhCN\.dll/.test(seen) && !/说明\.txt/.test(seen) && snapshot() === before, seen);
+  const added = await js(`${IMP} await put(); await until(() => plug()?.on); return { p: plug(), side: side() };`);
+  ok('装上插件，窗口不再提示英文', fs.existsSync(off) && read(path.join(mine, 'zh-cn.tsv')) === 'a\t甲' && /已经是中文/.test(added.side) && !/还是英文 ?文字写在程序里/.test(added.side), JSON.stringify(added));
+  await js(`${IMP} $('.side [data-act=lz-plug-sw]').click(); await until(() => !LZ.busy && plug() && !plug().on);`);
+  ok('停用只改名', !fs.existsSync(off) && fs.existsSync(off + '.disabled'));
+  await js(`${IMP} (await until(() => { const b = $('.side [data-act=lz-plug-sw]'); return !b.disabled && b; })).click(); await until(() => !LZ.busy && plug()?.on);`);
+  ok('启用再改回来', fs.existsSync(off) && !fs.existsSync(off + '.disabled'));
+  const full = snapshot();
+  await js(`${IMP} (await until(() => { const b = $('.side [data-act=lz-plug-x]'); return !b.disabled && b; })).click(); (await until(() => dlg('[data-act=dlg-ok]'))).click(); await until(() => !LZ.busy && !plug());`);
+  ok('卸载后和原来一样，空文件夹也清掉', snapshot() === before && !fs.existsSync(mine));
+  await js(`${IMP} await back('已卸载 Window ZhCN'); await until(() => plug()?.on);`);
+  ok('撤销卸载', snapshot() === full);
+  await js(`${IMP} $('[data-act=lz-tab][data-v=his]').click(); (await until(() => $$('#scr-lang tbody tr').find(r => /独立的汉化插件/.test(r.textContent))?.querySelector('[data-act=lt-undo]'))).click(); (await until(() => dlg('[data-act=dlg-ok]'))).click(); await until(() => !plug());`);
+  ok('从安装记录里撤销安装', snapshot() === before);
+
+  const warn = await js(`${IMP} const t = await imp(${JSON.stringify(at('inbox', 'WindowMod-汉化版.zip'))}); return { t, off: dlg('[data-act=lz-mput]').disabled };`);
+  ok('替换本体要先确认，版本不一致说清楚', warn.off && /会替换模组本体/.test(warn.t) && /汉化版是 0\.9\.0，已安装的是 1\.0\.0/.test(warn.t) && fs.readFileSync(winDll).equals(body), JSON.stringify(warn));
+  await js(`${IMP} dlg('[data-change=lz-mok]').click(); await put(); await until(() => plug()?.swap);`);
+  ok('换成汉化版', fs.readFileSync(winDll).equals(cn));
+  await js(`${IMP} (await until(() => { const b = $('.side [data-act=lz-plug-x]'); return b && !b.disabled && b; })).click(); (await until(() => dlg('[data-act=dlg-ok]'))).click(); await until(() => !LZ.busy && !plug());`);
+  ok('换回原版一字不差', fs.readFileSync(winDll).equals(body));
+  await js(`${IMP} await back('已换回原版'); await until(() => plug()?.swap);`);
+  ok('撤销就是再换上汉化版', fs.readFileSync(winDll).equals(cn));
+  await js(`${IMP} (await until(() => { const b = $('.side [data-act=lz-plug-x]'); return b && !b.disabled && b; })).click(); (await until(() => dlg('[data-act=dlg-ok]'))).click(); await until(() => !LZ.busy && !plug());`);
+
+  const manual = game('plugins', 'zh-cn', 'translations', 'com.demo.window_Manual.jsonc');
+  const text = await js(`${IMP} const t = await imp(${JSON.stringify(at('inbox', 'com.demo.window_Manual.jsonc'))}); await put(); await until(() => lzState(lzMods('main').find(m => m.name === W)).by.includes('pack')); return { t, side: side() };`);
+  ok('导入 F12 译文，原样保存', /对上 1 \/ 3 条，另外 2 条文件里没有/.test(text.t) && read(manual) === read(at('inbox', 'com.demo.window_Manual.jsonc')) && /正在使用社区汉化/.test(text.side), JSON.stringify(text));
+  await js(`${IMP} await back('F12 译文'); await until(() => !lzState(lzMods('main').find(m => m.name === W)).at);`);
+  ok('撤销导入', snapshot() === before);
+
+  const add = await js(`${IMP} $('[data-act=lz-tab][data-v=add]').click(); set(await until(() => $('[data-bind="LT.url"]')), ${JSON.stringify(at('inbox', 'Window.ZhCN-2.0.0.zip'))}); (await until(() => { const b = $('[data-act=lt-go]'); return !b.disabled && b; })).click(); (await until(() => $('[data-act=lt-dll]'))).click(); await until(() => LZ.M); const t = topDlg().box.textContent; closeDlg(); $('[data-act=lz-tab][data-v=mods]').click(); return t;`);
+  ok('添加汉化页也走同一个窗口，不当文本包装', /独立的汉化插件，给 WindowMod 用/.test(add) && snapshot() === before, add);
 }
 
 (async () => {

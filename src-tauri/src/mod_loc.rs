@@ -15,6 +15,14 @@
 //!
 //! 译文先存在 `<数据目录>\library\mod-loc\<GUID>.json`，两端共用；看过内容再装到某一端。
 //! 每条译文都记下当时的原文，模组更新后原文变了，这一条就重新算作没有译文。
+//!
+//! 译文不一定要靠 AI：`own` 认出模组自带的中文，`find` 查有没有现成的中文，
+//! `import` 装别人做好的汉化，`patch` 管理其中带程序文件的那些。
+
+pub mod find;
+pub mod import;
+mod own;
+pub mod patch;
 
 use crate::community_loc::{CommunityLocalization, FileChange};
 use crate::detect::{PLUGINS_DISABLED_REL, PLUGINS_REL};
@@ -58,12 +66,24 @@ pub struct Plugin {
     pub version: String,
 }
 
+/// 声明的依赖：`[BepInDependency(guid)]`，版本没写时为空。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Dep {
+    guid: String,
+    version: String,
+}
+
 #[derive(Debug, Clone, Default)]
 struct DllInfo {
     plugins: Vec<Plugin>,
+    deps: Vec<Dep>,
     /// 用到了 BepInEx 的设置，才会有 F12 界面
     config: bool,
     il2cpp: bool,
+    /// 自己画的窗口上的英文；没有自己画窗口的为空
+    phrases: Vec<String>,
+    /// 程序里有多少条文字是中文
+    han: usize,
 }
 
 fn has(bytes: &[u8], needle: &[u8]) -> bool {
@@ -114,6 +134,55 @@ fn plugins_in(bytes: &[u8]) -> Vec<Plugin> {
     out
 }
 
+/// 依赖声明有两种写法：`01 00`、标识、依赖方式（1 或 2，四个字节）、`00 00`；
+/// 或者 `01 00`、标识、版本、`00 00`。
+fn deps_in(bytes: &[u8]) -> Vec<Dep> {
+    let mut out: Vec<Dep> = Vec::new();
+    if !has(bytes, b"BepInDependency") {
+        return out;
+    }
+    for at in 0..bytes.len().saturating_sub(8) {
+        if bytes[at] != 1 || bytes[at + 1] != 0 {
+            continue;
+        }
+        let Some((guid, next)) = ser_string(bytes, at + 2) else { continue };
+        if !guid.contains('.') || !GUID.is_match(guid) || VERSION.is_match(guid) {
+            continue;
+        }
+        let flags = matches!(bytes.get(next..next + 6), Some([1 | 2, 0, 0, 0, 0, 0]));
+        let version = if flags {
+            String::new()
+        } else {
+            let Some((text, end)) = ser_string(bytes, next) else { continue };
+            let text = text.trim_start_matches(['~', '^', '>', '=', ' ']);
+            if !VERSION.is_match(text) || bytes.get(end..end + 2) != Some(&[0, 0]) {
+                continue;
+            }
+            text.to_string()
+        };
+        if !out.iter().any(|d| d.guid.eq_ignore_ascii_case(guid)) {
+            out.push(Dep { guid: guid.into(), version });
+        }
+    }
+    out
+}
+
+fn read_dll(bytes: &[u8]) -> DllInfo {
+    let mut info = DllInfo {
+        plugins: plugins_in(bytes),
+        deps: deps_in(bytes),
+        config: has(bytes, b"ConfigEntry") || has(bytes, b"ConfigFile"),
+        il2cpp: has(bytes, b"BepInEx.Unity.IL2CPP"),
+        ..DllInfo::default()
+    };
+    let (phrases, han) = own::window_texts(&own::strings_in(bytes));
+    info.han = han;
+    if [&b"OnGUI"[..], b"GUILayout", b"Window\0", b"Toggle\0"].iter().all(|name| has(bytes, name)) {
+        info.phrases = phrases;
+    }
+    info
+}
+
 type DllCache = HashMap<PathBuf, (u64, i64, Arc<DllInfo>)>;
 static DLLS: Lazy<StdMutex<DllCache>> = Lazy::new(Default::default);
 
@@ -129,11 +198,7 @@ fn dll_info(path: &Path) -> Arc<DllInfo> {
         DllInfo::default()
     } else {
         std::fs::read(path)
-            .map(|bytes| DllInfo {
-                plugins: plugins_in(&bytes),
-                config: has(&bytes, b"ConfigEntry") || has(&bytes, b"ConfigFile"),
-                il2cpp: has(&bytes, b"BepInEx.Unity.IL2CPP"),
-            })
+            .map(|bytes| read_dll(&bytes))
             .unwrap_or_default()
     };
     let info = Arc::new(info);
@@ -145,13 +210,42 @@ struct Dll {
     /// 所属组件：plugins 下的第一层文件或文件夹名，和模组页的组件同名
     key: String,
     enabled: bool,
+    /// 改名加了 `.disabled` 的，BepInEx 不加载；只有汉化插件会这样停用
+    parked: bool,
     path: PathBuf,
     info: Arc<DllInfo>,
 }
 
-/// 扫描两个插件目录。目录和里面的模组都可以是链接，跟随读取。
+/// 模组目录里的一个中文语言文件
+struct Lang {
+    /// 所属组件，和 `Dll::key` 一样
+    key: String,
+    /// 给人看的位置，从组件文件夹写起
+    rel: String,
+    path: PathBuf,
+}
+
+#[derive(Default)]
+struct Tree {
+    dlls: Vec<Dll>,
+    langs: Vec<Lang>,
+}
+
+/// 客户端组件（小写的文件夹名）→ 同一个模组的服务端文件夹。语言文件常常放在服务端那一半里。
+pub type Partners = HashMap<String, Vec<PathBuf>>;
+
 fn scan_dlls(root: &Path) -> Vec<Dll> {
-    let mut out = Vec::new();
+    scan_tree(root, &Partners::new()).dlls
+}
+
+/// 扫描两个插件目录。目录和里面的模组都可以是链接，跟随读取。
+fn scan_tree(root: &Path, partners: &Partners) -> Tree {
+    let mut out = Tree::default();
+    let langs_in = |key: &str, dir: &Path, file: &Path| {
+        let name = dir.file_name()?.to_string_lossy().to_string();
+        let rel = format!("{name}/{}", patch::slashed(&file.strip_prefix(dir).ok()?.to_string_lossy()));
+        own::lang_path(&rel).then(|| Lang { key: key.into(), rel, path: file.to_path_buf() })
+    };
     for (rel, enabled) in [(PLUGINS_REL, true), (PLUGINS_DISABLED_REL, false)] {
         let Ok(entries) = std::fs::read_dir(root.join(rel)) else { continue };
         for entry in entries.flatten() {
@@ -160,9 +254,22 @@ fn scan_dlls(root: &Path) -> Vec<Dll> {
                 continue;
             }
             for file in walkdir::WalkDir::new(entry.path()).follow_links(true).max_depth(6).into_iter().flatten() {
-                let dll = file.file_name().to_string_lossy().to_lowercase().ends_with(".dll");
-                if dll && file.file_type().is_file() {
-                    out.push(Dll { key: key.clone(), enabled, info: dll_info(file.path()), path: file.into_path() });
+                if !file.file_type().is_file() {
+                    continue;
+                }
+                let name = file.file_name().to_string_lossy().to_lowercase();
+                let parked = name.ends_with(".dll.disabled");
+                if parked || name.ends_with(".dll") {
+                    out.dlls.push(Dll { key: key.clone(), enabled, parked, info: dll_info(file.path()), path: file.into_path() });
+                } else if !key.eq_ignore_ascii_case("zh-cn") {
+                    out.langs.extend(langs_in(&key, &entry.path(), file.path()));
+                }
+            }
+            for dir in partners.get(&key.to_lowercase()).into_iter().flatten() {
+                for file in walkdir::WalkDir::new(dir).follow_links(true).max_depth(8).into_iter().flatten() {
+                    if file.file_type().is_file() {
+                        out.langs.extend(langs_in(&key, dir, file.path()));
+                    }
                 }
             }
         }
@@ -190,7 +297,7 @@ fn front_state(root: &Path, dlls: &[Dll]) -> Value {
     let il2cpp = root.join("GameAssembly.dll").exists();
     let want = if il2cpp { "IL2CPP" } else { "Mono" };
     let mut found: Vec<&Dll> =
-        dlls.iter().filter(|d| d.path.file_name().is_some_and(|n| FRONT_DLL.is_match(&n.to_string_lossy()))).collect();
+        dlls.iter().filter(|d| !d.parked && d.path.file_name().is_some_and(|n| FRONT_DLL.is_match(&n.to_string_lossy()))).collect();
     found.sort_by_key(|d| !d.enabled);
     let Some(dll) = found.first() else { return json!({ "state": "none", "want": want, "version": "", "key": "" }) };
     let version = dll.info.plugins.first().map(|p| p.version.clone()).unwrap_or_default();
@@ -214,6 +321,8 @@ struct Setting {
     key: String,
     about: String,
     kind: String,
+    /// 现在的值
+    value: String,
     values: Vec<String>,
 }
 
@@ -248,7 +357,7 @@ fn parse_cfg(text: &str, file_stem: &str) -> Cfg {
         } else if line.starts_with('[') && line.ends_with(']') {
             section = Some(line[1..line.len() - 1].trim().to_string());
             (next, about) = Default::default();
-        } else if let Some((key, _)) = line.split_once('=') {
+        } else if let Some((key, value)) = line.split_once('=') {
             let setting = std::mem::take(&mut next);
             let about = std::mem::take(&mut about).join("\n");
             if let Some(category) = section.as_ref().filter(|_| !setting.kind.is_empty()) {
@@ -256,6 +365,7 @@ fn parse_cfg(text: &str, file_stem: &str) -> Cfg {
                     category: category.clone(),
                     key: key.trim().to_string(),
                     about: about.trim().to_string(),
+                    value: value.trim().to_string(),
                     ..setting
                 });
             }
@@ -301,6 +411,11 @@ impl Item {
     /// 有英文单词、又不含汉字的才需要翻译
     fn needed(&self) -> bool {
         foreign(&self.a) || foreign(&self.da)
+    }
+
+    /// 模组自己就写了中文
+    fn chinese(&self) -> bool {
+        self.a.chars().chain(self.da.chars()).any(is_han)
     }
 }
 
@@ -706,10 +821,12 @@ fn merge_doc(old: Option<Value>, title: &str, items: &[Item], lib: &Library) -> 
 
 /// 插件另外存着一份「上次看到的原文」。模组更新后原文变了，对不上的译文会被它藏起来，
 /// 所以把这次写入的条目里过期的记录去掉，插件下次会自己补上。没有这份文件时不用管。
-fn refresh_baseline(doc: &mut Value, items: &[Item], lib: &Library) -> bool {
+///
+/// `written` 是这次写了译文的条目；`ai` 表示写的是 AI 那一层，它自己的记录也要去掉。
+fn refresh_baseline(doc: &mut Value, items: &[Item], written: &dyn Fn(&Item) -> bool, ai: bool) -> bool {
     let Some(tracking) = doc.get_mut("Tracking").and_then(Value::as_object_mut) else { return false };
     let mut sources: HashMap<String, &str> = HashMap::new();
-    for item in items.iter().filter(|i| lib.get(i).is_some()) {
+    for item in items.iter().filter(|i| written(i)) {
         match item.kind {
             Kind::Cat => {
                 for set in items.iter().filter(|x| x.kind == Kind::Set && x.cat == item.cat) {
@@ -734,12 +851,12 @@ fn refresh_baseline(doc: &mut Value, items: &[Item], lib: &Library) -> bool {
             let (name, member) = (parts.next()?, parts.next()?);
             items
                 .iter()
-                .find(|i| i.kind == Kind::Opt && i.a == member && same_type(name, &i.cat) && lib.get(i).is_some())
+                .find(|i| i.kind == Kind::Opt && i.a == member && same_type(name, &i.cat) && written(i))
                 .map(|i| i.a.as_str())
         })
     };
     let mut changed = false;
-    for part in ["AI", "Baseline", "Removed"] {
+    for part in ["AI", "Baseline", "Removed"].into_iter().filter(|p| ai || *p != "AI") {
         let Some(records) = tracking.get_mut(part).and_then(Value::as_object_mut) else { continue };
         let before = records.len();
         records.retain(|id, record| match ours(id) {
@@ -755,6 +872,19 @@ fn refresh_baseline(doc: &mut Value, items: &[Item], lib: &Library) -> bool {
     changed
 }
 
+async fn fresh_baseline(
+    zh: &Path,
+    guid: &str,
+    items: &[Item],
+    written: &(dyn Fn(&Item) -> bool + Sync),
+    ai: bool,
+) -> AppResult<Option<FileChange>> {
+    let cache = format!("cache/baselines/{guid}.translations.jsonc");
+    let Some(mut doc) = tokio::fs::read_to_string(zh.join(&cache)).await.ok().and_then(|t| parse_doc(&t)) else { return Ok(None) };
+    let changed = refresh_baseline(&mut doc, items, written, ai);
+    Ok(if changed { Some(FileChange { path: format!("{ZH_DIR}/{cache}"), after: Some(pretty(&doc)?) }) } else { None })
+}
+
 // ---------------------------------------------------------------- 一个模组的情况
 
 struct Found {
@@ -762,10 +892,15 @@ struct Found {
     key: String,
     enabled: bool,
     cfg: Option<Cfg>,
+    /// 模组目录里的中文语言文件
+    langs: Vec<String>,
+    /// 打开模组自己那个英文窗口的按键，见 `own::window_key`
+    window: String,
 }
 
 struct Scan {
     front: Value,
+    tree: Tree,
     found: Vec<Found>,
     /// 有几个组件没有 F12 设置
     plain: Vec<String>,
@@ -793,16 +928,20 @@ fn loaded_plugins(root: &Path) -> HashSet<String> {
     LOADED.captures_iter(&String::from_utf8_lossy(&text)).map(|c| c[1].to_string()).collect()
 }
 
-fn scan(root: &Path) -> Scan {
-    let dlls = scan_dlls(root);
-    let front = front_state(root, &dlls);
+fn scan(root: &Path, partners: &Partners) -> Scan {
+    let tree = scan_tree(root, partners);
+    let dlls = &tree.dlls;
+    let front = front_state(root, dlls);
     let mut cfgs = read_cfgs(root);
     let loaded = loaded_plugins(root);
     let mut found: Vec<Found> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
-    for dll in &dlls {
+    // 汉化插件旁边的译文文件是它自己的，不能算成模组自带中文
+    let patches: Vec<&Dll> = dlls.iter().filter(|d| patch::target_of(d, dlls).is_some()).collect();
+    let of_patch = |path: &Path| patches.iter().any(|p| p.path.parent() == path.parent());
+    for dll in dlls {
         let name = dll.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if name.starts_with("configurationmanager") {
+        if dll.parked || name.starts_with("configurationmanager") || patches.iter().any(|p| p.path == dll.path) {
             continue;
         }
         for plugin in &dll.info.plugins {
@@ -816,13 +955,26 @@ fn scan(root: &Path) -> Scan {
                 plain.push(dll.key.clone());
                 continue;
             }
-            found.push(Found { plugin: plugin.clone(), key: dll.key.clone(), enabled: dll.enabled, cfg });
+            let mine = tree.langs.iter().filter(|l| l.key == dll.key && !of_patch(&l.path) && own::has_chinese(&l.path));
+            let langs = mine.map(|l| l.rel.clone()).collect();
+            let window = cfg.as_ref().and_then(|c| own::window_key(&dll.info, c)).unwrap_or_default();
+            found.push(Found { plugin: plugin.clone(), key: dll.key.clone(), enabled: dll.enabled, cfg, langs, window });
         }
     }
     plain.retain(|key| !found.iter().any(|f| &f.key == key));
     plain.sort();
     plain.dedup();
-    Scan { front, found, plain }
+    Scan { front, tree, found, plain }
+}
+
+/// 设置文件里本来就是中文：英文只占零星几条
+fn is_own(items: &[Item]) -> bool {
+    !items.is_empty() && items.iter().filter(|i| i.needed()).count() * 5 <= items.len()
+}
+
+/// 一部分设置是中文，剩下的还要翻译
+fn is_part(items: &[Item]) -> bool {
+    !is_own(items) && items.iter().filter(|i| i.chinese()).count() * 10 >= items.len().max(1)
 }
 
 fn describe(found: &Found, lib: &Library, inst: &Installed) -> Value {
@@ -849,8 +1001,12 @@ fn describe(found: &Found, lib: &Library, inst: &Installed) -> Value {
         })
         .collect();
     let fields = [
-        // 英文只占零星几条的，算作自带中文
-        ("self", json!(!items.is_empty() && need.len() * 5 <= items.len())),
+        ("self", json!(is_own(&items))),
+        ("part", json!(is_part(&items))),
+        // 模组自己写的中文有几条
+        ("zh", json!(items.iter().filter(|i| i.chinese() && !i.needed()).count())),
+        ("langs", json!(found.langs)),
+        ("window", json!(found.window)),
         ("n", json!(need.len())),
         ("done", json!(count)),
         // 有译文的，哪怕只译了名称
@@ -889,9 +1045,11 @@ fn check_guid(guid: &str) -> AppResult<()> {
 // ---------------------------------------------------------------- 对外
 
 /// 某一端全部带 F12 设置的模组。
-pub async fn list(paths: &Paths, root: &str) -> AppResult<Value> {
+pub async fn list(paths: &Paths, root: &str, partners: Partners) -> AppResult<Value> {
     let root = PathBuf::from(root);
-    let scan = { let root = root.clone(); run_blocking(move || scan(&root)).await? };
+    let scan = { let root = root.clone(); run_blocking(move || scan(&root, &partners)).await? };
+    let patches = patch::saved(paths, &root).await?;
+    let finds = find::saved(paths).await?;
     let mut libs = Vec::new();
     for found in &scan.found {
         libs.push(library(paths, &found.plugin.guid).await?);
@@ -902,7 +1060,14 @@ pub async fn list(paths: &Paths, root: &str) -> AppResult<Value> {
             .found
             .iter()
             .zip(&libs)
-            .map(|(found, lib)| describe(found, lib, &installed(&zh, &found.plugin.guid)))
+            .map(|(found, lib)| {
+                let guid = &found.plugin.guid;
+                let mut item = describe(found, lib, &installed(&zh, guid));
+                let now = patch::now(&root, guid, patches.get(&guid.to_lowercase()), &scan.tree.dlls);
+                item["plug"] = now.map_or(Value::Null, |n| n.json());
+                item["find"] = finds.get(&guid.to_lowercase()).and_then(|f| f.json(&found.plugin.version)).unwrap_or(Value::Null);
+                item
+            })
             .collect();
         json!({ "front": scan.front, "items": items, "plain": scan.plain })
     })
@@ -930,6 +1095,7 @@ pub async fn content(paths: &Paths, root: &str, guid: &str) -> AppResult<Value> 
             json!({
                 "id": item.id, "kind": item.kind, "cat": item.cat, "a": item.a, "da": item.da,
                 "z": shown.z, "dz": shown.dz, "by": shown.by, "need": item.needed(), "ok": done(item, &shown),
+                "own": item.chinese(),
             })
         })
         .collect();
@@ -1035,21 +1201,9 @@ pub async fn install(paths: &Paths, community: &CommunityLocalization, root: &st
         let old = inst.docs.iter().find(|(l, _)| *l == Layer::Ai).map(|(_, doc)| doc.clone());
         let doc = merge_doc(old, target.title.trim(), &items, &lib);
         let file = &Layer::Ai.files(&target.guid)[0];
-        // 停用着的一起恢复，否则装了也不显示
-        for rel in inst.files.iter().filter(|rel| rel.ends_with(".disabled") && !inst.on) {
-            let name = rel.trim_end_matches(".disabled");
-            if name != file {
-                changes.push(FileChange { path: format!("{ZH_DIR}/{name}"), after: Some(tokio::fs::read(zh.join(rel)).await?) });
-            }
-            changes.push(FileChange { path: format!("{ZH_DIR}/{rel}"), after: None });
-        }
+        changes.extend(import::revive(&zh, &inst, file).await?);
         changes.push(FileChange { path: format!("{ZH_DIR}/{file}"), after: Some(pretty(&doc)?) });
-        let cache = format!("cache/baselines/{}.translations.jsonc", target.guid);
-        if let Some(mut doc) = tokio::fs::read_to_string(zh.join(&cache)).await.ok().and_then(|t| parse_doc(&t)) {
-            if refresh_baseline(&mut doc, &items, &lib) {
-                changes.push(FileChange { path: format!("{ZH_DIR}/{cache}"), after: Some(pretty(&doc)?) });
-            }
-        }
+        changes.extend(fresh_baseline(&zh, &target.guid, &items, &|i| lib.get(i).is_some(), true).await?);
     }
     if done == 0 {
         return Err(AppError::new("还没有可以安装的译文，先翻译或自己填写"));
@@ -1128,8 +1282,9 @@ pub async fn toggle(community: &CommunityLocalization, root: &str, guids: &[Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Project;
 
-    fn attr(guid: &str, name: &str, version: &str) -> Vec<u8> {
+    pub(super) fn attr(guid: &str, name: &str, version: &str) -> Vec<u8> {
         let mut out = vec![1, 0];
         for text in [guid, name, version] {
             out.push(text.len() as u8);
@@ -1140,11 +1295,21 @@ mod tests {
     }
 
     /// 只有特性数据的假 DLL
-    fn dll(guid: &str, name: &str, version: &str, extra: &str) -> Vec<u8> {
+    pub(super) fn dll(guid: &str, name: &str, version: &str, extra: &str) -> Vec<u8> {
         let mut out = b"MZ....BepInPlugin....ConfigEntry....".to_vec();
         out.extend(extra.as_bytes());
         out.extend(attr(guid, name, version));
         out.extend([0; 16]);
+        out
+    }
+
+    /// 依赖某个模组的插件，里面带着这些文字
+    pub(super) fn helper(guid: &str, name: &str, version: &str, dep: &str, texts: &[&str]) -> Vec<u8> {
+        let mut out = dll(guid, name, version, "BepInDependency");
+        out.extend([1, 0, dep.len() as u8]);
+        out.extend(dep.as_bytes());
+        out.extend([1, 0, 0, 0, 0, 0]);
+        out.extend(own::tests::heap(texts));
         out
     }
 
@@ -1155,15 +1320,15 @@ mod tests {
         ## 中文说明\n# Setting type: Boolean\n# Default value: true\n启用 = true\n\n\
         Old setting = 1\n";
 
-    struct World {
-        base: PathBuf,
-        root: PathBuf,
-        paths: Paths,
-        community: Arc<CommunityLocalization>,
+    pub(super) struct World {
+        pub base: PathBuf,
+        pub root: PathBuf,
+        pub paths: Paths,
+        pub community: Arc<CommunityLocalization>,
     }
 
     impl World {
-        fn new(tag: &str) -> Self {
+        pub fn new(tag: &str) -> Self {
             let base = std::env::temp_dir().join(format!("spt-modloc-{tag}-{}", crate::util::uid()));
             let root = base.join("game");
             for dir in ["BepInEx/plugins/zh-cn", "BepInEx/config"] {
@@ -1176,36 +1341,39 @@ mod tests {
             world.write("BepInEx/config/com.demo.mod.cfg", CFG);
             world
         }
-        fn write(&self, rel: &str, data: impl AsRef<[u8]>) {
+        pub fn write(&self, rel: &str, data: impl AsRef<[u8]>) {
             let path = self.root.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, data).unwrap();
         }
-        fn read(&self, rel: &str) -> Option<String> {
+        pub fn read(&self, rel: &str) -> Option<String> {
             std::fs::read_to_string(self.root.join(rel)).ok()
         }
-        fn json(&self, rel: &str) -> Value {
+        pub fn json(&self, rel: &str) -> Value {
             serde_json::from_str(&self.read(rel).unwrap()).unwrap()
         }
-        fn at(&self) -> &str {
+        pub fn at(&self) -> &str {
             self.root.to_str().unwrap()
         }
-        async fn list(&self) -> Value {
-            list(&self.paths, self.at()).await.unwrap()
+        pub fn project(&self) -> Project {
+            Project { id: "main".into(), name: "主端".into(), path: self.at().into(), kind: "main".into() }
         }
-        async fn first(&self) -> Value {
+        pub async fn list(&self) -> Value {
+            list(&self.paths, self.at(), Partners::new()).await.unwrap()
+        }
+        pub async fn first(&self) -> Value {
             self.list().await["items"][0].clone()
         }
-        async fn put(&self, by: &str, rows: &[(&str, &str, &str)]) -> u64 {
+        pub async fn put(&self, by: &str, rows: &[(&str, &str, &str)]) -> u64 {
             let rows: Vec<Translated> =
                 rows.iter().map(|(id, z, dz)| Translated { id: id.to_string(), z: z.to_string(), dz: dz.to_string() }).collect();
             save(&self.paths, self.at(), "com.demo.mod", &rows, by, "test-model").await.unwrap()["saved"].as_u64().unwrap()
         }
-        async fn install(&self) -> AppResult<Value> {
+        pub async fn install(&self) -> AppResult<Value> {
             let target = Target { guid: "com.demo.mod".into(), title: "演示模组".into() };
             install(&self.paths, &self.community, self.at(), &[target], "测试").await
         }
-        async fn row(&self, id: &str) -> Value {
+        pub async fn row(&self, id: &str) -> Value {
             let all = content(&self.paths, self.at(), "com.demo.mod").await.unwrap();
             all["items"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap()
         }
@@ -1358,11 +1526,12 @@ mod tests {
                 "setting|[1. General]Enabled|Description": { "Source": "Old text." }
             }
         } });
-        assert!(refresh_baseline(&mut doc, &items, &lib));
+        let written = |i: &Item| lib.get(i).is_some();
+        assert!(refresh_baseline(&mut doc, &items, &written, true));
         assert_eq!(doc["Tracking"]["AI"], json!({ "setting|Anchor|DispName": { "Source": "Anchor" } }));
         assert_eq!(doc["Tracking"]["Baseline"], json!({ "setting|[1. General]Enabled|DispName": { "Source": "Enabled" } }));
-        assert!(!refresh_baseline(&mut doc, &items, &lib));
-        assert!(!refresh_baseline(&mut json!({}), &items, &lib));
+        assert!(!refresh_baseline(&mut doc, &items, &written, true));
+        assert!(!refresh_baseline(&mut json!({}), &items, &written, true));
     }
 
     #[test]
@@ -1587,7 +1756,7 @@ mod tests {
         let data = std::env::temp_dir().join(format!("spt-modloc-real-{}", crate::util::uid()));
         let paths = Paths::new(data.clone(), data);
         let start = std::time::Instant::now();
-        let all = list(&paths, &root).await.unwrap();
+        let all = list(&paths, &root, Partners::new()).await.unwrap();
         let first = start.elapsed();
         let items = all["items"].as_array().unwrap();
         let sum = |key: &str| items.iter().filter_map(|i| i[key].as_u64()).sum::<u64>();
@@ -1598,12 +1767,13 @@ mod tests {
             items.len(), sum("n"), sum("sets"), all["plain"].as_array().unwrap().len(), all["front"]
         );
         let again = std::time::Instant::now();
-        list(&paths, &root).await.unwrap();
+        list(&paths, &root, Partners::new()).await.unwrap();
         println!("第二次 {:?}", again.elapsed());
         for i in items {
             println!(
-                "  {} | {} {} | cfg {} | {}/{} 条，{} 字符 | 分类 {}",
-                i["key"], i["guid"], i["version"], i["cfg"], i["done"], i["n"], i["chars"], i["cats"].as_array().map_or(0, Vec::len)
+                "  {} | {} {} | cfg {} | {}/{} 条，{} 字符 | 分类 {} | 自带 {} 部分 {}（{} 条）语言文件 {} | 窗口 {} | 插件 {}",
+                i["key"], i["guid"], i["version"], i["cfg"], i["done"], i["n"], i["chars"], i["cats"].as_array().map_or(0, Vec::len),
+                i["self"], i["part"], i["zh"], i["langs"], i["window"], i["plug"]
             );
         }
         println!("  没有设置界面：{}", all["plain"]);
