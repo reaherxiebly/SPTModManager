@@ -15,7 +15,7 @@ description: 给 SPT 模组管理器新增或修改用户能看到的功能时�
 4. 看有没有别的会话或每日打磨任务（`spt-frontend-daily-polish`，每天 22 点左右）正在改同一份原型：看 `D/design` 下文件的修改时间、`CHANGELOG.md` 顶部和 `claude/daily-polish-*` 分支。检查脚本说「在本地改过」而你没有动过，就是别人正在改：不要重新生成、不要覆盖，等它更新到画布后再开工。
 
 画布：https://claude.ai/artifact/6qa39ReDkZiBxdaDMoagZo ，slug `2f45c107-e47a-435d-860e-2704a35d5ff2`。
-原型源码在 `~/Documents/spt-design-canvas`（下称 D，可用环境变量 `SPT_DESIGN_DIR` 指到别处）。命令、模板语法、更新画布的步骤都在 `D/README.md`，动手前完整读一遍。
+原型源码在 `E:/Games/Mods/ModDesign`（仓库主目录旁边，下称 D，可用环境变量 `SPT_DESIGN_DIR` 指到别处）。命令、模板语法、更新画布的步骤都在 `D/README.md`，动手前完整读一遍。
 
 ## 1. 原型
 

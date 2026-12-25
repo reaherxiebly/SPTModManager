@@ -2,12 +2,19 @@
 //   node scripts/check-design.js              检查整张表
 //   node scripts/check-design.js "模组更新"    开工前的关卡：这个功能的画板必须已经做好并更新到画布
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
-const design = process.env.SPT_DESIGN_DIR || path.join(os.homedir(), 'Documents', 'spt-design-canvas');
+// 原型源码在仓库主目录旁边的 ModDesign。从工作树里运行时也要找到主目录，所以用 git 的公共目录来定位
+function mainRepo() {
+  try {
+    const dir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return path.dirname(dir);
+  } catch { return root; }
+}
+const design = process.env.SPT_DESIGN_DIR || path.join(mainRepo(), '..', 'ModDesign');
 const only = (process.argv[2] || '').trim();
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const list = cell => cell.split('、').map(x => x.trim()).filter(Boolean);
