@@ -63,11 +63,13 @@
     if (window.__mock.behind) { offs[id] = 'back'; rev++; return { to: other, ok: false, same: false }; }
     shelve(at(other, id), other, 'rep'); put(other, clone(at(end, id))); rev++; return { to: other, ok: true, same: false };
   }
-  const more = (id, l, running) => { if (!l) return l; const [auto, why] = judge(id, l, running); return { ...l, auto, why, detail: auto === 'ask' && asks[id]?.why === why ? asks[id].detail : undefined, undo: undo?.id === id ? undo.end : null, last: last[id] || null }; };
+  /** 只当服务器、连着别的电脑时先不自动同步，见 save_sync.rs 的 paused */
+  const paused = () => typeof farOn === 'function' && (srvOnly() || farOn());
+  const more = (id, l, running) => { if (!l) return l; let [auto, why] = judge(id, l, running); if (paused() && ['go', 'wait'].includes(auto)) auto = 'rest'; return { ...l, auto, why, detail: auto === 'ask' && asks[id]?.why === why ? asks[id].detail : undefined, undo: undo?.id === id ? undo.end : null, last: last[id] || null }; };
   const live = async () => !!((await base('procs')).groups.server || {}).running;
   /** 能自动同步的都同步好 */
   async function autoRun() {
-    const did = [], ask = [], fresh = [], was = JSON.stringify(Object.keys(asks)); if (await live()) return { busy: true, retry: true, did, asks: ask, news: fresh };
+    const did = [], ask = [], fresh = [], was = JSON.stringify(Object.keys(asks)); if (paused()) return { busy: false, retry: false, did, asks: ask, news: fresh }; if (await live()) return { busy: true, retry: true, did, asks: ask, news: fresh };
     for (const id of new Set(ends().flatMap(e => S[e].filter(s => !isBot(s)).map(s => s.id)))) {
       delete asks[id];
       for (let n = 0; n < 3; n++) {

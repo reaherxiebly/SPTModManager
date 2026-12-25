@@ -23,6 +23,7 @@
 //   T.svowner  /?svleft=1          分清谁的存档：Fika 端还没有存档，主端有没在用的
 //   T.svremote /?remote=1          上次连的是别的电脑上的服务端（加 svtwin=fork 看从本机启动前仍会问）
 //   T.svauto   /?svtwin=old        一份存档两处用：玩完自动同步、开关、正在玩、删掉的不放回来
+//   T.svrest   /?svtwin=old&far=1&nolink=1  连着别的电脑上的服务端：不自动同步，启动前不问，改回这台电脑以后接着做
 //   T.svsync   /?svtwin=old&svoff=user  自动同步关着：编号、切换查看、手动同步、换回、删除、回收站
 //   T.svlate   /?svtwin=new        正在用的那一端落后：启动前自动同步、不再使用 Fika 端之前先同步
 //   T.svfork   /?svtwin=fork       两边都单独玩过：提醒、启动前先选、另一份进回收站、各玩各的
@@ -483,6 +484,14 @@
     svremote: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('存档页说明', await w(() => /上次进游戏连的是 ?192\.168\.1\.20:6969/.test(txt('[data-key=far]'))) && txt('[data-key=far]')); go('launch'); ok('启动页说明', await w(() => /不含 192\.168\.1\.20:6969 上的进度/.test(txt('#scr-launch'))));
       if (!/svtwin/.test(location.search)) return;
       ok('启动页不提本机的', !$('.todo [data-key=sync]')); const g = syGate(); ok('从本机启动前仍会问', await w(() => /先选一份存档再启动/.test(txt(top()))) && txt(top())); inTop('[data-act=dlg-x]').click(); ok('取消就不启动', await g === false);
+    }),
+    /* ?svtwin=old&far */
+    svrest: suite(async ok => {
+      await w(() => D.state && D.unified.length); go('save'); const ends = () => txt('[data-key=ends]');
+      ok('写明先不自动同步', await w(() => /现在连的是别的电脑上的服务端，本机的存档先不自动同步/.test(ends())) && ends()); ok('仍能手动同步', !!$('[data-act=sy-open]') && $('[data-act=sy-auto]').getAttribute('aria-checked') === 'true');
+      await __mock.tick(); await loadSaves(true); ok('后台不动', /先不自动同步/.test(ends()) && !calls('saves:sync').length); ok('启动前不问', await syGate() === true && !DLG.length); go('launch'); await sleep(200); ok('启动页不提', !$('.todo [data-key=sync]'));
+      await farSet(false); go('save'); ok('改回这台电脑', await w(() => /马上自动同步到主端/.test(ends())) && ends()); await __mock.tick(); await loadSaves(true); ok('接着同步', await w(() => /两端一样/.test(ends())) && ends());
+      ok('没有错误', !LOGS.some(l => l.c === 'err') || LOGS.filter(l => l.c === 'err').map(l => l.m).join());
     }),
     /* ?svtwin=old */
     svauto: suite(async ok => {
