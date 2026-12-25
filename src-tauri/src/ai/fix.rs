@@ -48,6 +48,8 @@ impl Fix {
 
 /// Claude 基础版联网搜索的类型名
 pub const CLAUDE_SEARCH: &str = "web_search_20250305";
+/// OpenAI Responses：搜索时看到的网页要点名才会返回
+pub const SEARCH_SOURCES: &str = "web_search_call.action.sources";
 const NO_WEB: &str = "这个模型或服务不能上网搜索，已改用模组库和 GitHub 的资料";
 
 pub fn add_tool(body: &mut Value, tool: Value) {
@@ -119,6 +121,10 @@ pub fn next_fix(format: Format, body: &Value, error: &str, extra: Option<&Map<St
     };
 
     let searching = has("/tools") && body["tools"].as_array().is_some_and(|l| l.iter().any(is_search));
+    // 只是不认「返回看到的网页」这一项，搜索还能用
+    if searching && has("/include") && says(&[SEARCH_SOURCES, "'include'", "\"include\"", "include["]) {
+        return Some((Fix::Remove("/include"), ""));
+    }
     // 起名这类带搜索的请求没有别的工具，说到工具或搜索就是它的问题
     if searching && says(&["tool", "search", "grounding", "工具", "搜索", "联网"]) {
         return Some((Fix::NoWeb, NO_WEB));
@@ -332,6 +338,9 @@ pub fn apply(body: &mut Value, fix: &Fix) {
             if empty {
                 remove(body, "/tools");
             }
+            if let Some(list) = body.get_mut("include").and_then(Value::as_array_mut) {
+                list.retain(|name| name != SEARCH_SOURCES);
+            }
         }
         Fix::NoCache => {
             fn strip(value: &mut Value) {
@@ -432,6 +441,11 @@ mod tests {
         assert_eq!(fix(Format::Responses, responses.clone(), "The following tools cannot be used with reasoning.effort 'minimal': web_search."), Some(Fix::NoWeb));
         apply(&mut responses, &Fix::NoWeb);
         assert!(responses.get("tools").is_none());
+        let mut listed = json!({ "tools": [{ "type": "web_search" }], "include": ["reasoning.encrypted_content", SEARCH_SOURCES] });
+        let error = format!("Invalid value: '{SEARCH_SOURCES}'. Supported values are: 'reasoning.encrypted_content'");
+        assert_eq!(fix(Format::Responses, listed.clone(), &error), Some(Fix::Remove("/include")), "搜索还能用，只是看不到网页");
+        apply(&mut listed, &Fix::NoWeb);
+        assert_eq!(listed, json!({ "include": ["reasoning.encrypted_content"] }));
         // 没开搜索的请求不受影响
         assert_eq!(fix(Format::Responses, json!({ "tools": [{ "type": "function" }] }), "tools are not supported"), Some(Fix::NoTools));
     }

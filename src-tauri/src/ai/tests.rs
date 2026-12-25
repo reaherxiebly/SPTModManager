@@ -476,3 +476,106 @@ async fn a_stop_that_arrives_first_still_counts() {
     assert!(!lock(&RUNS).contains_key("early") && lock(&log).len() <= 1);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// 建一个启用了 AI 的数据目录，返回服务编号。
+async fn ready(tag: &str, format: &str, base: &str) -> (std::path::PathBuf, Paths, String) {
+    let root = std::env::temp_dir().join(format!("spt-ai-{tag}-{}", crate::util::uid()));
+    let paths = Paths::new(root.clone(), root.join("data"));
+    let body = json!({ "name": "测试", "format": format, "baseUrl": base, "models": [{ "id": "m", "input": ["text"] }] });
+    let saved = config::save_provider(&paths, &body).await.unwrap();
+    config::save(&paths, &json!({ "enabled": true })).await.unwrap();
+    (root, paths, saved["saved"].as_str().unwrap().to_string())
+}
+
+async fn search(paths: &Paths, provider: &str) -> AppResult<Answer> {
+    let question = Ask { run_id: "find", provider, model: "m", system: "s", text: "有没有汉化".into(), web: true };
+    ask(paths, &NetSettings::default(), question).await
+}
+
+#[tokio::test]
+async fn claude_search_resumes_after_a_pause() {
+    let (base, log) = serve(|got| {
+        if got.body["messages"].as_array().unwrap().len() > 1 {
+            return (200, sse(&[
+                json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+                json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "有一份" } }),
+                json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }),
+                json!({ "type": "message_stop" }),
+            ]));
+        }
+        (200, sse(&[
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "server_tool_use", "id": "s1", "name": "web_search", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"query\":\"SAIN 汉化\"}" } }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "web_search_tool_result", "tool_use_id": "s1", "content": [
+                { "type": "web_search_result", "url": "https://sns.oddba.cn/1", "title": "SAIN 汉化", "encrypted_content": "ENC" },
+                { "type": "web_search_result", "url": "javascript:alert(1)", "title": "坏地址" },
+            ] } }),
+            json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "web_search_tool_result", "tool_use_id": "s2", "content": { "type": "web_search_tool_result_error", "error_code": "unavailable" } } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "pause_turn" } }),
+            json!({ "type": "message_stop" }),
+        ]))
+    });
+    let (root, paths, id) = ready("claude", "claude", &base).await;
+    let answer = search(&paths, &id).await.unwrap();
+    assert_eq!((answer.text.as_str(), answer.searches), ("有一份", 1), "失败的那次不算搜过");
+    assert_eq!(answer.sources, vec![WebSource { url: "https://sns.oddba.cn/1".into(), title: "SAIN 汉化".into() }]);
+    let log = lock(&log);
+    assert_eq!(log[0].body["tools"][0]["type"], "web_search_20250305");
+    let again = log.last().unwrap().body["messages"].as_array().unwrap().clone();
+    assert_eq!(again.len(), 2, "接着做时不另加用户消息");
+    assert_eq!(again[1]["content"][0]["input"], json!({ "query": "SAIN 汉化" }), "搜索词要拼好带回去");
+    assert_eq!(again[1]["content"][1]["content"][0]["encrypted_content"], "ENC");
+    assert!(!again[1].to_string().contains("cache_control"), "模型自己的内容不能改动");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn responses_and_gemini_report_what_they_searched() {
+    let (base, log) = serve(|_| (200, sse(&[
+        json!({ "type": "response.output_item.done", "item": { "type": "web_search_call", "status": "completed", "action": { "type": "search", "query": "x", "sources": [{ "type": "url", "url": "https://a.example/1" }] } } }),
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "content": [{ "type": "output_text", "text": "好", "annotations": [{ "type": "url_citation", "url": "https://a.example/1", "title": "标题" }] }] } }),
+        json!({ "type": "response.completed", "response": {} }),
+    ])));
+    let (root, paths, id) = ready("responses", "responses", &base).await;
+    let answer = search(&paths, &id).await.unwrap();
+    assert_eq!((answer.text.as_str(), answer.searches), ("好", 1));
+    assert_eq!(answer.sources, vec![WebSource { url: "https://a.example/1".into(), title: "标题".into() }]);
+    let sent = lock(&log)[0].body.clone();
+    assert_eq!(sent["tools"], json!([{ "type": "web_search" }]));
+    assert!(sent["include"].to_string().contains("web_search_call.action.sources"));
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let (base, log) = serve(|_| (200, sse(&[
+        json!({ "candidates": [{ "content": { "parts": [{ "text": "好" }] }, "finishReason": "STOP", "groundingMetadata": {
+            "webSearchQueries": ["a", "b"], "groundingChunks": [{ "web": { "uri": "https://vertexaisearch.example/r/1", "title": "oddba.cn" } }] } }] }),
+    ])));
+    let (root, paths, id) = ready("gemini", "gemini", &base).await;
+    let answer = search(&paths, &id).await.unwrap();
+    assert_eq!((answer.searches, answer.sources[0].title.as_str()), (2, "oddba.cn"));
+    assert_eq!(lock(&log)[0].body["tools"], json!([{ "google_search": {} }]));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn formats_without_search_never_claim_to_have_searched() {
+    let (base, log) = serve(|_| (200, sse(&[json!({ "choices": [{ "delta": { "content": "没有" }, "finish_reason": "stop" }] })])));
+    let (root, paths, id) = ready("plain", "openai", &base).await;
+    assert_eq!(can_search(&paths, &id).await, Some(false));
+    assert_eq!(search(&paths, &id).await.unwrap().searches, 0);
+    assert!(lock(&log)[0].body.get("tools").is_none());
+    std::fs::remove_dir_all(&root).unwrap();
+
+    // 中转不支持搜索工具：去掉再问，但不能影响这个模型平常用工具
+    let (base, _) = serve(|got| match got.body.get("tools") {
+        Some(_) => (400, json!({ "error": { "message": "tool type web_search is not supported" } }).to_string()),
+        None => (200, sse(&[json!({ "type": "response.output_text.delta", "delta": "不知道" }), json!({ "type": "response.completed", "response": {} })])),
+    });
+    let (root, paths, id) = ready("relay", "responses", &base).await;
+    let answer = search(&paths, &id).await.unwrap();
+    assert_eq!((answer.text.as_str(), answer.searches), ("不知道", 0));
+    let kept = lock(&FIXES).iter().any(|(key, fixes)| key.contains(&id) && !key.contains("|web|") && fixes.contains(&Fix::NoTools));
+    assert!(!kept, "平常的对话还要能用工具");
+    config::save(&paths, &json!({ "enabled": false })).await.unwrap();
+    assert_eq!(can_search(&paths, &id).await, None);
+    std::fs::remove_dir_all(&root).unwrap();
+}

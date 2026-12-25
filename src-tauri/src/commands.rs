@@ -9,6 +9,7 @@ use crate::compat::{compat_label, compat_level, norm_ver, project_family, Compat
 use crate::config::{
     list_projects, load_config, other_which, project_from_config, require_project, save_config,
     Config,
+    Project,
 };
 use crate::conflicts::{OnConflict, Scan};
 use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
@@ -2735,11 +2736,140 @@ pub async fn community_restore(state: tauri::State<'_, AppState>, body: Value) -
         &config,
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
-    ensure_stopped(&state, &config, "再修改语言文件").await?;
-    state
-        .community
-        .restore(&target.path, body.get("id").and_then(|v| v.as_str()).unwrap_or(""))
-        .await
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if !state.community.is_mods(id).await {
+        ensure_stopped(&state, &config, "再修改语言文件").await?;
+    }
+    state.community.restore(&target.path, id).await
+}
+
+// ---------------------------------------------------------------- 模组汉化（F12 设置界面）
+
+async fn loc_project(state: &tauri::State<'_, AppState>, body: &Value) -> AppResult<Project> {
+    let config = load_config(&state.paths).await;
+    require_project(&config, body.get("project").and_then(|v| v.as_str()).unwrap_or("main"))
+}
+
+/// 请求里的 `project` 对应的游戏目录
+async fn loc_root(state: &tauri::State<'_, AppState>, body: &Value) -> AppResult<String> {
+    Ok(loc_project(state, body).await?.path)
+}
+
+fn str_field<'a>(body: &'a Value, key: &str) -> &'a str {
+    body.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn list_field<T: serde::de::DeserializeOwned>(body: &Value, key: &str) -> AppResult<Vec<T>> {
+    let list = body.get(key).cloned().unwrap_or_else(|| json!([]));
+    serde_json::from_value(list).map_err(|e| AppError::new(format!("请求内容不对：{e}")))
+}
+
+#[tauri::command]
+pub async fn mod_loc_list(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let partners = crate::mod_loc::find::partners(&state.paths, &project).await;
+    crate::mod_loc::list(&state.paths, &project.path, partners).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_content(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::mod_loc::content(&state.paths, &loc_root(&state, &body).await?, str_field(&body, "guid")).await
+}
+
+/// 译文存进管理器，不动游戏目录
+#[tauri::command]
+pub async fn mod_loc_save(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let items = list_field(&body, "items")?;
+    crate::mod_loc::save(&state.paths, &root, str_field(&body, "guid"), &items, str_field(&body, "by"), str_field(&body, "model")).await
+}
+
+/// 装到某一端。只写译文文件，F12 中文插件会自己读取，所以游戏开着也能装。
+#[tauri::command]
+pub async fn mod_loc_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let targets = list_field(&body, "items")?;
+    crate::mod_loc::install(&state.paths, &state.community, &root, &targets, str_field(&body, "label")).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_toggle(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let guids: Vec<String> = list_field(&body, "guids")?;
+    crate::mod_loc::toggle(&state.community, &root, &guids, body.get("on").and_then(|v| v.as_bool()).unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_remove(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    let guids: Vec<String> = list_field(&body, "guids")?;
+    crate::mod_loc::remove(&state.paths, &state.community, &root, &guids, str_field(&body, "label")).await
+}
+
+/// 查一个模组有没有现成的中文。正在看哪个地方逐条发给界面。
+#[tauri::command]
+pub async fn mod_loc_find(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+    on_event: tauri::ipc::Channel<Value>,
+) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let want = serde_json::from_value(body)?;
+    let net = state.net.settings();
+    let tools = crate::mod_loc::find::Tools { paths: &state.paths, net: &net, forge: &state.forge, github: &state.github };
+    let mut step = |n: u8| {
+        let _ = on_event.send(json!({ "step": n }));
+    };
+    crate::mod_loc::find::find(tools, &project, &want, &mut step).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_find_stop(run_id: String) -> AppResult<Value> {
+    crate::mod_loc::find::stop(&run_id);
+    Ok(json!({ "ok": true }))
+}
+
+/// 看看选的文件或链接是哪一种汉化，不动游戏目录
+#[tauri::command]
+pub async fn mod_loc_read(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let (guid, source, token) = (str_field(&body, "guid"), str_field(&body, "source"), str_field(&body, "token"));
+    crate::mod_loc::import::read(&state.paths, &state.net, &project, guid, source, token).await
+}
+
+/// 装上认出来的汉化。译文游戏开着也能装，带程序文件的要先退出
+#[tauri::command]
+pub async fn mod_loc_import(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    let token = str_field(&body, "token");
+    if crate::mod_loc::import::needs_stop(token).await {
+        ensure_stopped(&state, &load_config(&state.paths).await, "再安装带程序文件的汉化").await?;
+    }
+    crate::mod_loc::import::install(&state.paths, &state.community, &project, token, str_field(&body, "label")).await
+}
+
+#[tauri::command]
+pub async fn mod_loc_patch_toggle(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let project = loc_project(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再开关汉化插件").await?;
+    let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+    crate::mod_loc::patch::toggle(&state.paths, &state.community, &project, str_field(&body, "guid"), on).await
+}
+
+/// 卸载汉化插件，或者把替换掉的模组本体换回来
+#[tauri::command]
+pub async fn mod_loc_patch_remove(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再改动汉化插件").await?;
+    crate::mod_loc::patch::remove(&state.paths, &state.community, &root, str_field(&body, "guid"), str_field(&body, "label")).await
+}
+
+/// 撤销过的记录重新装上：撤销「换回原版」时用
+#[tauri::command]
+pub async fn community_redo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let root = loc_root(&state, &body).await?;
+    ensure_stopped(&state, &load_config(&state.paths).await, "再修改模组文件").await?;
+    state.community.redo(&root, str_field(&body, "id")).await
 }
 
 async fn ensure_stopped(state: &tauri::State<'_, AppState>, config: &Config, then: &str) -> AppResult<()> {

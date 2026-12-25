@@ -52,7 +52,7 @@ async function setRole(role, path) {
   if (role === 'server' && was && !srvOnly()) store.set('spt-mm.playDir', was);
   // 两边的内容完全不同，读完之前不沿用原来的显示
   Object.assign(FAR, { conn: '', live: false, st: '' }); ADR.list = null; LN.fail = ''; LN.farBad = false; LN.addr = '';
-  D.lastMods = null; RC.list = []; RC.st = 'load'; FK.health = null; LT.to = 'main';
+  D.lastMods = null; RC.list = []; RC.st = 'load'; FK.health = null; LT.to = 'main'; LZ.data = {}; LZ.ck.clear();
   // 读目录要一会儿，这期间的定时刷新会用掉一次过渡，读完再要一次
   soft('page'); await loadState(); soft('page');
   loadRecords(); loadPrepCatalog(); loadBackups(); if (!farOn()) loadAddresses();

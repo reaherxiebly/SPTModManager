@@ -93,6 +93,7 @@ const rowNotes = (r, cls) => { const from = r.news.length ? r.news : r.asks, lis
 /** 模组的关联和版本有没有变过：变了就用缓存重新对一遍 */
 const linkSig = () => ['main', 'headless'].flatMap(w => ['server', 'client'].flatMap(s => (D.mods[w]?.[s] || []).filter(m => m.link).map(m => `${w}|${m.component}|${m.key}|${m.link.id}|${m.link.version}`))).join('\n');
 function modsChanged() {
+  locChanged();
   const sig = linkSig();
   if (sig === UP.sig) return;
   UP.sig = sig;

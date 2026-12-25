@@ -220,11 +220,11 @@ async function runTool(call, r, run) {
       if (dirsNow() !== dirs) return done('bad', '目录变了，没有执行', '等用户确认的时候，游戏目录换过了，这一步没有执行。请重新查看后再调用');
       r.state = 'run'; rerender('ai');
     }
-    if (t.level !== 'read') run.tool = { stop: () => t.stop?.(plan) };
+    if (t.level !== 'read' || t.stop) run.tool = { stop: () => t.stop?.(plan) };
     const res = await t.run(args, plan, run);
     done('ok', res.s, res.d ?? '完成', { list: res.list?.length ? res.list.map(String) : undefined });
   } catch (e) { done(run.stop ? 'no' : 'bad', e.message, `出错：${e.message}`); }
-  finally { if (t.level !== 'read') run.tool = null; }
+  finally { if (t.level !== 'read' || t.stop) run.tool = null; }
 }
 
 // ---------------- 对话 ----------------

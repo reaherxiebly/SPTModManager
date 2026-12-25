@@ -56,7 +56,9 @@ node scripts/check-design.js "模组更新"
 | 模组库 | Next-Library | library.js | forge_browse、forge_mod、forge_dependencies、forge_download、forge_install | 已实现 |
 | AI 命名与整理目录 | Next-Name-Pick、Next-Name-Run、Next-Name-Arcs、Next-Name-Tidy、Next-Name-Err、Next-Name-Mods、Next-Name-Done、Next-Name-One、Next-Name-Manual、Next-Name-Drop、Next-Name-Fix、Next-Name-Chat | names.js、mods.js、ai-tools.js | rename_archives、mod_tags_apply、tidy_scan、tidy_plan、tidy_apply、tidy_undo、github_about、ai_chat | 已实现 |
 | 下载任务 | Next-Downloads | core.js | download_tasks、download_cancel、download_dismiss | 已实现 |
-| 汉化 | Next-Lang、Next-Lang-Json | env.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
+| 汉化 | Next-Lang、Next-Lang-Json | loc.js | localization_preview、localization_apply、community_preview、community_apply | 已实现 |
+| 模组汉化 | Next-Loc、Next-Loc-First、Next-Loc-Help、Next-Loc-Pick、Next-Loc-Run、Next-Loc-Done、Next-Loc-View、Next-Loc-Edit、Next-Loc-Need、Next-Loc-Batch、Next-Loc-Error、Next-Loc-Empty、Next-Loc-Headless、Next-Loc-History、Next-Loc-Chat | loc.js、ai-tools.js、mods.js | mod_loc_list、mod_loc_content、mod_loc_save、mod_loc_install、mod_loc_toggle、mod_loc_remove、community_restore | 已实现 |
+| 查找和导入现成汉化 | Next-Loc-Own、Next-Loc-Part、Next-Loc-Found、Next-Loc-Find-Pick、Next-Loc-Find-Run、Next-Loc-Find-Done、Next-Loc-Find-Err、Next-Loc-Find-NoAI、Next-Loc-Find-Chat、Next-Loc-Import、Next-Loc-Import-Text、Next-Loc-Import-Plug、Next-Loc-Import-Swap、Next-Loc-Import-Other、Next-Loc-Import-Bad、Next-Loc-Plugged | loc-find.js、loc.js、ai-tools.js | mod_loc_find、mod_loc_find_stop、mod_loc_read、mod_loc_import、mod_loc_patch_toggle、mod_loc_patch_remove、community_redo | 已实现 |
 | 联机 | Next-Fika、Next-Fika-None、Next-Fika-Create、Next-Fika-Loading | env.js | prep_catalog、prep_install_item、create_instance_job、headless_issues | 已实现 |
 | 安装 SPT | Next-Setup、Next-Setup-Manual、Next-Setup-Checking | env.js | spt_releases、spt_auto_install、spt_prepare、spt_install、prep_runtimes | 已实现 |
 | 设置 | Next-Settings | env.js | save_app_config、browse_directory、network_test、prefs_snapshot | 已实现 |
