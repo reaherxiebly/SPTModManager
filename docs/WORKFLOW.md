@@ -11,7 +11,7 @@
 ```
 
 - 设计画布（仅维护者可见）：https://claude.ai/artifact/6qa39ReDkZiBxdaDMoagZo
-- 原型源码在维护者电脑的 `~/Documents/spt-design-canvas`，不在仓库里；放在别处时用环境变量 `SPT_DESIGN_DIR` 指定。
+- 原型源码在维护者电脑上、仓库主目录旁边的 `ModDesign`（`E:\Games\Mods\ModDesign`），不在这个仓库里；放在别处时用环境变量 `SPT_DESIGN_DIR` 指定。
 - 用 Claude Code 开发时，仓库自带的技能 `.claude/skills/feature-workflow` 写着每一步的具体做法，会在加功能时自动用上。
 
 ## 关卡
