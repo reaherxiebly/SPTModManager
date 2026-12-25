@@ -102,6 +102,9 @@ pub fn build(req: &Req) -> Value {
             .collect();
         body["tools"] = json!([{ "functionDeclarations": list }]);
     }
+    if req.web {
+        super::fix::add_tool(&mut body, json!({ "google_search": {} }));
+    }
     let mut generation = Map::new();
     if let (true, Some(max)) = (req.model.max_output_set, req.model.max_output) {
         generation.insert("maxOutputTokens".into(), json!(max));

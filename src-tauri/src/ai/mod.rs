@@ -130,7 +130,9 @@ async fn run_turn(endpoint: &Endpoint, req: &Req<'_>, emit: Emit<'_>) -> Result<
             Err(failure) if started => return Err(failure),
             Err(failure) => failure,
         };
-        if (400..500).contains(&failure.status) && !matches!(failure.status, 401 | 402 | 403 | 429) && fixes.len() < MAX_FIXES {
+        // 账户没有开通搜索时，有的服务会回 403
+        let fixable = !matches!(failure.status, 401 | 402 | 403 | 429) || (failure.status == 403 && req.web);
+        if (400..500).contains(&failure.status) && fixable && fixes.len() < MAX_FIXES {
             if let Some((fix, note)) = fix::next_fix(format, &body, &failure.detail, req.model.extra.as_ref()) {
                 if !fixes.contains(&fix) {
                     crate::applog::info("ai", format!("{} 不接受现在的参数，调整后重试: {fix:?}", req.model.id));
@@ -186,6 +188,9 @@ pub struct ChatBody {
     messages: Vec<Msg>,
     #[serde(default)]
     tools: Vec<Tool>,
+    /// 让模型自己上网搜索（服务商自带的搜索）
+    #[serde(default)]
+    web: bool,
     /// 这次用的思考强度，不传则用模型设置里的
     #[serde(default)]
     effort: Option<String>,
@@ -231,7 +236,9 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
     let tag = format!("{:?}:{}:{}", provider.format, provider.id, model.id).to_lowercase();
     // 设置变了，之前摸清的参数调整可能不再合适，所以键里带上设置的指纹
     let settings = format!("{}|{}", provider.base_url, serde_json::to_string(model)?);
-    let memo = format!("{tag}|{effort}|{}", crate::util::sha256_hex(settings.as_bytes()));
+    // 带搜索的请求单独记：搜索引起的调整不能影响平常的对话
+    let web = if body.web { "|web" } else { "" };
+    let memo = format!("{tag}|{effort}{web}|{}", crate::util::sha256_hex(settings.as_bytes()));
 
     let mut messages = body.messages;
     prepare(&mut messages, model);
@@ -250,7 +257,7 @@ pub async fn chat(paths: &Paths, net: &NetSettings, body: ChatBody, emit: Emit<'
 
     let started = Instant::now();
     let mut partial = Turn { stop: "cancel".into(), ..Default::default() };
-    let req = Req { model, effort, system: &system, messages: &messages, tools, tag: &tag, memo: &memo };
+    let req = Req { model, effort, system: &system, messages: &messages, tools, web: body.web, tag: &tag, memo: &memo };
     let result = {
         let mut relay = |event: Event| {
             match &event {
@@ -389,7 +396,7 @@ pub async fn test(paths: &Paths, net: &NetSettings, body: &Value) -> AppResult<V
     };
     let tools = if model.tools == Some(false) { vec![] } else { vec![tool] };
     let tag = format!("test:{}", crate::util::uid());
-    let req = Req { model: &model, effort: &model.effort, system: "", messages: &messages, tools: &tools, tag: &tag, memo: &tag };
+    let req = Req { model: &model, effort: &model.effort, system: "", messages: &messages, tools: &tools, web: false, tag: &tag, memo: &tag };
     let mut notes: Vec<String> = Vec::new();
     let started = Instant::now();
     let result = run_turn(&endpoint, &req, &mut |event| {

@@ -97,7 +97,7 @@ async fn two_steps(format: Format, base: &str, model: Model, effort: &str) -> (T
     let ask = json!({ "role": "user", "parts": [{ "type": "text", "text": "找 SAIN" }, { "type": "media", "kind": "image", "mime": "image/png", "name": "a.png", "data": "QUJD" }] });
     let first_messages = messages(json!([ask]));
     let tools = tools();
-    let mut req = Req { model: &model, effort, system: "规则", messages: &first_messages, tools: &tools, tag: &tag, memo: &tag };
+    let mut req = Req { model: &model, effort, system: "规则", messages: &first_messages, tools: &tools, web: false, tag: &tag, memo: &tag };
     let first = run_turn(&endpoint, &req, &mut |e| events.push(e)).await.unwrap();
     assert_eq!(first.stop, "tools");
     let call = &first.calls[0];
@@ -233,6 +233,45 @@ async fn claude_full_round() {
     assert_eq!(list[0]["content"][1]["source"]["media_type"], "image/png");
 }
 
+/// 服务商自带的联网搜索：搜索过程不算工具调用，几段文字接在一起；不支持时去掉搜索再试，只记在带搜索的请求上。
+#[tokio::test]
+async fn web_search_runs_on_the_provider_and_steps_down_when_refused() {
+    let (base, log) = serve(|got| {
+        if got.body["model"] == "old" && got.body.get("tools").is_some() {
+            return (400, json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "'old' does not support web search" } }).to_string());
+        }
+        (200, sse(&[
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "先查一下。" } }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "server_tool_use", "id": "s1", "name": "web_search", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"query\":\"SAIN\"}" } }),
+            json!({ "type": "content_block_start", "index": 2, "content_block": { "type": "web_search_tool_result", "tool_use_id": "s1", "content": { "type": "web_search_tool_result_error", "error_code": "unavailable" } } }),
+            json!({ "type": "content_block_start", "index": 3, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 3, "delta": { "type": "text_delta", "text": "{\"zh\":" } }),
+            json!({ "type": "content_block_start", "index": 4, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 4, "delta": { "type": "text_delta", "text": "\"AI 战斗\"}" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 20 } }),
+            json!({ "type": "message_stop" }),
+        ]))
+    });
+    let endpoint = Endpoint::new(&NetSettings::default(), Format::Claude, &base, "sk-secret-KEY-0001".into()).unwrap();
+    let list = messages(json!([{ "role": "user", "parts": [{ "type": "text", "text": "起名" }] }]));
+    for (id, sent, note) in [("new", 1, false), ("old", 2, true)] {
+        let model = Model { id: id.into(), ..Default::default() };
+        let memo = format!("{base}:{id}|web");
+        let req = Req { model: &model, effort: "", system: "", messages: &list, tools: &[], web: true, tag: &base, memo: &memo };
+        let mut notes = 0;
+        let turn = run_turn(&endpoint, &req, &mut |e| notes += matches!(e, Event::Note { .. }) as usize).await.unwrap();
+        assert_eq!((turn.text.as_str(), turn.calls.len(), turn.stop.as_str()), ("先查一下。{\"zh\":\"AI 战斗\"}", 0, "end"));
+        assert_eq!(notes > 0, note);
+        let log = lock(&log);
+        let mine: Vec<&Got> = log.iter().filter(|g| g.body["model"] == id).collect();
+        assert_eq!(mine.len(), sent);
+        assert_eq!(mine[0].body["tools"][0]["type"], "web_search_20250305");
+        assert_eq!(mine[sent - 1].body.get("tools").is_some(), !note);
+    }
+}
+
 #[tokio::test]
 async fn gemini_full_round() {
     let (base, log) = serve(|got| {
@@ -304,7 +343,7 @@ async fn failures_never_leak_the_key_and_never_follow_other_hosts() {
         let (model, list) = (&model, &list);
         async move {
             let endpoint = Endpoint::new(&NetSettings::default(), Format::Openai, &base, key.into()).unwrap();
-            let req = Req { model, effort: "", system: "", messages: list, tools: &[], tag: &base, memo: &base };
+            let req = Req { model, effort: "", system: "", messages: list, tools: &[], web: false, tag: &base, memo: &base };
             run_turn(&endpoint, &req, &mut |_| {}).await.unwrap_err()
         }
     };
@@ -368,7 +407,7 @@ fn history() -> Vec<Msg> {
 #[test]
 fn history_from_another_model_is_rewritten() {
     let (model, list, tools) = (Model { id: "m".into(), ..Default::default() }, history(), tools());
-    let req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, tag: "t", memo: "t" };
+    let req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, web: false, tag: "t", memo: "t" };
 
     let claude = build(Format::Claude, &req, &[]);
     let sent = claude["messages"].as_array().unwrap();
@@ -399,7 +438,7 @@ async fn broken_arguments_and_dropped_connections_do_not_poison_the_chat() {
     let tools = tools();
     let ask = json!({ "role": "user", "parts": [{ "type": "text", "text": "找" }] });
     let list = messages(json!([ask]));
-    let mut req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, tag: &base, memo: &base };
+    let mut req = Req { model: &model, effort: "", system: "", messages: &list, tools: &tools, web: false, tag: &base, memo: &base };
     let first = run_turn(&endpoint, &req, &mut |_| {}).await.unwrap();
     assert_eq!(first.calls[0].args, json!({ "__invalid": "{\"q\":" }));
     let list = messages(json!([ask, { "role": "assistant", "calls": first.calls, "raw": first.raw }, { "role": "tool", "results": [{ "id": "c1", "name": "find", "content": "参数不对" }] }]));

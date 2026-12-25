@@ -1,7 +1,7 @@
 // 界面稳定性检查：把每个筛选、下拉框、页签挨个切一遍，凡是没被操作的控件都不应该移动或变宽。
 // 在预览页的控制台执行：
 //   eval(await (await fetch('/__steady.js')).text()); await STEADY()            全部页面
-//   await STEADY('mods')                                                       只查一页（launch / mods / save / lib / lang / fika / set / nav / spt）
+//   await STEADY('mods')                                                       只查一页（launch / mods / save / lib / lang / fika / set / nav / spt / names）
 // 想看长列表带来的滚动条变化，用 /?many=40 打开；没有 Fika 端用 /?nofika=1。
 // 返回值里「!!」开头的是位置或宽度变了的控件，没有就是通过。
 (() => {
@@ -114,6 +114,13 @@
     if (on('spt') && newSpt()) {
       go('launch'); openSpt(); await wait(() => document.querySelector('.dlg .sgr'), 9000); await calm();
       await controls(out, '升级 SPT', {}); closeDlg(); await nap(300);
+    }
+    // 命名窗口：?names=1 时才接入了演示用的 AI
+    if (on('names') && aiReady()) for (const [k, n] of [['arc', '给压缩包命名'], ['mod', '给模组命名']]) {
+      const act = a => () => document.querySelector(`.dlg [data-act=${a}]`).click();
+      go('mods'); nmOpen(k); await calm(); await controls(out, n, { skip: '.nml' });
+      await each(out, n + ' · 各个阶段', scr, [['打开', () => {}], ['处理中', act('nm-run')], ['停止', act('nm-stop')], ['起好', async () => { act('nm-run')(); await wait(() => !nmTop().st); }], ['取消全选', () => document.querySelector('.dlg [data-change=nm-all]').click()]], { skip: '.nml' });
+      closeDlg(); await nap(300);
     }
     return out.join('\n');
   };

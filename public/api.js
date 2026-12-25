@@ -61,11 +61,17 @@
     // GitHub 项目
     if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
     if (path === '/api/github/download') return invoke('github_download', { body });
+    if (path === '/api/github/about') return invoke('github_about', { body });
     if (path === '/api/forge/search') return invoke('forge_search', { query: query.q || '' });
 
     // 压缩包
     if (path === '/api/archives') return invoke('list_archives');
     if (path === '/api/archives/delete') return invoke('delete_archive', { body });
+    if (path === '/api/archives/rename') return invoke('rename_archives', { body });
+    if (path === '/api/tidy/scan') return invoke('tidy_scan', { body });
+    if (path === '/api/tidy/plan') return invoke('tidy_plan', { body });
+    if (path === '/api/tidy/apply') return invoke('tidy_apply', { body });
+    if (path === '/api/tidy/undo') return invoke('tidy_undo', { body });
     if (path === '/api/archives/status') return invoke('archives_status', { body });
     if (path === '/api/archives/analyze') return invoke('analyze_archive', { body });
     if (path === '/api/archives/install') return invoke('install_archives', { body });

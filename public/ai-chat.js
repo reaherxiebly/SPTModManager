@@ -213,6 +213,7 @@ async function runTool(call, r, run) {
       r.state = 'ask';
       const ok = await askUser(plan || { title: r.title }, t.level === 'danger');
       r.asked = plan?.title || r.title;
+      if (!ok || run.stop) plan?.drop?.(); // 准备时留下的临时文件
       if (run.stop) { r.asked = ''; return done('no', '已停止', STOPPED); }
       if (!ok) return done('no', '没有同意', '用户没有同意这个操作，没有执行。不要重复请求，问问用户想怎么办。');
       // 确认卡不挡住别的页面，等确认的时候用户可能去换了目录

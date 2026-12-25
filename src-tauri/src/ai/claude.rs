@@ -93,6 +93,11 @@ pub fn build(req: &Req) -> Value {
             .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema() }))
             .collect();
     }
+    if req.web {
+        // 基础版搜索：新旧模型和多数中转都认识，也不需要额外开代码执行
+        let search = json!({ "type": super::fix::CLAUDE_SEARCH, "name": "web_search", "max_uses": 8 });
+        super::fix::add_tool(&mut body, search);
+    }
     let supports = |kind: &str| model.thinking.iter().any(|t| t == kind);
     let listed = supports("adaptive") || supports("enabled") || supports("disabled");
     let budget = |max_tokens: &mut u64| {

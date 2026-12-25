@@ -19,7 +19,7 @@ const PORT = Number(process.env.PORT || 5190), DBG = PORT + 4200, SLOW = 0.1, SC
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-const DEMO = `many=20&svbad=1&spt5=1&tags=1${process.env.Q ? '&' + process.env.Q : ''}`;
+const DEMO = `many=20&svbad=1&spt5=1&tags=1&names=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
 
@@ -41,6 +41,9 @@ const CASES = [
   ['模组库：搜常用词', `LB.qs.mods='';go('lib');browse(1)`, `$$('[data-act=lib-kw]').find(e=>e.dataset.v==='SAIN').click()`, '#scr-lib .view'],
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
   ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
+  ['命名：换一组', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `$('[data-act=nm-only][data-v=all]').click()`, '.scrim .dlg', { after: `closeDlg()` }],
+  ['命名：起好名字', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `nmTop().items.forEach(i=>Object.assign(i,{st:'ok',zh:'中文名',en:'English Name',v:'1.2.0',by:'forge'}));soft('dlg');nmDraw()`, '.scrim .dlg', { after: `closeDlg()` }],
+  ['命名：整理目录', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc');for(const i of nmTop().items)i.td={state:'ok'}`, `$('[data-change=nm-tidy]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],

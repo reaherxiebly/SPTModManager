@@ -1798,6 +1798,53 @@ fn collect_incoming(root: &Path, base: &str, parts: &[&Part]) -> AppResult<Incom
     Ok(out)
 }
 
+/// 这份分析结果装进游戏目录后，每个文件在哪里：（来源，相对路径）。`base` 是服务端目录名。
+/// 整理压缩包目录结构时，用它算出规范的位置，和真正安装时完全一致。
+pub(crate) fn planned_files(root: &Path, base: &str, analysis: &Analysis) -> AppResult<Vec<(PathBuf, String)>> {
+    let parts: Vec<&Part> = analysis.parts.iter().collect();
+    Ok(collect_incoming(root, base, &parts)?.files)
+}
+
+/// 文件在模组里的用途，给整理目录用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    Client,
+    Patcher,
+    Server,
+    Library,
+    Other,
+}
+
+pub(crate) fn file_kind(path: &Path) -> FileKind {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name == "package.json" {
+        // 别的工具也用这个文件名；服务端模组的会写明入口或适配的 SPT 版本
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let server = ["\"sptVersion\"", "\"akiVersion\"", "\"main\""].iter().any(|k| text.contains(k));
+        return if server { FileKind::Server } else { FileKind::Other };
+    }
+    if !name.ends_with(".dll") {
+        return FileKind::Other;
+    }
+    match std::fs::read(path).map(|bytes| dll_role_of_bytes(&bytes)) {
+        Ok(DllRole::Client) => FileKind::Client,
+        Ok(DllRole::Patcher) => FileKind::Patcher,
+        Ok(DllRole::Server) => FileKind::Server,
+        _ => FileKind::Library,
+    }
+}
+
+/// 放在压缩包最外层时，安装会不会跳过它（说明文件、说明目录、可选内容）。
+pub(crate) fn stays_out(top: &str, is_dir: bool) -> bool {
+    let lower = top.to_lowercase();
+    is_optional_name(&lower) || is_doc(&Entry { name: top.to_string(), lower, is_dir, path: PathBuf::new() })
+}
+
+/// 最外层有没有规范的目录（BepInEx、SPT、user…）。
+pub(crate) fn has_known_root(tops: &[String]) -> bool {
+    tops.iter().any(|t| KNOWN_ROOTS.contains(&t.to_lowercase().as_str()))
+}
+
 /// 安装到多个端的结果：每一端一行，`error` 为有任何一端没装上时给用户看的总说明。
 pub struct SidesReport {
     pub rows: Vec<Value>,
@@ -1912,7 +1959,9 @@ pub async fn extract_and_analyze(
     tokio::fs::create_dir_all(&ex_dir).await?;
     match tar_extract(paths, archive_path, &ex_dir).await {
         Ok(()) => {
-            let base = strip_archive_ext(archive_name);
+            // 改过名的压缩包按原来的文件名识别：安装文件夹名和适配版本都可能取自它，不能因为改名变样
+            let origin = crate::library::Library::new(paths).origin(archive_path).await;
+            let base = strip_archive_ext(origin.as_deref().unwrap_or(archive_name));
             match analyze_extract(paths, &ex_dir, &base).await {
                 Ok(analysis) => Ok((tmp_id, ex_dir, analysis)),
                 Err(err) => {

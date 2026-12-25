@@ -22,6 +22,7 @@ static LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 const COLORS: [&str; 8] = ["g", "b", "v", "r", "o", "y", "t", "s"];
 const MAX_NAME: usize = 24;
 const MAX_KEYS: usize = 400;
+const MAX_TITLE: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tag {
@@ -38,6 +39,9 @@ pub struct Entry {
     pub keys: Vec<String>,
     pub name: String,
     pub tags: Vec<String>,
+    /// 用户（或 AI）给它起的名称，只用来显示
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// 界面传来的一个模组。
@@ -49,6 +53,8 @@ pub struct Item {
     pub entry: String,
     pub keys: Vec<String>,
     pub name: String,
+    /// 改名时的新名称，空的表示恢复原名
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -154,7 +160,7 @@ impl Meta {
         for entry in &mut self.mods {
             entry.tags.retain(|t| t != id);
         }
-        self.mods.retain(|e| !e.tags.is_empty());
+        self.mods.retain(|e| !e.tags.is_empty() || !e.title.is_empty());
         Ok(())
     }
 
@@ -191,28 +197,45 @@ impl Meta {
         for id in add {
             self.find_tag(id)?;
         }
+        let order: Vec<String> = self.tags.iter().map(|t| t.id.clone()).collect();
+        self.edit(items, "打不了标签", |_, entry| {
+            let mut tags = std::mem::take(&mut entry.tags);
+            tags.extend(add.iter().cloned());
+            tags.retain(|t| !remove.contains(t));
+            // 按标签列表的顺序存，界面上每个模组的标签顺序一致
+            entry.tags = order.iter().filter(|t| tags.contains(t)).cloned().collect();
+        })
+    }
+
+    /// 改显示的名称；空的表示恢复原名。
+    pub fn retitle(&mut self, items: &[Item]) -> AppResult<()> {
+        let clean = |i: &Item| i.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(item) = items.iter().find(|i| clean(i).chars().count() > MAX_TITLE) {
+            return Err(AppError::new(format!("「{}」的新名称太长，最多 {MAX_TITLE} 个字", item.name)));
+        }
+        self.edit(items, "改不了名", |item, entry| entry.title = clean(item))
+    }
+
+    /// 找到（或新建）每个模组的记录再修改。标签和名称都没有的记录不留。
+    fn edit(&mut self, items: &[Item], what: &str, change: impl Fn(&Item, &mut Entry)) -> AppResult<()> {
         let items: Vec<(&Item, Vec<String>)> = items.iter().map(|i| (i, clean_keys(&i.keys))).collect();
         if let Some((item, _)) = items.iter().find(|(_, keys)| keys.is_empty()) {
-            return Err(AppError::new(format!("「{}」没有可以识别的名称，打不了标签", item.name)));
+            return Err(AppError::new(format!("「{}」没有可以识别的名称，{what}", item.name)));
         }
         for (item, mut keys) in items {
             let found = self.find_entry(item, &keys);
             let mut entry = found.map(|i| self.mods.remove(i)).unwrap_or_else(|| Entry { id: uid(), ..Default::default() });
             // 组件名以现在的为准；以前的来源编号和压缩包名留着，旧压缩包还在目录里时也认得出
             let known = !part_keys(&keys).is_empty();
-            for key in entry.keys {
+            for key in std::mem::take(&mut entry.keys) {
                 let keep = if key.starts_with("f:") { forge_key(&keys).is_none() } else { key.starts_with("a:") || !known };
                 if keep && !keys.contains(&key) && keys.len() < MAX_KEYS {
                     keys.push(key);
                 }
             }
-            let mut tags = std::mem::take(&mut entry.tags);
-            tags.extend(add.iter().cloned());
-            tags.retain(|t| !remove.contains(t));
-            // 按标签列表的顺序存，界面上每个模组的标签顺序一致
-            let tags: Vec<String> = self.tags.iter().filter(|t| tags.contains(&t.id)).map(|t| t.id.clone()).collect();
-            if !tags.is_empty() {
-                self.mods.push(Entry { id: entry.id, keys, name: item.name.clone(), tags });
+            change(item, &mut entry);
+            if !entry.tags.is_empty() || !entry.title.is_empty() {
+                self.mods.push(Entry { keys, name: item.name.clone(), ..entry });
             }
         }
         Ok(())
@@ -244,6 +267,7 @@ impl Meta {
                 let index = body.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
                 self.restore(tag, index, &items()?)?;
             }
+            "title" => self.retitle(&items()?)?,
             "assign" => self.assign(&items()?, &list("add"), &list("remove"))?,
             _ => return Err(AppError::new("未知的标签操作")),
         }
@@ -274,6 +298,24 @@ pub async fn tags_apply(paths: &Paths, body: &Value) -> AppResult<Value> {
         value["created"] = json!(created);
     }
     Ok(value)
+}
+
+/// 压缩包改了文件名：按文件名认的记录跟着改。
+pub async fn rename_archive(paths: &Paths, from: &str, to: &str) -> AppResult<()> {
+    let _guard = LOCK.lock().await;
+    let mut meta = load_meta(paths).await?;
+    let key = |name: &str| clean_keys(&[format!("a:{name}")]).pop();
+    let (Some(old), Some(new)) = (key(from), key(to)) else { return Ok(()) };
+    let mut changed = false;
+    for keys in meta.mods.iter_mut().map(|e| &mut e.keys).filter(|k| k.contains(&old)) {
+        keys.retain(|k| *k != old && *k != new);
+        keys.push(new.clone());
+        changed = true;
+    }
+    if changed {
+        write_json_atomic(meta_file(paths), &serde_json::to_value(&meta)?).await?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- 译文
@@ -372,6 +414,26 @@ mod tests {
         meta.assign(&[known], std::slice::from_ref(&combat), &[]).unwrap();
         assert_eq!(tags_of(&meta, &["k:wttarmory"]).len(), 2);
         assert_eq!((meta.mods.len(), &meta.mods[1].id), (2, &entry));
+    }
+
+    #[test]
+    fn titles_live_next_to_tags() {
+        let mut meta = Meta::default();
+        let named = |title: &str, keys: &[&str]| Item { title: title.into(), ..item(keys) };
+        meta.apply(&json!({ "op": "title", "items": [{ "keys": ["k:sain"], "name": "SAIN", "title": " AI 战斗系统-SAIN\n" }] })).unwrap();
+        assert_eq!((meta.mods.len(), meta.mods[0].title.as_str()), (1, "AI 战斗系统-SAIN"));
+        // 打标签、删标签都不影响名称；关联来源后还是同一条
+        let tag = meta.create("AI", "").unwrap();
+        meta.assign(&[item(&["f:791", "k:sain"])], std::slice::from_ref(&tag), &[]).unwrap();
+        meta.delete(&tag).unwrap();
+        assert_eq!((meta.mods.len(), meta.mods[0].title.as_str()), (1, "AI 战斗系统-SAIN"));
+        assert!(meta.mods[0].keys.contains(&"f:791".to_string()));
+        // 恢复原名后没有标签也没有名称，不留空记录
+        meta.retitle(&[named("  ", &["f:791"])]).unwrap();
+        assert!(meta.mods.is_empty());
+        assert!(meta.retitle(&[named(&"长".repeat(MAX_TITLE + 1), &["k:x"])]).is_err());
+        assert!(meta.retitle(&[named("名称", &["k:--"])]).is_err());
+        assert!(!serde_json::to_string(&Entry::default()).unwrap().contains("title"), "没改过名的记录和以前一样");
     }
 
     #[test]

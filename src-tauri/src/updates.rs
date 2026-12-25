@@ -789,6 +789,7 @@ fn search_row(m: &Value) -> Value {
     json!({
         "id": m.get("id"),
         "name": m.get("name"),
+        "teaser": m.get("teaser").and_then(Value::as_str).unwrap_or(""),
         "author": m.pointer("/owner/name").cloned().unwrap_or(json!("")),
         "downloads": m.get("downloads").cloned().unwrap_or(json!(0)),
         "thumbnail": m.get("thumbnail").cloned().unwrap_or(json!("")),
