@@ -30,7 +30,7 @@
     }
     return out;
   }
-  const diff = (a, b, only) => { const d = []; for (const [k, v] of b) { const o = a.get(k); if (!o || (only && !only.test(k))) continue; const c = v.map((x, i) => Math.round((x - o[i]) * 10) / 10); if (c.some(x => Math.abs(x) > .6)) d.push(`${k} 横移 ${c[0]} 纵移 ${c[1]} 变宽 ${c[2]}`); } return d; };
+  const diff = (a, b, only, flow) => { const d = []; for (const [k, v] of b) { const o = a.get(k); if (!o || (only && !only.test(k))) continue; const c = v.map((x, i) => Math.round((x - o[i]) * 10) / 10); if (c.some((x, i) => Math.abs(x) > .6 && !(flow && i === 1))) d.push(`${k} 横移 ${c[0]} 纵移 ${c[1]} 变宽 ${c[2]}`); } return d; };
   /** 等画面稳定：没有加载中的内容，并且连续两次量到的位置一样 */
   const settle = () => document.getAnimations().forEach(a => { try { if (a.effect.getComputedTiming().endTime !== Infinity) a.finish(); } catch { /* 已经结束 */ } });
   const calm = async () => { let was = ''; const t = Date.now(); await nap(70); while (Date.now() - t < 2500) { settle(); const now = document.querySelector('.screen:not([hidden]) .view .spin,.li.dimmed') ? '' : JSON.stringify([...snap(scr())]); if (now && now === was) return; was = now; await nap(60); } };
@@ -42,7 +42,7 @@
       await run(); await calm();
       const now = snap(root(), o.skip);
       if (!base) { base = [label, now]; continue; }
-      for (const d of diff(base[1], now, o.only)) { bad++; out.push(`!! ${title}：${base[0]} → ${label}，${d}`); }
+      for (const d of diff(base[1], now, o.only, o.flow)) { bad++; out.push(`!! ${title}：${base[0]} → ${label}，${d}`); }
     }
     if (!bad) out.push(`${title}：${steps.length} 个选项，没有移动`);
   }
@@ -52,13 +52,16 @@
     const segs = [...root().querySelectorAll('.seg')].filter(seen).length;
     for (let i = 0; i < segs; i++) {
       const box = () => [...root().querySelectorAll('.seg')].filter(seen)[i], first = [...box().children].findIndex(b => b.getAttribute('aria-pressed') === 'true');
-      const at = j => () => box()?.children[j]?.click();
+      // 有的要等后端存好才切换（例如联机页的「别的电脑」），等到真的选中再量，否则量到的还是切换前的样子
+      const at = j => async () => { box()?.children[j]?.click(); if (!await wait(() => box().children[j].getAttribute('aria-pressed') === 'true')) out.push(`!! ${page}：点了「${label(box()?.children[j] || root())}」没有选中`); };
       const label = b => b.textContent.replace(/[\d\s]+/g, '');
       const steps = [...box().children].map((b, j) => [label(b), at(j)]);
       if (steps.some(s => s[0] === '侧边')) continue; // 切导航位置，整个界面本来就要挪
       if (steps.some(s => s[0] === '只当服务器')) continue; // 会先弹出选目录的窗口，流程在 flow.js 的 T.srvset
+      // 服务端换到别的电脑上，本机的地址和 Fika 端目录整块收起来，下面的内容本来就上移（smooth.js 里也标了 move），只查横向和宽度
+      const far = steps.some(s => s[0] === '别的电脑');
       // 筛选升级检查的结果时，剩下的行本来就要往上挪
-      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : o);
+      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : far ? { ...o, flow: true } : o);
       await at(Math.max(0, first))(); await calm();
     }
     const sels = [...root().querySelectorAll('.sel')].filter(seen).length;
@@ -114,9 +117,9 @@
       await tab('mods')(); await calm(); await controls(out, '汉化 · 模组汉化', { skip: SIDE });
       const q = () => document.querySelector('[data-bind="LZ.q"]'), type = v => () => { q().value = v; q().dispatchEvent(new Event('input', { bubbles: true })); };
       await each(out, '汉化 · 输入搜索', scr, [['空', type('')], ['sain', type('sain')], ['没有结果', type('zzzz')]], { skip: SIDE }); type('')(); await calm();
-      lzOpen(lzMods().find(m => m.name === 'SAIN').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
+      lzOpen(lzByGuid('me.sol.sain').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
       lzFind(); await calm(); await controls(out, '查找窗口', { skip: '.lzl' }); closeDlg(); await calm();
-      lzImp(lzMods().find(m => m.name === 'SAIN').id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
+      lzImp(lzByGuid('me.sol.sain').id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
       if (aiReady()) { lzPick(); await calm(); await controls(out, '翻译窗口', { skip: '.lzl' }); closeDlg(); await calm(); }
     }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作

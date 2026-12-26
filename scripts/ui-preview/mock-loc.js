@@ -118,7 +118,7 @@
       return turn({ text: '```json\n' + JSON.stringify(out) + '\n```' });
     },
   };
-  if (has('ai')) { const cfg = { enabled: true, providers: [{ id: 'demo', name: '演示服务', format: web ? 'claude' : 'openai', base: 'http://127.0.0.1', models: [{ id: 'mini', name: '演示模型 mini', input: ['text'], effort: '' }] }], chat: { provider: 'demo', model: 'mini' } }; H.ai_config = () => clone(cfg); H.ai_chats = () => ({ chats: [] }); }
+  if (has('ai')) { const cfg = { enabled: true, confirm: 'change', providers: [{ id: 'demo', name: '演示服务', format: web ? 'claude' : 'openai', base: 'http://127.0.0.1', models: [{ id: 'mini', name: '演示模型 mini', input: ['text'], effort: '' }] }], chat: { provider: 'demo', model: 'mini' } }; H.ai_config = () => clone(cfg); H.ai_save = ({ body }) => clone(Object.assign(cfg, body)); H.ai_chats = () => ({ chats: [] }); }
   else { delete H.ai_chat; delete H.ai_cancel; } // 没有加 ai=1 时，AI 由别的演示数据回答
   window.__TAURI__.core.Channel ||= class { };
   window.__TAURI__.core.invoke = async (cmd, args) => { if (!H[cmd]) return base(cmd, args); if (!/^github_|toggle_mod/.test(cmd)) window.__calls.push([cmd, args?.body ? clone(args.body) : args]); return H[cmd](args || {}); };
