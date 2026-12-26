@@ -624,7 +624,9 @@ impl Recovery {
     pub async fn run(&self, paths: &Paths) {
         self.done
             .get_or_init(|| async {
-                let found = recover_pending(paths).await;
+                let mut found = recover_pending(paths).await;
+                // 更新 SPT 要两端都写成才算数，剩下的一端在这里换回来
+                found.extend(crate::spt_update::recover(paths).await);
                 if let Ok(mut notices) = self.notices.lock() {
                     *notices = found;
                 }

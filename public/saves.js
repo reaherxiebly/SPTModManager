@@ -48,7 +48,7 @@ const svSub = s => s.error ? '读不出来' : !s.ready ? '还没有创建角色'
 const svBusy = () => grp('server').running || !!grp('inactiveServer').count;
 on('sv-stop', () => anyRunning() ? stopAll() : control('inactiveServer', 'stop'));
 const svStopNote = why => svBusy() ? `<div class="note">${ic('warn')}<div><b>先停止服务端</b><p>${why}</p></div><button type="button" class="btn sm" data-act="sv-stop"${attr('disabled', PS.busy)}>停止全部</button></div>` : '';
-const svDraw = () => rerender('save', 'savedlg', 'upgrade', 'launch');
+const svDraw = () => rerender('save', 'savedlg', 'spt', 'launch');
 
 // ---------------- 读取和检查 ----------------
 /** quiet：已经有列表时不显示正在读取。warm：启动后先读好放着，不检查，读不到也不提示。how：读好以后淡入哪一块 */
@@ -154,7 +154,7 @@ const SVMOD = { on: '已安装', off: '模组关着', none: '没有安装', park
 function svMod(key) {
   if (!key) return '来源不明的模组';
   const k = normModKey(key);
-  return D.unified.find(it => SLOTS.some(s => it.slots[s].installed.some(m => normModKey(m.key) === k)))?.name || readPlan()?.items.find(x => x.keys?.includes(k))?.name || key;
+  return D.unified.find(it => SLOTS.some(s => it.slots[s].installed.some(m => normModKey(m.key) === k)))?.name || (curRun() || readPlan())?.items.find(x => x.keys?.includes(k))?.name || key;
 }
 const svParts = m => [m.items && `物品 ${m.items} 件`, m.suites && `衣服 ${m.suites} 套`, m.traders && `商人 ${m.traders} 个`, m.quests && `任务 ${m.quests} 个`].filter(Boolean).join('、') || '零散的记录';
 function svSay(s, to) {
@@ -328,10 +328,10 @@ on('fx-undo', async () => {
 });
 
 // ---------------- 旧目录 ----------------
-/** 主端换过目录时，换之前的那个。升级清单里记过的优先 */
+/** 主端换过目录时，换之前的那个。更新时记过的优先 */
 const OLD = { dir: '', saves: [], st: '' };
 function oldDir() {
-  const now = pathKey(D.state?.mainPath || ''), p = readPlan();
+  const now = pathKey(D.state?.mainPath || ''), p = curRun() || readPlan();
   return [p?.fromPath, store.get('spt-mm.prevMain', '')].find(d => d && pathKey(d) !== now && pathKey(d) !== pathKey(D.state?.headlessPath || '')) || '';
 }
 /** 主端目录换了就记下原来的，之后可以从那里带存档过来 */
@@ -353,6 +353,7 @@ async function readOld() {
 const canMove = s => s.ready && !s.error && !svBot(s);
 /** 启动页「建议处理」里的一条：旧目录里有存档，现在的目录里还没有 */
 function saveTodo() {
+  if (curRun()?.big) return null; // 更新以后带存档是「版本」页的第 2 步，那里会提醒
   readOld();
   if (OLD.st !== 'ok' || SV.st !== 'ok' || store.get('spt-mm.oldSavesSeen', '') === OLD.dir) return null;
   const list = OLD.saves.filter(s => canMove(s) && !SV.list.some(x => x.id === s.id && x.end !== 'past') && cmpVer(verNums(s.version), verNums(targetVer('main'))) <= 0);
@@ -368,11 +369,11 @@ bindRoot('BR', BR);
 /** 带到哪一端：现在用哪边的服务端就带到哪边。两端之间用同步 */
 const brTarget = () => hasFika() && (PS.p?.serverTarget?.which || D.state?.serverTarget?.which) === 'headless' ? 'headless' : 'main';
 const brSource = () => ({ dir: BR.from === 'old' ? OLD.dir : BR.dir });
-function openBring(from) {
+function openBring(from, o = {}) {
   readOld();
-  Object.assign(BR, { from: from || (OLD.dir ? 'old' : 'dir'), dir: '', list: [], pick: '', chk: null, st: 'form', err: '', res: null, twin: null, same: '' });
+  Object.assign(BR, { from: from || (OLD.dir ? 'old' : 'dir'), dir: o.dir || '', want: o.id || '', list: [], pick: '', chk: null, st: 'form', err: '', res: null, twin: null, same: '' });
   BR.d = openDlg({ cls: '', busy: () => BR.st === 'run', render: bringHtml, onClose: () => { BR.req++; BR.d = null; } });
-  if (BR.from !== 'dir') brList();
+  if (BR.from !== 'dir' || BR.dir) brList();
 }
 on('sv-bring', () => openBring());
 ACT['BR.from'] = async () => {
@@ -390,7 +391,8 @@ async function brList() {
     BR.list = r.saves.filter(canMove);
   } catch (e) { if (req !== BR.req) return; BR.lerr = e.message; }
   BR.load = false;
-  if (BR.list[0]) brPick(BR.list[0].id); else rerender('savedlg');
+  const first = BR.list.find(s => s.id === BR.want) || BR.list[0]; BR.want = '';
+  if (first) brPick(first.id); else rerender('savedlg');
 }
 async function brPick(id) {
   const req = ++BR.req;
@@ -407,7 +409,7 @@ function bringHtml() {
   if (BR.st === 'done') { const x = BR.res.cross; return `${head}<div class="db"><div class="note info"><span class="ok" style="display:grid">${ic('chk')}</span><div><b>${esc(BR.who)} 已经带过来</b><p>${x ? '还差一步：启动一次服务端，让它把存档换算成新格式。换算完可以在「存档」页看前后对比。' : '版本是同一系列，不用换算，进游戏就能接着玩。'}${syAlso(BR.res) && syAlso(BR.res).slice(1) + '。'}</p></div></div>${BR.res.warn ? `<div class="note">${ic('warn')}<div><p>${esc(BR.res.warn)}</p></div></div>` : ''}</div>
     <footer class="df"><span class="end"><button type="button" class="btn${x ? '' : ' pri'}" data-act="dlg-x">${x ? '以后再说' : '完成'}</button>${x ? '<button type="button" class="btn pri" data-act="br-start" data-af>启动服务端</button>' : ''}</span></footer>`; }
   const r = BR.chk, stuck = r?.mods.filter(m => m.stuck) || [], park = r?.mods.filter(m => m.state === 'park') || [];
-  const opts = [...(OLD.dir ? [['old', '升级前的目录']] : []), ['dir', '选择别的 SPT 文件夹…']];
+  const opts = [...(OLD.dir ? [['old', '更新前的目录']] : []), ['dir', '选择别的 SPT 文件夹…']];
   const list = BR.load ? '<div class="empty"><span class="spin dim"></span></div>'
     : BR.list.length ? BR.list.map(s => `<label class="pk" data-key="${esc(s.id)}"><input type="radio" class="ck r" name="br" data-change="br-pick" data-id="${esc(s.id)}"${attr('checked', s.id === BR.pick)}><span><b>${esc(svName(s))}</b><small>${esc(svSub(s))} · ${svWhen(s.mtime)}</small></span><span class="dim num">SPT ${esc(s.version || '?')}</span></label>`).join('')
     : `<div class="empty"><b>${BR.from === 'dir' && !BR.dir ? '还没有选文件夹' : '这里没有存档'}</b><p>${esc(BR.lerr || '选装着旧版 SPT 的文件夹，里面要有 SPT_Runtime 或 SPT 目录。')}</p>${BR.from === 'dir' ? '<button type="button" class="btn sm" data-act="br-dir">选择文件夹…</button>' : ''}</div>`;
@@ -446,21 +448,5 @@ async function brGo(overwrite) {
 }
 on('br-start', () => { closeDlg(BR.d); go('save'); startOne('server'); });
 
-// ---------------- 升级窗口里的「存档」 ----------------
-/** 还没读过、或者新版本变了就查一遍 */
-async function svUpNeed() {
-  if (SV.st !== 'ok') await loadSaves(true);
-  const n = newSpt();
-  for (const s of svOf('user')) if (canMove(s) && svChk(s, 'new')?.v !== n?.v) { await svCheck(s, 'new'); rerender('upgrade'); }
-}
-function svUpHtml(n) {
-  const list = svOf('user'), two = false, first = list.map(s => svChk(s, 'new')?.r).find(r => r?.auto.length);
-  const row = s => {
-    const c = svChk(s, 'new'), r = c?.r, wait = canMove(s) && !c, bad = s.error || c?.err || r?.need || r?.stop, t = s.error ? '读不出来' : !s.ready ? '没有角色' : wait ? '正在检查' : c.err ? '没查成' : r.stop ? '带不过去' : r.need ? `${r.need} 处要处理` : '可以继续用';
-    return `<li class="svf" data-key="${esc(svKey(s))}"><div><b>${esc(svName(s))}</b><small>${s.error ? '文件损坏，先在「存档」页处理' : esc(svSub(s) + (two ? ' · ' + sideLabel(s.end) : '') + (r?.mods.length ? ` · 有 ${r.mods.length} 个模组的内容` : ''))}</small></div><span class="row" style="gap:14px"><span class="${wait || !s.ready ? 'dim' : bad ? 'flag' : 'good'}">${wait || !s.ready ? '' : ic(bad ? 'warn' : 'chk')}${t}</span><button type="button" class="btn sm" data-act="sv-up" data-k="${esc(svKey(s))}">查看</button></span></li>`;
-  };
-  return `<p class="dim">新版装在新的文件夹里，存档不会自动过去。装好以后在「存档」页带过去，旧目录里的存档不会改动。${n.same ? '' : '跨系列时官方不保证每个存档都能用，换算后会逐项核对，旧存档先留着。'}</p>
-  ${SV.st !== 'ok' ? '<div class="pan empty" role="status"><span class="spin dim"></span></div>' : list.length ? `<ul class="pan ul" aria-label="升级后的存档">${list.map(row).join('')}</ul>` : '<div class="pan empty"><b>还没有存档</b></div>'}
-  ${!n.same && first ? `<div class="fl"><span>新版服务端第一次启动时会自动换算</span><ul class="tips">${first.auto.map(a => `<li>${esc(a.name)}：${esc(a.detail)}</li>`).join('')}</ul></div>` : ''}<div class="svs">${svAiHtml()}</div>`;
-}
-on('sv-up', el => { if (SG.dlg) closeDlg(SG.dlg); svGoto(el.dataset.k); SV.to = newSpt() ? 'new' : 'cur'; go('save'); });
+/** 从「版本」页过来看一个存档：没更新时对照新版 */
+on('sv-up', el => { svGoto(el.dataset.k); SV.to = newSpt() && curRun()?.on !== VP.on ? 'new' : 'cur'; go('save'); });

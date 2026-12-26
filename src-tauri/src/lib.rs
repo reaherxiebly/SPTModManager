@@ -50,6 +50,7 @@ mod savefile;
 mod saves;
 mod server_probe;
 mod source;
+mod spt_update;
 mod spt_upgrade;
 mod state;
 mod tidy;
@@ -177,6 +178,13 @@ pub fn run() {
             commands::spt_install,
             commands::spt_discard,
             commands::spt_auto_install,
+            commands::spt_overview,
+            commands::spt_update_check,
+            commands::spt_update_apply,
+            commands::spt_update_cancel,
+            commands::spt_update_undo,
+            commands::spt_update_drop,
+            commands::spt_switch,
             commands::spt_find_installs,
             commands::prep_runtimes,
             commands::prep_install_runtime,

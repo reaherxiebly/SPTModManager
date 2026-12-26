@@ -26,6 +26,25 @@ const RELEASES_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
 /// 离线兜底的已核实官方版本（在线时会从 GitHub SP-Tushonka/build 拉取完整列表）。
 pub const RELEASES: &[(&str, &str, &str, &str, &str, &str, u64)] = &[
     (
+        // 只有镜像地址，GitHub 上没有附件，大小也没有公布
+        "5.0.0",
+        "1.3.5.1.48982",
+        "2026-12-22",
+        "https://mirror.sp-tushonka.com/builds/SPT-5.0.0-48982-6f2bddd.7z",
+        "",
+        "tdxPWhl4TOR+IKXEThnxJg==",
+        0,
+    ),
+    (
+        "4.1.7",
+        "0.16.9.5.40743",
+        "2026-12-18",
+        "https://mirror.sp-tushonka.com/builds/SPT-4.1.7-40743-2ef1a5a.7z",
+        "https://github.com/SP-Tushonka/build/releases/download/4.1.7/SPT-4.1.7-40743-2ef1a5a.7z",
+        "eXiJt2Xcp9ZuTXPfK0jQmw==",
+        165529399,
+    ),
+    (
         "4.1.6",
         "0.16.9.5.40743",
         "2026-09-18",
@@ -76,7 +95,7 @@ fn is_test_tag(tag: &str) -> bool {
 /// 离线兜底：官方清单要求的运行库最低版本（与 release.json 2026-12-01 一致，联网时以清单为准）。
 fn known_runtime_min(series: &str) -> &'static str {
     match series {
-        "4.1" => "10.0.9",
+        "4.1" | "5.0" => "10.0.9",
         "4.0" => "9.0.10",
         _ => "",
     }
@@ -439,7 +458,7 @@ impl Installer {
                     game_version: (*game).to_string(),
                     checked_at: (*checked).to_string(),
                     url: (*mirror).to_string(),
-                    fallback_url: Some((*gh).to_string()),
+                    fallback_url: (!gh.is_empty()).then(|| (*gh).to_string()),
                     file_name: mirror.rsplit('/').next().unwrap_or("spt.7z").to_string(),
                     md5: Some((*md5).to_string()),
                     sha256: None,
@@ -561,7 +580,7 @@ impl Installer {
         Self::builtin_releases()
     }
 
-    async fn find_release(&self, net: &Net, version: &str) -> AppResult<SptRelease> {
+    pub(crate) async fn find_release(&self, net: &Net, version: &str) -> AppResult<SptRelease> {
         if let Some((_, list)) = self.cached_releases.lock().await.clone() {
             if let Some(found) = list.into_iter().find(|r| r.version == version) {
                 return Ok(found);
@@ -579,6 +598,20 @@ impl Installer {
             .into_iter()
             .find(|r| r.version == version)
             .ok_or_else(|| AppError::new(format!("未找到官方 SPT 版本：{version}，请先刷新版本列表")))
+    }
+
+    /// 核对用户自己下载的包是不是官方的这个版本。只读，不对也不删
+    pub(crate) async fn verify_local(&self, net: &Net, version: &str, file: &Path) -> AppResult<()> {
+        if !file.is_file() {
+            return Err(AppError::new(format!("找不到这个压缩包：{}", file.display())));
+        }
+        let release = self.find_release(net, version).await?;
+        if release.sha256.is_none() && release.md5.is_none() {
+            return Err(AppError::new(format!("官方没有公布 SPT {version} 的校验值，核对不了这个包，请改用在线下载")));
+        }
+        verify_spt_archive(file, &release)
+            .await
+            .map_err(|_| AppError::new(format!("这个压缩包和官方的 SPT {version} 不一样，可能是别的版本，或者没有下载完整")))
     }
 
     /// 下载并校验官方 SPT 发布包；已存在且校验通过时复用，支持官方镜像与 GitHub 直链互为回退。
@@ -970,7 +1003,7 @@ pub fn merge_releases(official: Vec<SptRelease>, github: Vec<SptRelease>) -> Vec
     out
 }
 
-async fn find_root<F>(root: &Path, marker: F) -> AppResult<PathBuf>
+pub(crate) async fn find_root<F>(root: &Path, marker: F) -> AppResult<PathBuf>
 where
     F: Fn(&Path) -> bool,
 {
@@ -1058,6 +1091,25 @@ pub(crate) fn free_space(path: &Path) -> Option<u64> {
         GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None).ok()?;
     }
     Some(free)
+}
+
+/// 目录里游戏的 EFT 版本，读不出来时为空
+pub(crate) fn game_version(root: &Path) -> String {
+    pe_versions(&root.join("EscapeFromTarkov.exe")).map(|(file, product)| eft_version(file, product)).unwrap_or_default()
+}
+
+/// 游戏版本 `have` 合不合 `need` 的要求，看不出来时为 None。官方清单只写构建号（如 40743）
+pub(crate) fn game_fits(need: &str, have: &str) -> Option<bool> {
+    if !need.is_empty() && !need.contains('.') {
+        return have.rsplit('.').next().filter(|b| !b.is_empty()).map(|build| build == need);
+    }
+    eft_version_matches(need, have)
+}
+
+/// `base`（SPT_Runtime 或 SPT）里的服务端要求哪个 EFT 版本
+pub(crate) async fn required_game(base: &Path) -> String {
+    let core = read_json_safe(base.join("SPT_Data").join("configs").join("core.json")).await.unwrap_or_default();
+    core.get("compatibleTarkovVersion").and_then(Value::as_str).unwrap_or("").trim().to_string()
 }
 
 /// EFT 的 FileVersion 末段是构建号，ProductVersion 末段是修订号。

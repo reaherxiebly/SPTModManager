@@ -22,7 +22,7 @@ const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chr
 
 const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1&names=1&ai=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
-const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
+const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'spt', 'setup'];
 
 /** 名字、准备（到切换前的样子）、切换、截哪一块；move 表示内容本来就会整体平移，不算误动；look 是整屏换外观，看亮度；dir 是换了游戏目录，导航栏上的模组数量会跟着变，不算；turn 是换导航位置，滑动而不是淡化 */
 const CASES = [
@@ -41,7 +41,9 @@ const CASES = [
   ['模组库：换一个模组', `go('lib');setTimeout(()=>$$('[data-act=lib-sel]')[0].click(),60)`, `$$('[data-act=lib-sel]')[2].click()`, '#scr-lib .side', { ind: 1 }],
   ['模组库：搜常用词', `LB.qs.mods='';go('lib');browse(1)`, `$$('[data-act=lib-kw]').find(e=>e.dataset.v==='SAIN').click()`, '#scr-lib .view'],
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
-  ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
+  ['版本：总览 → 更新页', `await openV('');`, `verOpen('5.0.0')`, '#main', { move: 1 }],
+  ['版本：更新页 → 总览', `await openV('5.0.0');`, `verOpen()`, '#main', { move: 1 }],
+  ['版本：模组的筛选', `await openV('5.0.0');VP.f='all';rerender('spt');$('.vact').scrollIntoView()`, `$('[data-act=ver-f][data-v=up]').click()`, '#scr-spt .view', { after: `VP.f='all'` }],
   ['命名：换一组', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `$('[data-act=nm-only][data-v=all]').click()`, '.scrim .dlg', { after: `closeDlg()` }],
   ['命名：起好名字', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `nmTop().items.forEach(i=>Object.assign(i,{st:'ok',zh:'中文名',en:'English Name',v:'1.2.0',by:'forge'}));soft('dlg');nmDraw()`, '.scrim .dlg', { after: `closeDlg()` }],
   ['命名：整理目录', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc');for(const i of nmTop().items)i.td={state:'ok'}`, `$('[data-change=nm-tidy]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
@@ -50,13 +52,13 @@ const CASES = [
   ['汉化：筛选时准备条不动', `LZ.tab='mods';LZ.f='all';go('lang');rerender('lang')`, `$('[data-act=lz-f][data-v=no]').click()`, '#scr-lang .lzp', { fixed: 1, after: `LZ.f='all'` }],
   ['汉化：换到 Fika 端', `LZ.tab='mods';LZ.f='all';LT.to='main';go('lang');loadLoc('headless');rerender('lang')`, `$('[data-act=lt-to][data-v=headless]').click()`, '#scr-lang .view', { after: `LT.to='main';rerender('lang')`, move: 1 }],
   ['页签：模组汉化 → 添加汉化', `LZ.tab='mods';go('lang');rerender('lang')`, `$('[data-act=lz-tab][data-v=add]').click()`, '#main', { move: 1, after: `LZ.tab='mods'` }],
-  ['弹窗：汉化内容的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.V){lzOpen(lzMods('main').find(m=>m.name==='SAIN').id,'main')}LZ.V.f='all';rerender('loc')`, `$('.dlg [data-act=lz-vf][data-v=no]').click()`, '.scrim .dlg', { after: `if(LZ.V)closeDlg()`, move: 1 }],
+  ['弹窗：汉化内容的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.V){lzOpen(lzMods('main').find(m=>m.name.startsWith('SAIN')).id,'main')}LZ.V.f='all';rerender('loc')`, `$('.dlg [data-act=lz-vf][data-v=no]').click()`, '.scrim .dlg', { after: `if(LZ.V)closeDlg()`, move: 1 }],
   ['弹窗：翻译窗口的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.T)lzPick();LZ.T.only='need';rerender('loc')`, `$('.dlg [data-act=lz-only][data-v=all]').click()`, '.scrim .dlg', { after: `if(LZ.T)closeDlg()`, move: 1 }],
-  ['汉化：详情里开始查找', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})})`, `$('.side [data-act=lz-look]').click()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
-  ['汉化：详情里出结果', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})});for(let i=0;i<90&&$('#scr-lang .side [data-act=lz-look]')?.dataset.id!==LZ.sel;i++)await new Promise(r=>setTimeout(r,16));if(!LZ.look)$('#scr-lang .side [data-act=lz-look]').click()`, `__fin()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
+  ['汉化：详情里开始查找', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name.startsWith('SAIN')).id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})})`, `$('.side [data-act=lz-look]').click()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
+  ['汉化：详情里出结果', `LZ.tab='mods';LZ.f='all';LZ.ev=false;go('lang');LZ.sel=lzMods('main').find(m=>m.name.startsWith('SAIN')).id;rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})});for(let i=0;i<90&&$('#scr-lang .side [data-act=lz-look]')?.dataset.id!==LZ.sel;i++)await new Promise(r=>setTimeout(r,16));if(!LZ.look)$('#scr-lang .side [data-act=lz-look]').click()`, `__fin()`, '#scr-lang .side', { after: `window.__fin?.();modLocFind=window.__find` }],
   ['弹窗：查找窗口的筛选', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.S)lzFind();LZ.S.only='need';rerender('loc')`, `$('.dlg [data-act=lz-sonly][data-v=all]').click()`, '.scrim .dlg', { after: `if(LZ.S)closeDlg()`, move: 1 }],
   ['弹窗：开始查找', `LZ.tab='mods';go('lang');rerender('lang');window.__find||=modLocFind;modLocFind=()=>new Promise(r=>{window.__fin=()=>r({kind:'pack',at:new Date().toISOString(),mode:'web',title:'演示汉化',text:'独立插件',url:'https://example.com',proofs:[{from:'local',mark:'no',text:'设置文件是英文'}]})});if(!LZ.S)lzFind();LZ.S.on=new Set(lzMods('main').slice(0,1).map(m=>m.id));LZ.S.only='all';rerender('loc')`, `$('.dlg [data-act=lz-sgo]').click()`, '.scrim .dlg .db', { after: `window.__fin?.();modLocFind=window.__find;if(LZ.S)closeDlg()`, move: 1 }],
-  ['弹窗：导入窗口换成结果', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.M)lzImp(lzMods('main').find(m=>m.name==='SAIN').id);LZ.M.r=null;LZ.M.url='E:\\\\SAIN.ZhCN-v3.zip';rerender('loc')`, `post('/api/mod-loc/read',{project:'main',guid:'me.sol.sain',source:LZ.M.url}).then(r=>{LZ.M.r=r;soft('dlg');rerender('loc')})`, '.scrim .dlg', { after: `if(LZ.M)closeDlg()`, move: 1 }],
+  ['弹窗：导入窗口换成结果', `LZ.tab='mods';go('lang');rerender('lang');if(!LZ.M)lzImp(lzMods('main').find(m=>m.name.startsWith('SAIN')).id);LZ.M.r=null;LZ.M.url='E:\\\\SAIN.ZhCN-v3.zip';rerender('loc')`, `post('/api/mod-loc/read',{project:'main',guid:'me.sol.sain',source:LZ.M.url}).then(r=>{LZ.M.r=r;soft('dlg');rerender('loc')})`, '.scrim .dlg', { after: `if(LZ.M)closeDlg()`, move: 1 }],
   ['存档：换一个', `go('save')`, `$$('[data-act=sv-pick]').find(b=>b.getAttribute('aria-current')!=='page').click()`, '#scr-save .view'],
   ['联机：这台电脑 → 别的电脑', `if(farOn())await farSet(false);go('fika')`, `$('[data-act=far-set][data-v=far]').click()`, '#scr-fika .view', { after: `if(farOn())await farSet(false);`, move: 1 }],
   ['联机：别的电脑 → 这台电脑', `if(!farOn())await farSet(true);go('fika')`, `$('[data-act=far-set][data-v=here]').click()`, '#scr-fika .view', { move: 1 }],
@@ -149,6 +151,7 @@ async function open(n, errs) {
   await load(DEMO);
   // 电脑忙的时候后面的脚本会晚一点才到
   if (!await until(`document.readyState==='complete'&&typeof go==='function'&&typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 20000)) throw new Error('预览页 20 秒还没打开');
+  await ev(`window.openV=async v=>{verOpen(v);for(let i=0;i<100&&!(v?VP.chk[v]?.st==='ok'&&$('.sgr'):VP.ov);i++)await new Promise(r=>setTimeout(r,50))};1`);
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };

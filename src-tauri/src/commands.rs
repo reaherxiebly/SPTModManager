@@ -181,6 +181,12 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
     if let Err(err) = crate::save_sync::leaving(&state.paths, &before, &config).await {
         crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
     }
+    if before.main_path != config.main_path {
+        // 「版本」页要列出用过的几套，方便换回去
+        if let Err(err) = crate::spt_update::remember(&state.paths, &before).await {
+            crate::applog::warn("spt_update", format!("没能记住原来的主端目录：{}", err.error));
+        }
+    }
     save_config(&state.paths, &config).await?;
     if let Err(err) = crate::save_sync::switched(&state.paths, &state.records, &before, &config).await {
         crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
@@ -2470,11 +2476,18 @@ pub(crate) async fn adopt_installed_main(paths: &crate::paths::Paths, records: &
     let changed = previous.is_empty() || !crate::util::same_location(Path::new(&previous), Path::new(&target));
     config.main_path = crate::util::normalize_path(Path::new(&target)).to_string_lossy().to_string();
     // 新主端与原 Fika / Headless 端是同一目录时（例如把旧 Headless 目录清空后重装），清掉第二端避免冲突
+    // 装的是另一个系列时，原来的 Fika 端连不上它，和原来的主端一起记下来，之后整套换回去
+    let other_series = !config.headless_path.is_empty()
+        && crate::compat::series_label(&detect_project(&config.headless_path).await.spt_version)
+            != crate::compat::series_label(&detected.spt_version);
     if !config.headless_path.is_empty()
-        && crate::util::same_location(Path::new(&config.main_path), Path::new(&config.headless_path))
+        && (other_series || crate::util::same_location(Path::new(&config.main_path), Path::new(&config.headless_path)))
     {
         config.headless_path.clear();
         config.headless_enabled = false;
+    }
+    if changed {
+        crate::spt_update::remember(paths, &before).await?;
     }
     if let Err(err) = crate::save_sync::leaving(paths, &before, &config).await {
         crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
@@ -2528,12 +2541,16 @@ fn main_adopted_message(summary: &Value) -> String {
 
 /// 查找本机已安装的 SPT（官方安装器装完后，或用户不记得装在哪里时使用）。
 #[tauri::command]
-pub async fn spt_find_installs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+pub async fn spt_find_installs(state: tauri::State<'_, AppState>, dir: Option<String>) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
     let found = tokio::task::spawn_blocking(|| crate::discover::scan(&crate::discover::default_roots()))
         .await
         .map_err(|e| AppError::new(format!("查找失败：{e}")))?;
     let mut items = Vec::new();
+    // 用户指定的位置可能不在常见的地方，单独看一眼
+    let extra = dir.map(PathBuf::from).filter(|d| crate::detect::server_exe_base(d).is_some());
+    let extra = extra.filter(|d| !found.iter().any(|(f, _)| crate::util::same_location(f, d)));
+    let found = found.into_iter().chain(extra.map(|d| (d, crate::discover::InstallKind::Modern)));
     for (dir, kind) in found {
         let text = dir.to_string_lossy().to_string();
         let detected = detect_project(&text).await;
@@ -2613,6 +2630,68 @@ pub async fn spt_auto_install(state: tauri::State<'_, AppState>, body: Value) ->
     })
     .await;
     Ok(json!({ "jobId": job_id }))
+}
+
+/// 「版本」页：用过的几套 SPT、更新前的备份。
+#[tauri::command]
+pub async fn spt_overview(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    state.recovery.run(&state.paths).await;
+    Ok(crate::spt_update::overview(&state.paths, &load_config(&state.paths).await).await)
+}
+
+/// 更新到 `version` 前要告诉用户的情况。只读，不下载。
+#[tauri::command]
+pub async fn spt_update_check(state: tauri::State<'_, AppState>, version: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    crate::spt_update::check(&state.paths, &config, &state.installer, &state.net, &version).await
+}
+
+/// 直接更新现在的目录。body 为 { version, file }，`file` 是用户自己下载的包，可以没有。
+#[tauri::command]
+pub async fn spt_update_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    ensure_stopped(&state, &config, "再更新 SPT").await?;
+    let (version, file) = (text_of(&body, "version").to_string(), text_of(&body, "file").to_string());
+    let (paths, installer, net) = (state.paths.clone(), state.installer.clone(), state.net.clone());
+    let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
+        let log = move |message: String| {
+            let job = job.clone();
+            tokio::spawn(async move { crate::jobs::log_line(&job, message).await });
+        };
+        let ask = crate::spt_update::Job { paths: &paths, config: &config, version: &version, file: &file };
+        crate::spt_update::apply(ask, &installer, &net, log).await
+    })
+    .await;
+    Ok(json!({ "jobId": job_id }))
+}
+
+/// 停下还没开始写文件的更新。`stopped` 为假说明已经在换文件，停不了。
+#[tauri::command]
+pub async fn spt_update_cancel(state: tauri::State<'_, AppState>, version: String) -> AppResult<Value> {
+    Ok(json!({ "stopped": crate::spt_update::cancel(&state.net, &version) }))
+}
+
+/// 退回更新前。body 为 { id, saves }，`saves` 为 "old" 时存档也换回更新前的。
+#[tauri::command]
+pub async fn spt_update_undo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    ensure_stopped(&state, &config, "再退回").await?;
+    let old = text_of(&body, "saves") == "old";
+    crate::spt_update::undo(&state.paths, &state.records, &config, text_of(&body, "id"), old).await
+}
+
+#[tauri::command]
+pub async fn spt_update_drop(state: tauri::State<'_, AppState>, id: String) -> AppResult<Value> {
+    crate::spt_update::drop_backup(&state.paths, &id).await?;
+    Ok(json!({ "ok": true }))
+}
+
+/// 换成另一套 SPT，主端和它的 Fika 端一起换。
+#[tauri::command]
+pub async fn spt_switch(state: tauri::State<'_, AppState>, main: String) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    ensure_stopped(&state, &config, "再换成另一套").await?;
+    crate::spt_update::switch(&state.paths, &state.records, &config, &main).await
 }
 
 // ---------------------------------------------------------------- 汉化
