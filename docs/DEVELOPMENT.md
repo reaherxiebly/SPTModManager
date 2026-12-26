@@ -204,7 +204,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **加功能的顺序**
 
-先在设计画布上做好原型，再改界面，最后完善后端。每一步怎么做、哪个功能对应哪张画板，见 [功能开发流程](WORKFLOW.md)。
+先在设计画布上做好原型，再改界面，最后完善后端。每一步怎么做、哪个功能对应哪些原型场景，见 [功能开发流程](WORKFLOW.md)。
 
 **界面预览**
 

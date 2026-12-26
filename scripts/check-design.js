@@ -1,6 +1,6 @@
 // 检查「先原型、再代码」的流程：对照 docs/WORKFLOW.md 里的表格
 //   node scripts/check-design.js              检查整张表
-//   node scripts/check-design.js "模组更新"    开工前的关卡：这个功能的画板必须已经做好并更新到画布
+//   node scripts/check-design.js "模组更新"    开工前的关卡：这个功能的原型场景必须已经做好并更新到画布
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -34,20 +34,24 @@ if (only && !picked.length) {
 const hasDesign = fs.existsSync(path.join(design, 'published.json'));
 if (!hasDesign && only) problems.push(`找不到原型源码：${design}。可以用环境变量 SPT_DESIGN_DIR 指定位置`);
 const published = hasDesign ? JSON.parse(fs.readFileSync(path.join(design, 'published.json'), 'utf8')).files : {};
+// 画布上一张画板装着一个区域的多个场景。对照表写的是场景名，原型生成时记下了每个场景在哪张画板里
+const statesFile = path.join(design, 'design', 'states.json');
+const states = fs.existsSync(statesFile) ? JSON.parse(fs.readFileSync(statesFile, 'utf8')) : null;
 
 for (const r of picked) {
   if (!['原型', '已实现'].includes(r.status)) problems.push(`「${r.name}」的状态只能写「原型」或「已实现」，现在是「${r.status}」`);
-  if (!r.boards.length) problems.push(`「${r.name}」没有对应的画板`);
+  if (!r.boards.length) problems.push(`「${r.name}」没有对应的场景`);
   if (hasDesign) for (const b of r.boards) {
-    const file = path.join(design, 'design', 'project', b + '.dc.html');
-    if (!fs.existsSync(file)) { problems.push(`「${r.name}」的画板 ${b} 不存在`); continue; }
+    const board = states ? states[b] : b;
+    const file = board && path.join(design, 'design', 'project', board + '.dc.html');
+    if (!file || !fs.existsSync(file)) { problems.push(`「${r.name}」的场景 ${b} 不存在`); continue; }
     const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-    const live = published[`project/${b}.dc.html`];
+    const live = published[`project/${board}.dc.html`];
     if (live === sha) continue;
     // 所有画板共用一份源码，别人改任何一处都会让全部画板变样。整表检查只提示，开工前的关卡仍然要求一致
-    if (!live) problems.push(`「${r.name}」的画板 ${b} 还没有更新到画布`);
-    else if (only) problems.push(`「${r.name}」的画板 ${b} 在本地改过，还没有更新到画布。如果不是你改的，说明有别的会话正在改原型，等它更新完再开工`);
-    else editing.add(b);
+    if (!live) problems.push(`「${r.name}」的场景 ${b} 所在的画板 ${board} 还没有更新到画布`);
+    else if (only) problems.push(`「${r.name}」的场景 ${b} 所在的画板 ${board} 在本地改过，还没有更新到画布。如果不是你改的，说明有别的会话正在改原型，等它更新完再开工`);
+    else editing.add(board);
   }
   if (r.status !== '已实现') continue;
   if (!r.ui.length || !r.commands.length) problems.push(`「${r.name}」标了已实现，但没有写界面文件或后端命令`);
