@@ -134,7 +134,14 @@
     if (path === '/api/spt/install') return invoke('spt_install', { body });
     if (path === '/api/spt/discard') return invoke('spt_discard', { body });
     if (path === '/api/spt/upgrade-check') return invoke('spt_upgrade_check', { body });
-    if (path === '/api/spt/find') return invoke('spt_find_installs');
+    if (path === '/api/spt/find') return invoke('spt_find_installs', { dir: query.dir || null });
+    if (path === '/api/spt/overview') return invoke('spt_overview');
+    if (path === '/api/spt/update-check') return invoke('spt_update_check', { version: query.version || '' });
+    if (path === '/api/spt/update-apply') return invoke('spt_update_apply', { body });
+    if (path === '/api/spt/update-cancel') return invoke('spt_update_cancel', { version: body.version });
+    if (path === '/api/spt/update-undo') return invoke('spt_update_undo', { body });
+    if (path === '/api/spt/update-drop') return invoke('spt_update_drop', { id: body.id });
+    if (path === '/api/spt/switch') return invoke('spt_switch', { main: body.main });
     if (path === '/api/prep/runtimes') return invoke('prep_runtimes', { channel: query.channel || '10.0' });
     if (path === '/api/prep/install-runtime') return invoke('prep_install_runtime', { body });
     if (path === '/api/prep/catalog') return invoke('prep_catalog', { refresh: query.refresh === '1' });

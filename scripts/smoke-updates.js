@@ -1,5 +1,5 @@
 'use strict';
-// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 升级 SPT 前的检查 → 安装时关联 → 自动更新」，以及
+// 在真实程序里走一遍「关联 Forge → 更新（带前置）→ 更新 SPT：检查、换成补丁、退回 → 安装时关联 → 自动更新」，以及
 // 「关联 GitHub 项目 → 更新 → 确认没写适配版本的新版 → 粘贴项目地址安装」→「存档：检查、修复、换回、从旧目录带过来、分清哪个在用、两端同步、删除和回收站、不再使用 Fika 端」→「启动页的个人记录」，再核对磁盘上的结果。
 // 界面预览（scripts/ui-preview）用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。
 //
@@ -9,6 +9,7 @@
 // 游戏目录、数据目录、浏览器目录都建在系统临时目录里，Forge 和 GitHub 换成本机的假接口，不联网，结束后全部删掉。
 // 管理器同时只能开一个。正在用的不想关，构建时换一个标识就互不影响：
 //   npx tauri build --debug --no-bundle --config '{"identifier":"spt.smoke.test"}'
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -63,6 +64,13 @@ function prepare() {
       Inventory: { equipment: n(1), stash: n(2), items: [{ _id: n(1), _tpl: '55d7217a4bdc2d86028b456d' }, { _id: n(2), _tpl: '566abbc34bdc2d92178b4576' },
         ...(dir === 'game' ? [{ _id: n(3), _tpl: MOD_ITEM, parentId: n(2), slotId: 'hideout' }, { _id: n(4), _tpl: PISTOL, parentId: n(3), slotId: 'main' }, { _id: n(5), _tpl: PISTOL, parentId: n(99), slotId: 'main' }] : [])] } } } }));
   }
+  // SPT 4.1.7 的发布包和版本列表：列表写成刚读过的样子，管理器就不联网
+  put(at('game', 'SPT_Runtime', 'SPT_Data', 'configs', 'http.json'), '{"ip":"0.0.0.0","port":7000,"backendIp":"127.0.0.1","backendPort":7000}');
+  zip(at('inbox', 'SPT-4.1.7.zip'), [['SPT_Runtime/SPT.Server.exe', Buffer.from('new server')], ['SPT_Runtime/SPT_Data/configs/core.json', Buffer.from('{"sptVersion":"4.1.7","compatibleTarkovVersion":"0.16.9.40743"}')],
+    ['SPT_Runtime/SPT_Data/configs/http.json', Buffer.from('{"ip":"127.0.0.1","port":6969,"backendIp":"127.0.0.1","backendPort":6969,"added":true}')], ['SPT_Runtime/new-in-417.txt', Buffer.from('new')]]);
+  const pack = fs.readFileSync(at('inbox', 'SPT-4.1.7.zip'));
+  const release = (version, gameVersion, o) => ({ version, name: 'SPT ' + version, gameVersion, checkedAt: '2026-12-18', url: 'https://localhost/SPT.zip', fileName: 'SPT.zip', bytes: pack.length, source: '', runtimeChannel: '10.0', runtimes: [], origins: ['official'], channel: 'stable', ...o });
+  put(at('data', 'spt-releases-cache.json'), JSON.stringify({ fetchedAt: Date.now(), sources: {}, releases: [release('5.0.0', '1.3.5.1.48982', { series: '5.0' }), release('4.1.7', '0.16.9.5.40743', { series: '4.1', md5: crypto.createHash('md5').update(pack).digest('base64') })] }));
   put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
 }
 
@@ -168,15 +176,29 @@ async function run(js) {
   ok('更新后有安装清单和来源', manifestOf(77)?.forgeVersion === '1.1.0', JSON.stringify(manifestOf(77)));
   ok('前置记着是谁需要的', String(manifestOf(6)?.depFor?.id) === '77', JSON.stringify(manifestOf(6)?.depFor));
 
-  // 升级 SPT 前的检查：只看，不动文件。官方版本列表不联网，直接给一个
+  // 更新 SPT 前的检查：只看，不动文件
   const before = plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll');
-  const up = await js(`D.releases = [{ version: '5.0.0', channel: 'stable', notes: '', source: '' }]; openSpt(); await until(() => SG.st === 'ok' || SG.st === 'err'); if (SG.st === 'err') throw new Error(SG.err); await until(() => $('.dlg .sgr'));
-    const r = Object.fromEntries(sgRows().map(x => [x.it.name, [x.k, x.m.why, x.m.target?.version || '']])); const plan = JSON.parse(store.get('spt-mm.upPlan', '{}')); closeDlg(); store.set('spt-mm.upPlan', ''); return { r, target: plan.target, n: plan.items?.length };`);
+  const up = await js(`if (!releaseList().length) await loadReleases(); await until(() => newerSpts().length === 2); verOpen('5.0.0'); const s = () => sgOf('5.0.0'); await until(() => ['ok', 'err'].includes(s().st)); if (s().st === 'err') throw new Error(s().err); await until(() => $('#scr-spt .sgr'));
+    await until(() => ['ok', 'err'].includes(VP.chk['5.0.0']?.st)); const c = VP.chk['5.0.0'];
+    const r = Object.fromEntries(sgRows('5.0.0').map(x => [x.it.name, [x.k, x.m.why, x.m.target?.version || '']])); const plan = readPlan(); PLAN.save(null); return { r, target: plan.target, n: plan.items?.length, kind: c.r?.kind, dir: c.r?.dir, err: c.err };`);
   const fate = name => Object.entries(up.r).find(([k]) => k.includes(name))?.[1].join();
-  ok('升级前检查：有适配新系列的版本', fate('Demo') === 'up,written,2.0.0', JSON.stringify(up));
-  ok('升级前检查：来源上只有旧系列的版本', fate('Helper') === 'no,other,', JSON.stringify(up));
-  ok('升级前检查：没关联的说不准', fate('GhMod') === 'ask,unlinked,', JSON.stringify(up));
+  ok('更新前检查：有适配新系列的版本', fate('Demo') === 'up,written,2.0.0', JSON.stringify(up));
+  ok('更新前检查：来源上只有旧系列的版本', fate('Helper') === 'no,other,', JSON.stringify(up));
+  ok('更新前检查：没关联的说不准', fate('GhMod') === 'ask,unlinked,', JSON.stringify(up));
+  ok('大版本要另外装一套', up.kind === 'big' && up.dir === at('SPT-5.0.0'), JSON.stringify(up));
   ok('检查后存下清单，文件没有变', up.target === '5.0.0' && up.n === 3 && before === plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll'), JSON.stringify(up));
+
+  // 补丁直接更新，再退回去
+  const rt = f => text(at('game', 'SPT_Runtime', f)), kept417 = rt('user/profiles/' + SAVE + '.json');
+  const fix = await js(`verOpen('4.1.7'); await until(() => ['ok', 'err'].includes(VP.chk['4.1.7']?.st)); if (VP.chk['4.1.7'].err) throw new Error(VP.chk['4.1.7'].err); const kind = VP.chk['4.1.7'].r.kind;
+    await until(() => !UP.run && !anyRunning()); await fixRun(${JSON.stringify(at('inbox', 'SPT-4.1.7.zip'))}); await until(() => !VP.job && VP.ov?.backups.length); return { kind, err: VP.err, v: targetVer('main'), backs: VP.ov.backups, run: curRun()?.on, t: $('#scr-spt .st').textContent };`);
+  ok('补丁直接更新现在的目录', fix.kind === 'fix' && !fix.err && fix.v === '4.1.7' && fix.run === '4.1.7' && /4\.1\.7/.test(rt('SPT_Data/configs/core.json')) && rt('SPT.Server.exe') === 'new server' && rt('new-in-417.txt') === 'new', JSON.stringify(fix));
+  const net417 = JSON.parse(rt('SPT_Data/configs/http.json') || '{}');
+  ok('改过的端口带过去，新版加的字段也在', net417.port === 7000 && net417.ip === '0.0.0.0' && net417.added === true, JSON.stringify(net417));
+  ok('存档和模组没有动', rt('user/profiles/' + SAVE + '.json') === kept417 && before === plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll'));
+  const undone = await js(`(await until(() => { const b = $('#scr-spt .st [data-act=ver-back]'); return b && !b.disabled && b; })).click(); (await until(() => $('.dlg [data-act=sk-go]'))).click(); await until(() => targetVer('main') === '4.1.5' && !DLG.length && !VP.busy, 20000); await until(() => !VP.ov.backups.length); return { run: RUN.read(), see: VP.see };`);
+  ok('退回更新前的版本', !undone.run && !undone.see && /4\.1\.5/.test(rt('SPT_Data/configs/core.json')) && rt('SPT.Server.exe') === '' && !rt('new-in-417.txt') && JSON.parse(rt('SPT_Data/configs/http.json')).port === 7000, JSON.stringify(undone));
+  await js(`PLAN.save(null); go('mods');`);
 
   // 拖入压缩包，在安装确认里关联并打开自动更新
   await js(`handleFiles([${JSON.stringify(at('inbox', 'Other-1.0.0.zip'))}]); (await until(() => $('.dlg [data-act=inst-link]'))).click(); await until(() => DLG.length === 2 && !LK.load);

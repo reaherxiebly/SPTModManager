@@ -113,7 +113,7 @@
       if (same) return { tag: i.tag, id: i.id, guess: false, fate: 'ok', why: 'series', target: null, newest: null, constraint: i.compat ? i.compat.label : '' };
       const p = off ? null : plan[i.name], v = (version, constraint) => version ? { version, constraint, published: '2026-12-21T08:00:00Z', fika: 'compatible' } : null;
       if (!p) return { tag: i.tag, id: i.id, guess: false, fate: 'ask', why: i.id == null ? 'unlinked' : 'unread', target: null, newest: null, constraint: '' };
-      return { tag: i.tag, id: i.id ?? (i.name === 'Waypoints' ? 8 : null), guess: i.id == null, name: i.name === 'Waypoints' ? FORGE[8].name : i.name, category: i.name === 'SAIN' ? 1 : 2, fate: p[0], why: p[1], target: v(p[2], p[3]), newest: v(p[4], p[5]), constraint: p[1] === 'open' ? '>=4.1.0' : '~4.1.0' };
+      return { tag: i.tag, id: i.id ?? { MoreBots: 101, SAIN: 7, 'Server Value Modifier': 9, 'UI Fixes': 12, Waypoints: 8 }[i.name] ?? null, guess: i.id == null, name: i.name === 'Waypoints' ? FORGE[8].name : i.name, category: i.name === 'SAIN' ? 1 : 2, fate: p[0], why: p[1], target: v(p[2], p[3]), newest: v(p[4], p[5]), constraint: p[1] === 'open' ? '>=4.1.0' : '~4.1.0' };
     });
     return { version: body.version, from: body.from, same, mods, fika: body.fika ? { ok: same, version: same ? '2.4.1' : null } : null, warning: off ? '连接 forge.sp-tushonka.com 超时' : '', githubLimited: false, checkedAt: Date.now() };
   };

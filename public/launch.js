@@ -26,7 +26,7 @@ function renderProcs(p) {
   PS.p = p;
   // 服务端关掉时才把进度写完：重新看一遍两端谁更新
   if (served && !grp('server').running && SV.st) setTimeout(() => loadSaves(true, U.page !== 'save'), 800);
-  if (was !== anyRunning()) rerender('mods', 'updates');
+  if (was !== anyRunning()) rerender('mods', 'updates', 'spt', 'sptdlg');
   if (was !== anyRunning() || live !== fkLive() || busy !== svBusy()) rerender('savedlg', 'save'); // 开着的窗口里「先停止服务端」跟着变
   for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); syNews(e); }
   watchRecords(p.recordsRev); watchSaves(p.savesRev);
@@ -84,6 +84,7 @@ async function stopAll() {
 const askStop = k => ask(!srvOnly() ? (n => ({ title: `停止${n}？`, text: '有朋友连着。' + (k === 'headless' ? '由它主持的对局会中断，没打完的那一局可能不会保存。服务端继续运行。' : '停止以后他们会断开，没打完的那一局可能不会保存。'), ok: `停止${n}`, danger: true }))({ headless: ' Headless', server: '服务端' }[k] || '全部') : k === 'headless' ? { title: '停止 Headless？', text: '由它主持的对局会中断，没打完的那一局可能不会保存。服务端继续运行。', ok: '停止 Headless', danger: true } : { title: '停止服务器？', text: '正在玩的人会断开连接，没打完的那一局可能不会保存。', ok: '停止服务器', danger: true });
 /** 正在更新模组时不启动程序，免得加载到只换了一半的文件 */
 function updatingNow() {
+  if (verBusy()) { toast('正在更新 SPT 或模组，做完再启动', { k: 'warn', act: '查看', run: () => verOpen(VP.see ? VP.on : '') }); return true; }
   if (!UP.run) return false;
   toast('正在更新模组，更新完再启动', { k: 'warn', act: '查看', run: () => openUpdates('new') });
   return true;
@@ -173,7 +174,7 @@ on('launch-help', () => openDlg({
 // ---------------- 建议处理：跨系列还在启用的模组、SPT 新版本 ----------------
 async function loadReleasesForTip() {
   if (D.releases?.length || !hasMain()) return;
-  try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; rerender('launch', 'set', 'setup'); } catch { /* 下次打开页面再读 */ }
+  try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; resumeWait(); rerender('launch', 'set', 'setup', 'spt', 'shell'); } catch { /* 下次打开页面再读 */ }
 }
 function todoItems() {
   const list = [], ups = UP.run ? [] : upView().news;
@@ -191,14 +192,13 @@ function todoItems() {
       list.push({ w: true, key: 'x:' + it.id + end, n: `${it.name} 只适配 SPT ${compatShort(c).t}`, d: `${hasFika() ? sideLabel(end) + '，' : ''}和当前的 ${targetVer(end)} 不是同一系列，进游戏后可能报错。`, a: '关闭它', act: `data-act="todo-off" data-id="${esc(it.id)}" data-end="${end}"`, busy });
     }
   }
-  const n = newSpt();
-  if (n && !sptMuted(n.v)) list.push({ w: false, key: 'rel', n: `SPT ${n.v} 已发布`, d: `当前是 ${n.cur}。${n.same ? '同一系列内升级，已装模组一般可以继续使用。' : '跨系列升级需要全新安装，先看看哪些模组还能用。'}`, a: '查看并检查模组', act: 'data-act="sg-open"', x: `data-act="todo-x" data-v="${esc(n.v)}"` });
+  const ver = verTodo();
+  list.push(...ver.filter(x => !x.top));
   const old = saveTodo();
   if (old) list.unshift(old);
   const lag = syncTodo();
   if (lag) list.unshift(lag);
-  const plan = planTodo();
-  if (plan) list.unshift(plan);
+  list.unshift(...ver.filter(x => x.top));
   if (!farOn() && !srvOnly() && RC.remote && store.get('spt-mm.farNo', '') !== RC.remote) list.unshift({ w: false, icon: 'users', key: 'far-tip', n: `上次连的是 ${RC.remote} 的服务端`, d: '服务端在别的电脑上时，这里不用再启动本机的服务端。', a: '以后直接连它', act: 'data-act="far-use"' });
   return list;
 }
@@ -328,6 +328,7 @@ function recentInstalls(n) {
 R.shell = function renderShell() {
   const nm = D.unified.filter(x => x.anyInstalled).length;
   $('#navModsN').textContent = nm || '';
+  $('#navVerN').textContent = hasMain() && tipSpt()?.v || '';
   const box = $('#run');
   const hide = U.page === 'launch';
   box.hidden = hide;
@@ -341,4 +342,4 @@ R.shell = function renderShell() {
   const stopNow = !LN.running && allUp();
   morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn fxb" data-act="stop-all"${attr('disabled', PS.busy)}><span class="fxl">${ic('stop')}停止全部</span></button>` : `<button type="button" class="btn pri fxb" data-act="launch-all"${attr('disabled', PS.busy || LN.running || (far ? !farAddr() : !!grp('inactiveServer').count))}><span class="fxl">${LN.running ? '<span class="spin on"></span>' + (far && LN.step !== 'launcher' ? '正在连接' : '正在启动') : ic('play') + (S ? '启动服务器' : '启动游戏')}</span></button>`}`);
 };
-ENTER.launch = () => { loadReleasesForTip(); loadRecords(); if (srvOnly() || hosting()) loadAddresses(); };
+ENTER.launch = () => { loadReleasesForTip(); verWarm(); loadRecords(); if (srvOnly() || hosting()) loadAddresses(); };

@@ -41,6 +41,7 @@
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 14 10l6.5 2L14 14l-2 6.5L10 14l-6.5-2L10 10z"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M4.5 4.5H16l3.5 3.5v11.5h-15z"/><path d="M8 4.5V9h7V4.5M8 19.5V13h8v6.5"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l.9 12.5h8.2L17 7M10.3 10.5v5.5M13.7 10.5v5.5"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3.5 19.5 7.5v9L12 20.5 4.5 16.5v-9z"/><path d="M4.8 7.7 12 11.5l7.2-3.8M12 11.5v8.8"/></symbol>
   <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 4.5h7.5L20 13l-7 7-8.5-8.5z"/><path d="M8.3 8.5v.1"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M5 19l.8-3.7L16 5.1l2.9 2.9L8.7 18.2z"/><path d="m13.8 7.3 2.9 2.9"/></symbol>
   <symbol id="i-to" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
@@ -75,6 +76,7 @@
       <button type="button" class="ni" data-go="fika"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="lb" data-t="联机">联机</span></button>
       <button type="button" class="ni" data-go="ai" id="navAi" hidden><svg aria-hidden="true"><use href="#i-spark"/></svg><span class="lb" data-t="AI 助手">AI 助手</span></button>
       <hr>
+      <button type="button" class="ni vn" data-go="spt"><svg aria-hidden="true"><use href="#i-box"/></svg><span class="lb" data-t="版本">版本</span><span class="num" id="navVerN"></span></button>
       <button type="button" class="ni" data-go="set"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="lb" data-t="设置">设置</span></button>
     </nav>
     <section class="run" id="run" aria-label="运行状态"></section>
@@ -90,6 +92,7 @@
     <section class="screen" id="scr-fika" data-page="fika" aria-label="联机" hidden></section>
     <section class="screen" id="scr-ai" data-page="ai" aria-label="AI 助手" hidden></section>
     <section class="screen" id="scr-set" data-page="set" aria-label="设置" hidden></section>
+    <section class="screen" id="scr-spt" data-page="spt" aria-label="SPT 版本" hidden></section>
     <section class="screen" id="scr-setup" data-page="setup" aria-label="安装 SPT" hidden></section>
     </div>
 
@@ -144,6 +147,7 @@
 <script src="/loc-find.js?v=2.26.0"></script>
 <script src="/role.js?v=2.26.0"></script>
 <script src="/upgrade.js?v=2.26.0"></script>
+<script src="/version.js?v=2.26.0"></script>
 <script src="/saves.js?v=2.26.0"></script>
 <script src="/save-sync.js?v=2.26.0"></script>
 <script src="/tags.js?v=2.26.0"></script>

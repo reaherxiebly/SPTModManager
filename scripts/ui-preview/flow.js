@@ -13,9 +13,18 @@
 //   T.github   /?gh=1              GitHub 来源：需要确认、换文件、关联、从 GitHub 下载
 //   T.clash    /?gh=1&clash=1      新版会覆盖其他模组的文件：自动更新不装，手动更新和 GitHub 下载先问
 //   T.ghlimit  /?gh=1&limit=1      GitHub 限制查询时的提示（ghoff=1 是连不上 GitHub）
-//   T.upgrade  /?spt5=1            升级 SPT：检查模组、找替代、装回清单（先清掉 localStorage 里的 spt-mm.relSeen 和 spt-mm.upPlan）
-//   T.upsame   /?nofika=1          同一系列内的新版、没有 Fika
-//   T.upoff    /?spt5=1&offline=1  连不上 Forge 时检查
+//   T.ver      /?spt5=1&oldpc=1&nolink=1  「版本」总览：提示、更新内容、不再提示、换一套、备份、安装页选到已有的文件夹
+//   T.vfix     /?spt5=1&mix=1&vstep=400&nolink=1  补丁：直接更新两端、关掉不适配的模组、退回
+//   T.vstop    /?nofika=1&vstep=700&nolink=1  补丁：取消、程序开着时、用下载好的包
+//   T.vnet     /?upfail=net&nolink=1  下载失败
+//   T.vlock    /?upfail=lock&nolink=1  换文件时失败，已经换回
+//   T.vbad     /?upbad=1&nort=1&spt5=1&nolink=1  更新前没检查成、缺运行库
+//   T.vbig     /?nofika=1&spt5=1  大版本：找替代、等安装器、带存档、换算、装模组、等到新版、换回原来那套
+//   T.vman     /?spt5=1&nolink=1&modfail=101  大版本：用现成的游戏文件装、有模组装不上、两端一起换回
+//   T.voff     /?spt5=1&offline=1&nolink=1  连不上 Forge 时也能更新
+//   T.vnone    /?norel=1          读不到官方版本
+//   T.vempty   /?empty=1          还没有 SPT
+//   T.vsrv     /?srv=1&spt5=1     只当服务器
 //   T.saves    /?svbad=1&spt5=1    存档：检查、对照新版、修复、换回、恢复备份、接 AI
 //   T.svmove   /?nofika=1&spt5=1   升级后把旧存档带过来、换算后核对（先清掉 localStorage 里 spt-mm. 开头的）
 //   T.svedge   /?svbroken=1&svfail=1&svbad=1  文件损坏、修复时核对不上
@@ -137,77 +146,109 @@
       ok('表格新版本', txt($$('.mods tr').find(r => /MoreBots/.test(r.textContent))));
       ok('没有错误', !LOGS.some(l => /出错|异常/.test(l.m)));
     }),
-    /* ?spt5 */
-    upgrade: suite(async ok => {
-      const row = n => $$('.dlg .sgr').find(r => txt($('b', r)) === n), clean = () => { store.set('spt-mm.relSeen', ''); store.set('spt-mm.upPlan', ''); };
-      clean(); await w(() => D.state && D.unified.length); go('launch');
-      ok('启动页有提示', await w(() => /SPT 5\.0\.0 已发布/.test(txt('.todo'))) && txt('.todo [data-key=rel]'));
-      ok('不会自己检查或安装', !calls('spt_upgrade_check').length && !calls('prep_install_item').length && !calls('spt_auto_install').length);
-      go('setup'); await w(() => $('[data-act=su-installer]')); await sleep(200);
-      ok('安装页的版本栏', /现在用的是 SPT 4\.1\.5.*SPT 5\.0\.0 更新了什么.*模组兼容性/.test(txt('.sgc')));
-      $('.sgc [data-act=sg-notes]').click(); ok('展开更新内容', await w(() => $('.sgc .fold.open') && /BepInEx 6/.test(txt('.sgn'))));
-      $('.sgc [data-act=ext]').click(); ok('打开发布页', await w(() => calls('open_external').some(x => /releases\/tag\/5\.0\.0$/.test(x.url))) && calls('open_external').at(-1).url);
-      $('[data-act=su-installer][data-launch="1"]').click(); ok('没检查过先问', await w(() => /先看看哪些模组/.test(txt(top()))) && !calls('prep_install_item').length);
-      inTop('[data-act=dlg-x]').click(); await sleep(250); ok('取消后不安装', !calls('prep_install_item').length && !DLG.length);
-      $('[data-act=su-installer][data-launch="1"]').click(); await w(() => inTop('[data-v=check]')); inTop('[data-v=check]').click();
-      ok('检查中', await w(() => /正在检查已安装的模组/.test(txt(top()))));
-      ok('检查完成', await w(() => $$('.dlg .sgr').length > 5) && $$('.dlg .sgr').map(r => txt($('b', r)) + '=' + txt($('.sgk', r))).join('，'));
-      ok('分组按不能用在前', txt($$('.dlg .sgk')[0]) === '不能用');
-      ok('Fika 提示', /Fika 还没有适配 SPT 5\.0\.x/.test(txt(top())));
-      ok('原因说得清', [txt($('.sub', row('SAIN'))), txt($('.sub', row('MoreBots'))), txt($('.sub', row('Waypoints')))].join('｜'));
-      ok('不检查 Fika 组件', !row('Fika.Core') && !row('SPT'));
-      const un = () => Number(/还有 (\d+) 个没决定/.exec(txt('.dlg .sgf'))?.[1] || 0), was = un();
-      set($('select', row('Waypoints')), 'try'); ok('决定后数量减少', await w(() => un() === was - 1));
-      const h0 = row('SAIN').getBoundingClientRect().height;
-      $('[data-act=sg-alt]', row('SAIN')).click(); ok('找替代按分类列出', await w(() => $$('.sal .lkr').length === 2) && $('[data-bind="SA.cat"]').value === '1');
-      ok('没选时不能确定', $('[data-act=sa-ok]').disabled);
-      set($('[data-bind="SA.q"]'), 'zzz'); ok('没有找到', await w(() => /没有找到/.test(txt('.sal'))));
-      set($('[data-bind="SA.q"]'), ''); await w(() => $$('.sal .lkr').length === 2); $('.sal input').click(); await w(() => !$('[data-act=sa-ok]').disabled); $('[data-act=sa-ok]').click();
-      ok('换成替代', await w(() => /换成 Black Division 2\.1\.0/.test(txt(row('SAIN')))) && $('select', row('SAIN')).value === 'swap');
-      ok('行高不变', Math.abs(row('SAIN').getBoundingClientRect().height - h0) < 1);
-      set($('select', row('Server Value Modifier')), 'drop'); await sleep(80);
-      $('.dlg [data-act=sg-f][data-v=ok]').click(); ok('筛选', await w(() => $$('.dlg .sgr').length === 1 && row('UI Fixes')));
-      $('.dlg [data-act=sg-f][data-v=ask]').click(); await w(() => row('Looting Bots'));
-      $('[data-act=sg-link]', row('Looting Bots')).click(); ok('可以去关联来源', await w(() => /关联更新来源/.test(txt(top())))); inTop('[data-act=dlg-x]').click(); await w(() => DLG.length === 1);
-      $('.dlg [data-act=sg-tab][data-v=notes]').click(); ok('更新内容页签', await w(() => /需要 EFT 1\.0\.1/.test(txt(top())) && /BepInEx 6/.test(txt(top()))));
-      $('.dlg [data-act=sg-mute]').click(); await sleep(250); ok('不再提示并关闭', !DLG.length && sptMuted('5.0.0'));
-      go('launch'); await sleep(150); ok('启动页不再提示', !/已发布/.test(txt('.todo')));
-      go('set'); ok('设置里还能看', await w(() => $('#set-env [data-act=sg-open]')) && txt('#set-env .opt'));
-      go('setup'); ok('安装页还能看，带汇总', await w(() => /个能用.*个要换新版.*还有 \d+ 个没决定/.test(txt('.sgc'))) && /更新了什么/.test(txt('.sgc')));
-      await __mock.upgraded('5.0.0', 'E:\\Games\\SPT5'); go('launch');
-      ok('升级后提醒装回来', await w(() => $('.todo [data-key=plan]')) && txt('.todo [data-key=plan]'));
-      ok('新版提示消失', !newSpt());
-      $('[data-act=sg-plan]').click(); await w(() => /把模组装回来/.test(txt(top())));
-      ok('清单内容', $$('li', top()).map(txt).join('｜')); ok('不要了的不在清单里', !/Server Value Modifier/.test(txt(top()))); ok('旧目录', /旧目录是 E:\\Games\\SPT，/.test(txt(top())));
-      __mock.MODS.main.push({ component: 'client', key: 'Tyfon.UIFixes.dll', name: 'UI Fixes', version: '5.0.1', enabled: true, files: 1, size: 1 }); await refreshMods();
-      ok('装好的打勾', await w(() => $$('li', top()).some(l => /UI Fixes.*已装好/.test(txt(l)))));
-      $$('li', top()).find(l => /SAIN/.test(txt(l))).querySelector('[data-act=sg-plan-go]').click();
-      ok('去安装打开替代模组', await w(() => U.page === 'lib' && !DLG.length && String(LB.sel ?? LB.dt?.id) === '32'));
-      go('launch'); await w(() => $('[data-act=sg-plan-x]')); $('[data-act=sg-plan-x]').click(); ok('可以收起清单', await w(() => !$('.todo [data-key=plan]')));
-      ok('没有错误', !LOGS.some(l => /出错|异常/.test(l.m)) || LOGS.filter(l => /出错|异常/.test(l.m)).map(l => l.m).join('；').replace(/^/, '!! '));
-      clean();
+    /* ?spt5&oldpc&nolink */
+    ver: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); go('launch');
+      const cur = () => txt($('#nav [aria-current]'));
+      ok('启动页先提示补丁', await w(() => /SPT 可以更新到 4\.1\.7.*另外还有大版本 5\.0\.0/.test(txt('.todo [data-key=rel]'))) && txt('.todo [data-key=rel]')); ok('导航上写着新版本', txt('#navVerN') === '4.1.7');
+      ok('不会自己检查或安装', !['spt_upgrade_check', 'spt_update_check', 'spt_update_apply', 'prep_install_item', 'spt_auto_install'].some(c => calls(c).length));
+      $('#nav [data-go=spt]').click(); ok('打开版本页', await w(() => U.page === 'spt' && VP.ov && SU.found && $$('.vst').length === 3) && $$('.vst').map(txt).join('｜')); ok('导航高亮的是版本', /版本/.test(cur()));
+      ok('补丁在前，大版本在后', /4\.1\.7 补丁.*5\.0\.0 大版本/.test($$('.vnr').map(txt).join('｜')) && $$('.vnr').map(txt).join('｜'));
+      $('[data-act=ver-note][data-v="5.0.0"]').click(); ok('更新内容', await w(() => /需要 EFT 1\.0\.1/.test(txt(top())) && /BepInEx 6/.test(txt(top())))); inTop('[data-act=ext]').click(); ok('打开发布页', await w(() => calls('open_external').some(x => /releases\/tag\/5\.0\.0$/.test(x.url))));
+      inTop('[data-act=ver-mute]').click(); await w(() => !DLG.length); $('[data-act=ver-note][data-v="4.1.7"]').click(); await w(() => DLG.length); inTop('[data-act=ver-mute]').click(); await w(() => !DLG.length);
+      go('launch'); ok('两个都不再提示', await w(() => !$('.todo [data-key=rel]')) && !txt('#navVerN')); go('set'); ok('设置里还能看', await w(() => /可以更新到 4\.1\.7 或 5\.0\.0/.test(txt('#set-env'))) && txt('#set-env .opt')); $('#set-env [data-act=ver-open]').click(); ok('设置里能打开', await w(() => U.page === 'spt'));
+      $('.vv [data-act=go][data-go=setup]').click(); ok('另外装一套', await w(() => U.page === 'setup') && /版本/.test(cur()) && !/启动/.test(cur()) && '高亮：' + cur()); ok('安装页没有旧的版本栏', !$('.sgc'));
+      ACT['su-way']({ dataset: { v: 'man' } }); await w(() => $('[data-k=dst]')); set($('input[data-k=dst]'), 'E:\\Games\\SPT'); ok('选到已有 SPT 的文件夹', await w(() => /这个文件夹里已经装了 SPT 4\.1\.5/.test(txt('#scr-setup .note'))) && txt('#scr-setup .note')); ok('这时不能安装', $('[data-act=su-auto][data-install="1"]').disabled && /换一个空文件夹/.test(txt('#scr-setup')));
+      $('[data-act=su-has]').click(); ok('去更新', await w(() => U.page === 'spt' && !VP.see)); go('setup'); await w(() => $('input[data-k=dst]')); set($('input[data-k=dst]'), 'E:\\Games\\SPT-New'); ok('换成空文件夹就不提示', await w(() => !$('#scr-setup .note'))); $('#scr-setup [data-act=ver-open]').click(); ok('返回版本页', await w(() => U.page === 'spt'));
+      $('[data-act=ver-back]').click(); ok('退回窗口', await w(() => /退回 SPT 4\.1\.3/.test(txt(top()))) && txt(top())); closeDlg(); await sleep(250);
+      $('[data-act=ver-drop]').click(); ok('删除备份先问', await w(() => /删除这份备份/.test(txt(top())))); inTop('[data-act=dlg-ok]').click(); ok('删掉备份', await w(() => !$('[data-act=ver-drop]')) && calls('spt_update_drop').at(-1).id === 'b0');
+      $('.vst [data-act=ver-switch][data-v="4.0.14"]').click(); ok('换一套先问', await w(() => /换成 SPT 4\.0\.14/.test(txt(top()))) && txt(top())); inTop('[data-act=dlg-ok]').click();
+      ok('两端一起换', await w(() => D.state.mainPath === 'D:\\SPT-Backup' && !hasFika() && /4\.0\.14.*现在用的/.test(txt('.vst')))); ok('原来那套还在', await w(() => /E:\\Games\\SPT ?Fika 端/.test($$('.vst').map(txt).join('｜'))) && $$('.vst').map(txt).join('｜'));
+      await w(() => !VP.busy && !$('.vst [data-act=ver-switch][data-v="4.1.5"]').disabled); $('.vst [data-act=ver-switch][data-v="4.1.5"]').click(); await w(() => DLG.length); inTop('[data-act=dlg-ok]').click(); ok('换回来，Fika 端也回来', await w(() => D.state.mainPath === 'E:\\Games\\SPT' && hasFika() && D.unified.length > 5));
+      ok('没有错误', !LOGS.some(l => l.c === 'err') || '!! ' + LOGS.filter(l => l.c === 'err').map(l => l.m).join('；'));
     }),
-    /* ?nofika */
-    upsame: suite(async ok => {
-      store.set('spt-mm.relSeen', ''); store.set('spt-mm.upPlan', ''); await w(() => D.state && D.unified.length); go('launch');
-      await w(() => $('[data-key=rel] [data-act=sg-open]')); $('[data-key=rel] [data-act=sg-open]').click();
-      ok('同系列都能用', await w(() => $$('.dlg .sgr').length) && $$('.dlg .sgk').every(x => txt(x) === '能用') && /都决定好了/.test(txt('.dlg .sgf')));
-      ok('没有提到 Fika', !/Fika/.test(txt(top())));
-      $('[data-act=sg-go]').click(); ok('去安装页', await w(() => U.page === 'setup' && !DLG.length));
-      $('[data-act=su-installer][data-launch="1"]').click(); await sleep(400); ok('检查过就不再问', !DLG.length);
-      store.set('spt-mm.upPlan', '');
+    /* ?spt5&mix&vstep=400&nolink */
+    vfix: suite(async ok => {
+      const row = n => $$('.sgr').find(r => txt($('b', r)) === n);
+      await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); go('launch'); await w(() => $('.todo [data-key=rel]')); $('.todo [data-key=rel] [data-act=ver-open]').click();
+      ok('直接到更新页', await w(() => /更新到 SPT 4\.1\.7/.test(txt('#scr-spt h1')))); ok('两端都列出', await w(() => /主端 ?E:\\Games\\SPT ?4\.1\.5 → 4\.1\.7.*Fika 端/.test(txt('.need')) && /游戏不用换/.test(txt('.need'))) && txt('.need'));
+      ok('说明改过的设置', /你改过 1 个 SPT 设置文件.*bot\.json/.test(txt('.need'))); await w(() => $$('.sgr').length > 5); ok('不用全新安装', !/70 GB|空文件夹/.test(txt('#scr-spt')));
+      ok('不适配的排最前', txt(row('Raid Timer')) === txt($$('.sgr')[0]) && /只适配 SPT 4\.0\.x/.test(txt(row('Raid Timer')))); ok('照常用的不用选', !$('select', row('MoreBots'))); ok('默认都先留着', $('select', row('Raid Timer')).value === 'keep' && $('select', row('Looting Bots')).value === 'keep' && !$('[data-act=ver-mods]'));
+      set($('select', row('Raid Timer')), 'off'); ok('选了关掉', await w(() => /关掉 1 个/.test(txt('.vact')) && $('[data-act=ver-mods]').disabled) && txt('.vact'));
+      $('[data-act=ver-f][data-v=ask]').click(); ok('筛选', await w(() => $$('.sgr').length === 1)); $('[data-act=ver-f][data-v=all]').click();
+      ok('存档都能用', await w(() => $$('.svf .good').length === 2) && $$('.svf').map(txt).join('｜'));
+      $('[data-act=ver-go]').click(); ok('写着步骤', await w(() => VP.job?.i >= 1) && txt('.vrun')); go('launch'); await sleep(80); launchAll(); ok('更新时不启动', await w(() => /做完再启动/.test(txt('#toasts'))) && !LN.running && !calls('launch').length); $('#nav [data-go=spt]').click();
+      ok('换文件时不能取消', await w(() => VP.job?.i >= 3 && !$('[data-act=ver-stop]')));
+      ok('更新好了', await w(() => /已经是 SPT 4\.1\.7/.test(txt('.st')) && !VP.job) && txt('.st .pan')); ok('两端都换了', targetVer('main') === '4.1.7' && targetVer('headless') === '4.1.7'); ok('做完的步骤打了勾', $$('.st.fin').length === 2 && $('.st.now .n').textContent === '3');
+      ok('导航改成提示大版本', txt('#navVerN') === '5.0.0'); ok('选好的还在', $('select', row('Raid Timer')).value === 'off'); await w(() => !$('[data-act=ver-mods]').disabled); $('[data-act=ver-mods]').click(); ok('关掉了', await w(() => /已关掉/.test(txt(row('Raid Timer')))) && !D.unified.find(i => i.name === 'Raid Timer').slots['main-client'].installed[0].enabled);
+      ok('都做完了', await w(() => /都做完了/.test(txt('.vend')))); go('launch'); ok('启动页不催', await w(() => $('.todo [data-key=rel]')) && !$('.todo [data-key=plan]')); verOpen('4.1.7'); ok('还能回来看', await w(() => VP.see && VP.on === '4.1.7'));
+      $('.st [data-act=ver-back]').click(); await w(() => DLG.length); ok('退回先问存档', /用现在的存档.*也换回更新前的存档.*模组保持现在的版本/.test(txt(top()))); inTop('[data-v=old]').click(); inTop('[data-act=sk-go]').click(); ok('退回去了', await w(() => targetVer('main') === '4.1.5' && !DLG.length && !VP.see) && calls('spt_update_undo').at(-1).saves === 'old'); ok('清掉这次更新', !RUN.read() && newerSpts()[0].v === '4.1.7');
+      ok('没有错误', !LOGS.some(l => l.c === 'err') || '!! ' + LOGS.filter(l => l.c === 'err').map(l => l.m).join('；'));
+    }),
+    /* ?nofika&vstep=700 */
+    vstop: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length); ok('只有补丁', newerSpts().length === 1); await control('all', 'stop'); verOpen('4.1.7'); await w(() => $('[data-act=ver-go]') && !$('[data-act=ver-go]').disabled);
+      ok('没有 Fika 字样', !/Fika/.test(txt('.need'))); $('[data-act=ver-go]').click(); await w(() => VP.job?.i >= 1); $('[data-act=ver-stop]').click(); ok('取消', await w(() => !VP.job) && /没有改动任何文件/.test(txt('#toasts'))); ok('不算出错', !VP.err && targetVer('main') === '4.1.5' && !$('.note.bad'));
+      __mock.setRunning(true); await pollProcs(); ok('程序开着时不能更新', await w(() => /SPT 还在运行/.test(txt('.need')) && $('[data-act=ver-go]').disabled)); $('.need [data-act=stop-all]').click(); ok('停下以后可以', await w(() => !$('[data-act=ver-go]').disabled));
+      window.__pick = 'E:\\Downloads\\SPT-4.1.7.7z'; $('[data-act=ver-file]').click(); ok('用下载好的包', await w(() => calls('spt_update_apply').at(-1)?.file === 'E:\\Downloads\\SPT-4.1.7.7z')); await w(() => !VP.job && targetVer('main') === '4.1.7', 9000); go('spt'); verOpen(); ok('已经是最新', await w(() => /已经是最新版本/.test(txt('.vv')))); ok('备份在总览里', await w(() => /SPT 4\.1\.5.*前自动留的/.test(txt('.vv [data-key=backs]'))) && txt('.vv [data-key=backs]'));
+    }),
+    /* ?upfail=net&nolink */
+    vnet: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length); await control('all', 'stop'); verOpen('4.1.7'); await w(() => $('[data-act=ver-go]') && !$('[data-act=ver-go]').disabled); $('[data-act=ver-go]').click();
+      ok('说明没有下载成功', await w(() => /没有下载成功，还没有改动任何文件.*连接超时/.test(txt('.note.bad'))) && txt('.note.bad')); ok('可以重试', !$('[data-act=ver-go]').disabled && targetVer('main') === '4.1.5');
+    }),
+    /* ?upfail=lock&nolink */
+    vlock: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length); await control('all', 'stop'); verOpen('4.1.7'); await w(() => $('[data-act=ver-go]') && !$('[data-act=ver-go]').disabled); $('[data-act=ver-go]').click();
+      ok('说明已经换回', await w(() => /没有更新成.*已经换回 4\.1\.5/.test(txt('.note.bad'))) && txt('.note.bad')); ok('没有留下清单', !RUN.read()); $('.note.bad [data-act=log-open]').click(); ok('能看日志', await w(() => LG.open)); setLogOpen(false);
+    }),
+    /* ?upbad&nort&spt5&nolink */
+    vbad: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); verOpen('4.1.7'); ok('没检查成', await w(() => /没有检查成.*连接超时/.test(txt('.note.bad'))) && $('[data-act=ver-go]').disabled); const n = calls('spt_update_check').length; $('[data-act=ver-chk]').click(); ok('可以重试', await w(() => calls('spt_update_check').length === n + 1));
+      ok('缺运行库', await w(() => /缺少 ASP\.NET Core 10/.test(txt('.need'))) && !!$('.need [data-act=su-runtime]'));
+    }),
+    /* ?nofika&spt5&svnolast */
+    vbig: suite(async ok => {
+      const row = n => $$('.sgr').find(r => txt($('b', r)) === n);
+      await w(() => D.state && D.unified.length && newerSpts().length > 1 && UP.res && !UP.busy && !UP.run); await control('all', 'stop'); verOpen('5.0.0');
+      ok('说明要另外装', await w(() => /不能盖在 4\.1\.5 上/.test(txt('.vlead')) && /装到 E:\\Games\\SPT-5\.0\.0/.test(txt('.need'))) && txt('.need')); ok('分组按没有新版在前', await w(() => $$('.sgr').length > 5) && txt($('.sgk')) === '没有新版');
+      ok('原因说得清', [txt($('.sub', row('SAIN'))), txt($('.sub', row('MoreBots'))), txt($('.sub', row('Waypoints')))].join('｜')); ok('不检查 Fika 组件和 SPT 自己', !row('Fika.Core') && !row('SPT'));
+      ok('存档先查好', await w(() => $$('.svf .good').length === 2) && $$('.svf').map(txt).join('｜')); ok('说明会换算', /自动换算.*经验换算/.test(txt('#scr-spt')));
+      ok('没确认游戏更新不能开始', $('[data-act=ver-go]').disabled && /先确认正版游戏/.test(txt('.vgo')));
+      const h0 = row('SAIN').getBoundingClientRect().height; $('[data-act=sg-alt]', row('SAIN')).click(); ok('找替代按分类列出', await w(() => $$('.sal .lkr').length === 2) && $('[data-bind="SA.cat"]').value === '1'); ok('没选时不能确定', $('[data-act=sa-ok]').disabled);
+      set($('[data-bind="SA.q"]'), 'zzz'); ok('没有找到', await w(() => /没有找到/.test(txt('.sal')))); set($('[data-bind="SA.q"]'), ''); await w(() => $$('.sal .lkr').length === 2); $('.sal input').click(); await w(() => !$('[data-act=sa-ok]').disabled); $('[data-act=sa-ok]').click();
+      ok('换成替代', await w(() => /换成 Black Division 2\.1\.0/.test(txt(row('SAIN')))) && $('select', row('SAIN')).value === 'swap'); ok('行高不变', Math.abs(row('SAIN').getBoundingClientRect().height - h0) < 1); set($('select', row('SAIN')), 'wait');
+      set($('select', row('Server Value Modifier')), 'drop'); await sleep(80); $('[data-act=sg-link]', row('Looting Bots')).click(); ok('可以去关联来源', await w(() => /关联更新来源/.test(txt(top())))); closeDlg(); await sleep(250);
+      $('.lbl [data-change=ver-eft]').click(); await w(() => !$('[data-act=ver-go]').disabled); $('[data-act=ver-go]').click(); ok('等安装器', await w(() => VP.job?.i === 1 && /在安装器里选这个文件夹：E:\\Games\\SPT-5\.0\.0/.test(txt('.st')))); ok('关掉再开也接着等', /5\.0\.0/.test(store.get('spt-mm.sptWait')) && (VP.job = null, resumeWait(), VP.job?.i === 1));
+      go('launch'); ok('等的时候可以玩', !verBusy()); verOpen('5.0.0'); await sleep(300); __mock.ver.found(); await w(() => !VP.job.look); VP.job.seen = ''; await vFind(); ok('看到一次还不换', VP.job?.i === 1 && targetVer('main') === '4.1.5'); await vFind();
+      ok('换过去了', await w(() => !VP.job && targetVer('main') === '5.0.0' && VP.old.st === 'ok' && SV.st === 'ok') && txt('.st .pan')); ok('先做存档', await w(() => $('.st.now .n').textContent === '2' && $$('[data-act=ver-bring][data-id]').length === 2)); go('launch'); ok('启动页提醒接着做', await w(() => /更新到 SPT 5\.0\.0 还没做完.*2 个存档还没带过来，2 个模组还没装/.test(txt('.todo [data-key=plan]'))) && txt('.todo [data-key=plan]')); ok('不重复提醒存档', !$('.todo [data-key=saves]') && !newSpt()); $('.todo [data-key=plan] [data-act=ver-open]').click();
+      await w(() => $('[data-act=ver-bring]:not([data-id])') && !$('[data-act=ver-bring]:not([data-id])').disabled); $('[data-act=ver-bring]:not([data-id])').click(); ok('全部带过来', await w(() => !oldLeft().length && needConv()) && $$('.svf').map(txt).join('｜')); ok('还差换算', await w(() => /还差一步：启动一次服务端/.test(txt('.st.now')))); $('[data-act=ver-conv]').click(); ok('启动服务端', await w(() => calls('launch').some(x => x.target === 'server'))); await w(() => anyRunning()); await __mock.converted('main'); ok('换算完说一声', await w(() => $$('.svf .good').filter(x => /进度没有变少/.test(txt(x))).length === 2, 9000));
+      ok('程序开着时不装模组', $('[data-act=ver-mods]').disabled); await control('all', 'stop'); await w(() => !$('[data-act=ver-mods]').disabled); ok('不要了的不算', /装上 2 个/.test(txt('[data-act=ver-mods]')) && $('select', row('Server Value Modifier')).value === 'drop'); $('[data-act=ver-mods]').click(); ok('装好了', await w(() => /已装好/.test(txt(row('MoreBots'))) && /已装好/.test(txt(row('UI Fixes'))) && !VP.modRun, 12000) && calls('forge_install').map(x => x.id + '@' + x.version).join('，'));
+      ok('装的是适配的版本', calls('forge_install').some(x => x.id === 101 && x.version === '2.0.0')); ok('都做完了，还在等一个', await w(() => /都做完了.*还在等作者/.test(txt('.vend')))); ok('说明留在旧目录', /没有新版的 1 个不会装进 5\.0\.0/.test(txt('.vft') + $$('.vft').map(txt).join())); go('launch'); await sleep(150); ok('启动页不再催', !$('.todo [data-key=plan]'));
+      __mock.ver.late(); setRun({ checkedAt: 0 }); VP.lateAt = 0; go('mods'); go('launch'); ok('等到了新版就提醒', await w(() => /1 个等着的模组有新版了.*SAIN 5\.0\.0/.test(txt('.todo [data-key=late]'))) && txt('.todo [data-key=late]')); $('.todo [data-key=late] [data-act=ver-open]').click(); ok('排在最前', await w(() => txt($$('.sgr b')[0]) === 'SAIN' && /刚有新版/.test(txt($$('.sgr')[0])))); $('[data-act=ver-mods]').click(); ok('装上', await w(() => /已装好/.test(txt(row('SAIN'))) && !VP.modRun)); go('launch'); ok('提醒收起', await w(() => !$('.todo [data-key=late]')));
+      verOpen('5.0.0'); await w(() => $('.st [data-act=ver-switch]') && !$('.st [data-act=ver-switch]').disabled); $('.st [data-act=ver-switch]').click(); await w(() => DLG.length); inTop('[data-act=dlg-ok]').click(); ok('换回原来那套', await w(() => targetVer('main') === '4.1.5' && D.unified.length > 5 && !VP.see)); ok('两套都列着', await w(() => $$('.vst').length === 2 && /5\.0\.0/.test(txt($$('.vst')[1]))) && $$('.vst').map(txt).join('｜'));
+      ok('没有错误', !LOGS.some(l => l.c === 'err') || '!! ' + LOGS.filter(l => l.c === 'err').map(l => l.m).join('；'));
+    }),
+    /* ?spt5&nolink&modfail=101 */
+    vman: suite(async ok => {
+      const row = n => $$('.sgr').find(r => txt($('b', r)) === n);
+      await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); verOpen('5.0.0'); await w(() => $$('.sgr').length > 5 && VP.chk['5.0.0']?.st === 'ok');
+      ok('Fika 提示', await w(() => /Fika 还不支持 5\.0\.x/.test(txt('.need')))); $('[data-change=ver-way][data-v=man]').click(); ok('要先选来源', await w(() => /先选好游戏来源/.test(txt('.vgo')) && $('[data-act=ver-go]').disabled)); set($('[data-bind="VP.src"]'), 'E:\\EFT.7z'); await w(() => !$('[data-act=ver-go]').disabled); $('[data-act=ver-go]').click();
+      ok('装好并换过去', await w(() => targetVer('main') === '5.0.0' && !VP.job && !hasFika(), 9000) && JSON.stringify(calls('spt_auto_install').at(-1))); ok('记得原来的 Fika 端', curRun()?.fromFika === 'E:\\Games\\SPT-Headless'); await w(() => $('[data-act=ver-mods]') && !$('[data-act=ver-mods]').disabled);
+      $('[data-act=ver-mods]').click(); ok('装不上的说明原因', await w(() => /下载失败：连接超时/.test(txt(row('MoreBots'))) && !VP.modRun, 9000) && txt(row('MoreBots'))); ok('别的照常装好', /已装好/.test(txt(row('UI Fixes')))); ok('可以重试或自己选', !!$('[data-act=ver-mods][data-id]', row('MoreBots')) && !!$('[data-act=ver-look]', row('MoreBots'))); $('[data-act=ver-look]', row('MoreBots')).click(); ok('去模组库', await w(() => U.page === 'lib' && String(LB.sel ?? LB.dt?.id) === '101'));
+      go('launch'); await w(() => $('.todo [data-key=plan]')); $('.todo [data-act=ver-hush]').click(); ok('可以不再提示', await w(() => !$('.todo [data-key=plan]'))); go('spt'); verOpen(); ok('版本页里还能接着做', await w(() => /还没做完/.test(txt('.vv [data-key=part]')))); $('.vv [data-key=part] .btn').click(); await w(() => VP.see); $('.st [data-act=ver-switch]').click(); await w(() => DLG.length); ok('两端一起换回', /主端和 Fika 端一起换过去/.test(txt(top()))); inTop('[data-act=dlg-ok]').click(); ok('换回来了', await w(() => hasFika() && targetVer('main') === '4.1.5'));
     }),
     /* ?spt5&offline */
-    upoff: suite(async ok => {
-      store.set('spt-mm.relSeen', ''); store.set('spt-mm.upPlan', ''); await w(() => D.state && D.unified.length); go('launch');
-      await w(() => $('[data-key=rel] [data-act=sg-open]')); $('[data-key=rel] [data-act=sg-open]').click();
-      ok('说明没有检查成', await w(() => /没有检查成/.test(txt(top()))) && txt('.sge'));
-      $('.dlg [data-act=sg-again]').click(); ok('可以重试', await w(() => /正在检查/.test(txt(top()))) && await w(() => /没有检查成/.test(txt(top()))));
-      $('.dlg [data-act=sg-tab][data-v=notes]').click(); ok('更新内容照常看', await w(() => /BepInEx 6/.test(txt(top()))));
-      inTop('[data-act=dlg-x]').click(); await sleep(250); ok('没检查成不留清单', !store.get('spt-mm.upPlan', ''));
-      go('setup'); await w(() => $('[data-act=su-installer]')); $('[data-act=su-installer][data-launch="1"]').click(); await w(() => inTop('[data-v=go]')); inTop('[data-v=go]').click();
-      ok('仍然可以直接安装', await w(() => __calls.some(x => x[0] === 'prep_install_item')));
+    voff: suite(async ok => {
+      await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); verOpen('5.0.0'); ok('说明没有查到', await w(() => /连不上，没有查到/.test(txt('.sge'))) && txt('.sge')); $('[data-act=sg-again]').click(); ok('可以重试', await w(() => /正在看哪些模组/.test(txt('.sge'))) && await w(() => /连不上，没有查到/.test(txt('.sge')))); $('[data-act=ver-note]').click(); ok('更新内容照常看', await w(() => /BepInEx 6/.test(txt(top())))); closeDlg(); await sleep(250); ok('没检查成不留清单', !readPlan());
+      verOpen('4.1.7'); await w(() => !$('[data-act=ver-go]').disabled); $('[data-act=ver-go]').click(); ok('仍然可以更新', await w(() => targetVer('main') === '4.1.7' && !VP.job)); ok('模组照样列出来', await w(() => $$('.sgr').length > 5));
     }),
+    /* ?norel */
+    vnone: suite(async ok => { await w(() => D.state && D.unified.length); go('spt'); ok('读不到版本', await w(() => /没有读到官方版本：连接超时/.test(txt('.vv')))); $('[data-act=ver-check]').click(); ok('可以再试', await w(() => /没有连上/.test(txt('#toasts')))); }),
+    /* ?empty */
+    vempty: suite(async ok => { await w(() => D.state); $('#nav [data-go=spt]').click(); ok('没有 SPT 时去安装', await w(() => U.page === 'setup') && !$('#scr-setup [data-act=ver-open]')); ok('导航高亮版本', /版本/.test(txt($('#nav [aria-current]')))); }),
+    /* ?srv&spt5 */
+    vsrv: suite(async ok => { await w(() => D.state && newerSpts().length > 1); go('spt'); ok('只当服务器', await w(() => VP.ov && /更改目录/.test(txt('.vv'))) && !$('[data-act=ver-switch]') && !/主端|Fika 端/.test(txt('.vv')) && txt('.vv')); verOpen('5.0.0'); ok('大版本去安装页', await w(() => $('.st [data-act=go][data-go=setup]'))); }),
     /* ?gh&clash */
     clash: suite(async ok => {
       await ready();
@@ -405,8 +446,8 @@
     }),
     /* ?gh&limit */
     ghlimit: suite(async ok => {
-      await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click(); await sleep(300);
-      ok('提示', txt('.dlg .note')); ok('Forge 的不受影响', !/连不上 Forge/.test(txt('.dlg')) && $$('.dlg .ul>li').length > 0);
+      await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click();
+      ok('提示', await w(() => /GitHub/.test(txt('.dlg .note'))) && txt('.dlg .note')); ok('Forge 的不受影响', !/连不上 Forge/.test(txt('.dlg')) && $$('.dlg .ul>li').length > 0);
       ok('写进日志', LOGS.some(l => /GitHub 来源的模组|连不上 GitHub/.test(l.m)));
     }),
     /* ?svbad&spt5 */
@@ -437,8 +478,8 @@
       $('[data-act=sv-baks]').click(); ok('全部备份', await w(() => $$('[data-act=sv-restore]').length > 3));
       $('[data-act=sv-restore]').click(); ok('恢复前先问', await w(() => /覆盖现在的存档/.test(txt(top()))) && txt(top())); inTop('[data-act=dlg-ok]').click(); ok('只恢复这一个', await w(() => !DLG.length) && await w(() => calls('restore_profile_backup').at(-1).file === '6a0000000000000000000a01.json'));
       ok('提示接入 AI', /接上 AI/.test(txt('.svs'))); $('.svs [data-act=sv-ai]').click(); ok('没接入时去设置', await w(() => U.page === 'set' && SE.toc === 'ai'));
-      go('launch'); await sleep(100); openSpt('saves'); ok('升级窗口里的存档', await w(() => $$('.dlg .svf .good').length === 1 && /2 处要处理/.test(txt(top()))) && $$('.dlg .svf').map(txt).join('｜')); ok('不列专用客户端', !/Headless/.test(txt('.dlg ul')));
-      ok('说明换算', /自动换算.*经验换算/.test(txt(top()))); $('.dlg [data-act=sv-up]').click(); ok('查看', await w(() => U.page === 'save' && !DLG.length && SV.to === 'new'));
+      await w(() => newerSpts().length > 1); verOpen('5.0.0'); ok('更新页里的存档', await w(() => $$('#scr-spt .svf .good').length === 1 && /2 处要处理/.test(txt('#scr-spt'))) && $$('#scr-spt .svf').map(txt).join('｜')); ok('不列专用客户端', !/Headless/.test($$('#scr-spt .svf').map(txt).join()));
+      ok('说明换算', /自动换算.*经验换算/.test(txt('#scr-spt'))); $('#scr-spt [data-act=sv-up]').click(); ok('查看', await w(() => U.page === 'save' && !DLG.length && SV.to === 'new'));
       const it = n => AIT.get(n); ok('AI 列出', JSON.stringify((await it('list_saves').run({})).d[1]).slice(0, 160)); const c = await it('check_save').run({ save: 'kestrel' }); ok('AI 检查', c.s + '：' + c.list.join('｜'));
       let e = ''; try { await it('check_save').run({}); } catch (x) { e = x.message; } ok('有几个存档时要说明', /有 \d 个存档/.test(e) && e);
       const p = await it('fix_save').plan({ save: 'Kestrel', remove_mods: ['WTT-ContentBackport'] }); ok('AI 修复先确认', it('fix_save').level === 'danger' && p.list.map(x => x.join('=')).join('｜'));
@@ -702,7 +743,7 @@
       ok('没成时说清楚', await w(() => /没有同步.*已换回原来的存档/.test(txt(top()))) && !inTop('[data-act=sy-go]').disabled); closeDlg(); await sleep(250); $$('[data-change=sy-end]')[1].click(); ok('坏的也能看能删', await w(() => /这个存档读不出来/.test(txt('.svg2')) && $('[data-act=sv-del]')));
     }),
     /* ?svnone */
-    svnone: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('空状态', await w(() => /还没有存档/.test(txt('#scr-save'))) && txt('#scr-save')); $('[data-act=sv-bring]').click(); ok('选旧版的文件夹', await w(() => BR.d && !BR.load && /还没有选文件夹/.test(txt(top()))) && txt(top())); closeDlg(); openSpt('saves'); ok('升级窗口', await w(() => /还没有存档/.test(txt(top())))); closeDlg(); }),
+    svnone: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('空状态', await w(() => /还没有存档/.test(txt('#scr-save'))) && txt('#scr-save')); $('[data-act=sv-bring]').click(); ok('选旧版的文件夹', await w(() => BR.d && !BR.load && /还没有选文件夹/.test(txt(top()))) && txt(top())); closeDlg(); verOpen('4.1.7'); ok('更新页', await w(() => /还没有存档/.test(txt('#scr-spt')))); }),
     /* 不带参数 */
     record: suite(async ok => {
       await ready(); go('launch'); await w(() => $('.rkc'));

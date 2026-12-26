@@ -57,8 +57,8 @@
       const steps = [...box().children].map((b, j) => [label(b), at(j)]);
       if (steps.some(s => s[0] === '侧边')) continue; // 切导航位置，整个界面本来就要挪
       if (steps.some(s => s[0] === '只当服务器')) continue; // 会先弹出选目录的窗口，流程在 flow.js 的 T.srvset
-      // 筛选升级检查的结果时，剩下的行本来就要往上挪
-      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : o);
+      // 筛选更新后的模组时，剩下的行本来就要往上挪
+      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => /^(没有新版|不适配)$/.test(s[0])) ? { ...o, skip: '.sgr' } : o);
       await at(Math.max(0, first))(); await calm();
     }
     const sels = [...root().querySelectorAll('.sel')].filter(seen).length;
@@ -114,9 +114,9 @@
       await tab('mods')(); await calm(); await controls(out, '汉化 · 模组汉化', { skip: SIDE });
       const q = () => document.querySelector('[data-bind="LZ.q"]'), type = v => () => { q().value = v; q().dispatchEvent(new Event('input', { bubbles: true })); };
       await each(out, '汉化 · 输入搜索', scr, [['空', type('')], ['sain', type('sain')], ['没有结果', type('zzzz')]], { skip: SIDE }); type('')(); await calm();
-      lzOpen(lzMods().find(m => m.name === 'SAIN').id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
+      lzOpen(lzMods().find(m => m.name.startsWith('SAIN')).id); await wait(() => document.querySelector('.dlg .lzg')); await calm(); await controls(out, '汉化内容', { skip: '.lzl' }); closeDlg(); await calm();
       lzFind(); await calm(); await controls(out, '查找窗口', { skip: '.lzl' }); closeDlg(); await calm();
-      lzImp(lzMods().find(m => m.name === 'SAIN').id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
+      lzImp(lzMods().find(m => m.name.startsWith('SAIN')).id); await calm(); await controls(out, '导入窗口', { skip: '.lzl' }); closeDlg(); await calm();
       if (aiReady()) { lzPick(); await calm(); await controls(out, '翻译窗口', { skip: '.lzl' }); closeDlg(); await calm(); }
     }
     // 存档：换存档时内容本来就不同，只看左边的列表和上面的操作
@@ -125,10 +125,10 @@
       if (document.querySelectorAll('[data-change=sy-end]').length > 1) await each(out, '存档 · 看另一端的', () => document.querySelector('#scr-save .syp'), [['另一端', 1], ['正在用的', 0]].map(([n, i]) => [n, () => document.querySelectorAll('[data-change=sy-end]')[i].click()]));
       await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), svShown().map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
     }
-    // 升级 SPT 的弹窗：?spt5=1 时才有不能用、说不准的模组
-    if (on('spt') && newSpt()) {
-      go('launch'); openSpt(); await wait(() => document.querySelector('.dlg .sgr'), 9000); await calm();
-      await controls(out, '升级 SPT', {}); closeDlg(); await nap(300);
+    // 更新 SPT 的页面：?spt5=1 时才有没有新版、说不准的模组
+    if (on('spt') && newerSpts().length) {
+      verOpen(newerSpts().at(-1).v); await wait(() => document.querySelector('#scr-spt .sgr') && VP.chk[VP.on]?.st === 'ok', 9000); await calm();
+      await controls(out, '更新 SPT', { skip: '.vact .btn' });
     }
     // 命名窗口：?names=1 时才接入了演示用的 AI
     if (on('names') && aiReady()) for (const [k, n] of [['arc', '给压缩包命名'], ['mod', '给模组命名']]) {
