@@ -4,7 +4,7 @@
 
 | 层 | 实现 | 说明 |
 |---|---|---|
-| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `loc.js` + `loc-find.js` + `role.js` + `upgrade.js` + `saves.js` + `save-sync.js` + `tags.js` + `ai.js` + `names.js` + `ai-tools.js` + `ai-chat.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`loc.js`、`loc-find.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，联机 / 安装 SPT / 设置 / 上报问题，汉化，查找和按模组导入汉化；`role.js` 是这台电脑的用途、连别的电脑上的服务端和共享文件夹的提示；`upgrade.js` 是升级 SPT（查看新版、升级前检查模组、装回清单）；`tags.js`、`ai.js`、`names.js`、`ai-tools.js`、`ai-chat.js` 是标签、AI 设置与翻译、命名与整理目录、对话能用的操作和对话界面；`boot.js` 最后加载，负责启动 |
+| 界面 | `public/index.html` + `app.css` + `compat.js` + `api.js` + `core.js` + `data.js` + `launch.js` + `record.js` + `pages.js` + `mods.js` + `github.js` + `updates.js` + `library.js` + `env.js` + `loc.js` + `loc-find.js` + `role.js` + `upgrade.js` + `saves.js` + `save-sync.js` + `tags.js` + `ai.js` + `names.js` + `ai-tools.js` + `ai-chat.js` + `boot.js` | 单页应用，无框架、无构建步骤，脚本按这个顺序以普通 `<script>` 加载，共用一个全局作用域（顶层名字不能重复）。`app.css` 是全部样式；`api.js` 把 `/api/*` 调用桥接为 Tauri `invoke` 命令，并负责外链、拖拽和远程图片代理；`core.js` 是界面底座（渲染调度、事件委托、弹窗、提示、日志面板、下载面板、外观）；`data.js` 是共享状态与模组数据整理；`launch.js`、`mods.js`、`github.js`、`updates.js`、`library.js`、`env.js`、`loc.js`、`loc-find.js` 分别是启动、模组、GitHub 项目与下载、模组更新与关联、模组库，联机 / 安装 SPT / 设置 / 上报问题，汉化，查找和按模组导入汉化；`pages.js` 是启动页的「模组网页」；`role.js` 是这台电脑的用途、连别的电脑上的服务端和共享文件夹的提示；`upgrade.js` 是升级 SPT（查看新版、升级前检查模组、装回清单）；`tags.js`、`ai.js`、`names.js`、`ai-tools.js`、`ai-chat.js` 是标签、AI 设置与翻译、命名与整理目录、对话能用的操作和对话界面；`boot.js` 最后加载，负责启动 |
 | 后端 | `src-tauri/src/*.rs` | 全部业务逻辑，见下表 |
 | 外壳 | Tauri 2 + WebView2 | 原生窗口、单实例、系统托盘、NSIS 安装包 |
 
@@ -35,6 +35,7 @@
 | `savefile.rs` | 存档内容（纯函数）：概况、找模组留下的内容和结构问题、修复、前后核对、按路径查看和修改 |
 | `saves.rs` | 存档管理：列出、对照某个 SPT 检查、修复、从旧目录带过来、换算后核对；写入都经过 `profile_backup::replace` |
 | `mod_meta.rs` | 模组标签、显示名称与说明译文的存储 |
+| `mod_pages.rs` | 模组自己的设置网页：问服务端有哪些，或者从模组的 DLL 里读 |
 | `rename.rs` | 给压缩包改名，并让安装清单、下载记录、分析缓存和标签跟着新文件名走 |
 | `tidy.rs` | 整理压缩包的目录：看内容、按规则或 AI 的安排重新摆放、检查、打包、撤销 |
 | `ai/` | AI 接入：`config.rs` 设置、`secret.rs` Key 加密（DPAPI）、`catalog.rs` 模型列表解析、`chat.rs` / `responses.rs` / `claude.rs` / `gemini.rs` 四种格式的请求与流式解析、`fix.rs` 按报错调整参数、`trim.rs` 上下文裁剪、`http.rs` 发送与 SSE、`chats.rs` 对话记录、`logs.rs` 脱敏日志 |
@@ -134,6 +135,13 @@
   - **有没有朋友连着**：`remote::guests` 读系统的 TCP 连接表，只数从别的电脑连到服务端监听端口上的；服务端自己往外连的、本机的 Headless 和游戏不算。结果随 `procs` 返回（`guests`）。停止前要不要问，前端统一看 `stopHurts()`。
   - **退出游戏后等朋友离开**：`monitor.rs` 的 `friends_stay`。最后一次看到朋友满 `LEAVE_MS`（2 分钟）才停 Headless；画面快照在游戏退出时就存，不跟着等。
   - **共享文件夹**：`share_of` 先看是不是网络路径，再解析映射盘和符号链接，解析不出来时看盘符种类。本机自己的共享和 WSL 不算。所有会保存游戏目录的入口都要先过 `refuse_share`。
+- **模组网页**（`mod_pages.rs`、`public/pages.js`）：
+  - **来源**：4.1 起请求 `/launcher/v2/mod-pages`，返回 `{ response: [{ name, homePage, description }] }`，官方启动器用的也是它。4.0 没有这个接口，服务端没启动时也问不到，就从 DLL 的元数据里读：先看构造函数给 `HomePage` 填的文字；没有这一项（4.0 的写法）时，在 `Microsoft.AspNetCore.Components.RouteAttribute` 里挑层数最少、不带参数的。只读文件，不加载程序集。
+  - **只认登记过的**：DLL 要引用 `IModBlazorMetadata`（4.1）或 `IModWebMetadata`（4.0），服务端才会带上它的页面。`HomePage` 留空是作者不想列出来。
+  - **是哪个模组**：服务端只给名称，先按网址对上文件夹，再按日志里登记的名称；对不上就用服务端给的名称，不猜。
+  - **网址**：列表可能来自别的电脑，`clean_path` 只收这个服务端上的普通路径，`//别的网站` 之类的丢掉。
+  - **什么时候读**：`watchPages()` 跟着进程轮询走，换了服务端、刚就绪、刚停止时才重新读，就绪以后不再反复问。上次的结果存在 `spt-mm.pages`，打开程序时先用它占好位置。
+  - 单元测试用的小程序集和源码在 `src-tauri/src/fixtures/`。
 - **存档**：规则和依据写在 [SAVE-FORMAT.md](SAVE-FORMAT.md)。版本之间的换算交给服务端，不重复实现。`Catalog` 只读数据库文件的键，按文件大小和时间缓存。服务端的能力看 `SPTarkov.Server.Core.dll` 里有没有对应的类名，不靠版本号猜。改了 `savefile.rs` 以后，用真实目录的**副本**核对：`SPT_SAVES_DIR=<副本> cargo test --lib reads_real_saves -- --ignored --nocapture` 只读；`runs_one_action_on_a_copy` 会写入，改完再启动副本里的服务端看能不能读。
 - **存档同步**：
   - 所有改动存档的操作（同步、恢复备份、修复、AI 修改、带过来、删除）都经过 `save_sync.rs` 的同一把锁。新加会改存档的操作时，用 `Touch::begin` 开头，结束时按情况调 `swapped`（整个换掉）、`edited`（改了几处）、`trimmed`（移出内容）或 `brought`（带过来），不然另一端会被当成有冲突。它们返回的 `{ to, ok }` 说明另一端跟上了没有，放进结果的 `followed`，界面用 `syAlso` 说出来。
@@ -208,7 +216,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **界面预览**
 
-`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-names.js`、`mock-role.js`、`mock-loc.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?names=1`（接入了演示用的 AI，看命名和整理目录，另有 noai、nmweb、nmbad、nmmiss、locked、tdtwice）、`?srv=1`（这台电脑只当服务器，另有 lite、off）、`?guest=1`（自己玩又开服，有朋友连着）、`?far=1`（连别的电脑上的服务端，也可以写地址）、`?empty=1`（还没有设置目录）、`?svtwin=old`（两端各有一份，另有 new、fork、same、bad）、`?svoff=user`（自动同步关着，另有 undo、back、who）、`?svlack=1`（另一端缺模组）。存档的后台自动同步平时不会自己动，要在控制台调 `__mock.tick()`，或者加 `svauto=1`、`?ai=1&locfresh=1`（接入了 AI，还没有汉化过）、`?ai=1&aiweb=1&locmore=1`（AI 能联网搜索，多两个自带中文的模组；其余参数见 `mock-loc.js` 开头）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」「存档」「战绩」「AI 命名与整理目录」「服务器在另一台电脑上」和「模组汉化」的流程检查，用法和各流程对应的地址写在文件开头；`node scripts\ui-preview\run-flow.js` 用无头浏览器一次跑完全部流程，一两分钟，后面写名字开头只跑一部分，例如 `run-flow.js loc`。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1&names=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次；`node scripts\ui-preview\run-steady.js` 用无头浏览器自动跑，窗口大小用环境变量 `SIZE` 指定，例如 `SIZE=1120x720`。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1`、只当服务器用 `Q=srv=1` 各再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
+`node scripts\ui-preview\server.js` 会在 <http://127.0.0.1:5178> 打开真实的 `public/` 界面，后端换成 `mock-tauri.js`、`mock-updates.js`、`mock-github.js`、`mock-saves.js`、`mock-records.js`、`mock-names.js`、`mock-role.js`、`mock-loc.js` 里的演示数据，不会读写游戏目录。地址后面加参数切换场景，例如 `?nofika=1`（没有 Fika 端）、`?offline=1`（连不上 Forge）、`?running=1`（程序正在运行）、`?gh=1`（有几个模组来自 GitHub）、`?spt5=1`（SPT 5.0.0 已发布，跨系列升级）、`?rec=none`（战绩：没有存档，另有 old、err、new、one）、`?svleft=1`（Fika 端还没有存档，主端有没在用的）、`?remote=1`（上次连的是别的电脑上的服务端）、`?names=1`（接入了演示用的 AI，看命名和整理目录，另有 noai、nmweb、nmbad、nmmiss、locked、tdtwice）、`?srv=1`（这台电脑只当服务器，另有 lite、off）、`?guest=1`（自己玩又开服，有朋友连着）、`?far=1`（连别的电脑上的服务端，也可以写地址）、`?pages=none`（没有带网页的模组，另有 many）、`?pagewait=1`（服务端启动后一直没就绪，直到把 `ROLE.web` 设成 `true`）、`?empty=1`（还没有设置目录）、`?svtwin=old`（两端各有一份，另有 new、fork、same、bad）、`?svoff=user`（自动同步关着，另有 undo、back、who）、`?svlack=1`（另一端缺模组）。存档的后台自动同步平时不会自己动，要在控制台调 `__mock.tick()`，或者加 `svauto=1`、`?ai=1&locfresh=1`（接入了 AI，还没有汉化过）、`?ai=1&aiweb=1&locmore=1`（AI 能联网搜索，多两个自带中文的模组；其余参数见 `mock-loc.js` 开头）。`flow.js` 是「模组更新」「关联来源」、GitHub 下载、「升级 SPT」「存档」「战绩」「AI 命名与整理目录」「服务器在另一台电脑上」和「模组汉化」的流程检查，用法和各流程对应的地址写在文件开头；`node scripts\ui-preview\run-flow.js` 用无头浏览器一次跑完全部流程，一两分钟，后面写名字开头只跑一部分，例如 `run-flow.js loc`。`steady.js` 检查尺寸稳定：把每个筛选、下拉框、页签挨个切一遍，列出跟着移动或变宽的控件；建议用 `/?many=40&tags=1&names=1` 打开，在 1700×950、1460×950、1120×720 三种窗口下各跑一次；`node scripts\ui-preview\run-steady.js` 用无头浏览器自动跑，窗口大小用环境变量 `SIZE` 指定，例如 `SIZE=1120x720`。`node scripts\ui-preview\layout.js` 检查排布：侧边和顶部两种导航、六种窗口大小，把每个页面打开一遍，列出挤出去、被切掉和叠在一起的内容，约半分钟；没有 Fika 端用 `Q=nofika=1`、只当服务器用 `Q=srv=1` 各再跑一次。`node scripts\ui-preview\smooth.js` 检查切换顺不顺：自己打开无头浏览器，把动画放慢逐帧截图，再停在第一帧和最后一帧和切换前后对照，列出中途变空的、跟着闪的、收尾闪回的和硬切的切换。默认按 175% 缩放，约一分钟；换窗口大小用环境变量 `SIZE=1143x715`，小窗口也要跑一次；新加切换时在文件开头的 `CASES` 里补一行。它还会检查「首次进入」：重新打开程序后第一次进每一页，后端快和慢（多等 0.5 秒）各一遍，列出从头长出来的选中条、一闪而过的加载提示、硬切和被推走的内容；只跑其中一部分时把名字写在后面，例如 `smooth.js 首次进入`。
 
 release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "abort"`，产出的 exe 约 9 MB。首次完整编译较慢，增量编译很快。
 
@@ -308,7 +316,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 这些脚本都通过 `scripts/cdp.js` 连接，只连地址是 `tauri.localhost` 的页面。`smoke-flows.js`、`verify-2.9.0.js` 和 `capture-screenshots.js` 会改配置，所以先读取应用的数据目录：是默认的 `%APPDATA%\com.sptmodmanager.desktop` 或 exe 旁的 `data\` 时直接退出。它们把应用配置指向合成数据，结束时恢复原配置。9222 端口被占用（例如开了远程调试的 Chrome）时，启动应用时换一个端口，并用 `SPT_MM_CDP_PORT` 告诉脚本。
 
-`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`smoke-ai.js`（AI 对话、翻译）和 `smoke-names.js`（命名、整理目录）也是这样，AI 服务换成本机的假接口。`scripts/smoke-role.js` 用同样的办法检查「服务器在另一台电脑上」：测试连接的每种结果、共享文件夹、换用途后磁盘上的记录。`scripts/smoke-loc.js` 用同样的办法走一遍模组汉化、查找现成的中文和按模组导入。
+`scripts/smoke-updates.js` 不用先启动应用：它会自己建好临时目录、启动调试版程序，走一遍关联、更新、装前置、升级 SPT 前的检查、自动更新和 GitHub 来源，再核对磁盘上的文件，不联网也不碰真实的游戏目录；用法写在文件开头。`smoke-ai.js`（AI 对话、翻译）和 `smoke-names.js`（命名、整理目录）也是这样，AI 服务换成本机的假接口。`scripts/smoke-role.js` 用同样的办法检查「服务器在另一台电脑上」：测试连接的每种结果、共享文件夹、换用途后磁盘上的记录，以及 4.0、4.1 两种服务端下的模组网页。`scripts/smoke-loc.js` 用同样的办法走一遍模组汉化、查找现成的中文和按模组导入。
 
 ## 版本历史
 

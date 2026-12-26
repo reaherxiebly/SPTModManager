@@ -51,6 +51,7 @@ node scripts/check-design.js "模组更新"
 | 功能 | 场景 | 界面 | 后端命令 | 状态 |
 |---|---|---|---|---|
 | 启动 | Next-Launch、Next-Launch-Top、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
+| 模组网页 | Next-Launch、Next-Launch-Pages、Next-Launch-Pages-Wait、Next-Launch-Pages-Many、Next-Launch-Pages-Far、Next-Launch-Pages-None、Next-Srv-Far-Run | pages.js、launch.js | mod_pages、open_external | 已实现 |
 | 已安装模组 | Next-Mods、Next-Remove | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
 | 压缩包 | Next-Archives、Next-Folder、Next-Drop、Next-Install | mods.js | save_app_config、browse_directory、list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
 | 安装记录 | Next-History | mods.js | list_mods | 已实现 |

@@ -1,6 +1,7 @@
 // 在 mock-records.js 之上补「服务器在另一台电脑上」的数据。地址参数：
 //   ?srv=1 这台电脑只当服务器（srv=lite 没有 Headless，srv=off 服务端没有启动）；?far=地址 服务端在别的电脑上（far=1 是 192.168.1.20:6969）；
-//   ?guest=1 自己玩又开服，四个程序都在运行，有朋友连着；?empty=1 还没有设置目录；?noadr=1 没有连上网络
+//   ?guest=1 自己玩又开服，四个程序都在运行，有朋友连着；?empty=1 还没有设置目录；?noadr=1 没有连上网络；
+//   ?pages=none 没有带网页的模组（pages=many 很多）；?pagewait=1 服务端启动后一直没就绪，直到把 ROLE.web 设成 true
 // 连接结果看地址：.20 一致、.21 版本不同、.22 有回应但不是 SPT，其他没有回应（等 700 毫秒）。
 // Z: 是映射到别的电脑的网络盘。D:\SPT-Server 有 Headless，D:\SPT-Lite 没有，D:\Games 里没有服务端。
 (function () {
@@ -56,6 +57,15 @@
       return { address: a, state: v ? 'ok' : /\.22:/.test(a) ? 'other' : 'down', version: v, local: '4.1.5', same: v ? v === '4.1.5' : null };
     },
     server_addresses: async () => { await wait(120); return { addresses: Q.has('noadr') ? [] : [{ name: '局域网', who: '同一个路由器下的朋友', ip: '192.168.1.20', url: 'https://192.168.1.20:6969' }, { name: 'Tailscale', who: '加入了同一个虚拟局域网的朋友', ip: '100.101.102.103', url: 'https://100.101.102.103:6969' }] }; },
+    mod_pages: async ({ up }) => {
+      await wait(150);
+      const kind = Q.get('pages'), far = role.remoteServer, base = 'https://' + (far ? role.remoteAddress : '127.0.0.1:6969');
+      let pages = kind === 'none' ? [] : [{ key: 'svm', name: 'SVM Server', path: '/svm', about: '' }, { key: '', name: "Acid's Bot Placement System", path: '/botplacementsystem', about: 'Configure ABPS' }, { key: 'morebots', name: 'server', path: '/morebots', about: '' }];
+      if (kind === 'many') for (let i = 1; i < 7; i++) pages.push({ key: '', name: 'Very Long Mod Name With Its Own Settings Page ' + i, path: '/very-long-mod-name/settings/page-' + i, about: '' });
+      if (far) pages = up ? pages.map(p => ({ ...p, key: '' })) : [];
+      if (Q.has('pagewait') && !window.ROLE.web) up = false;
+      return { ready: !!up, base: far && !up ? '' : base, pages };
+    },
     browse_directory: async ({ path }) => { const p = path || '', list = tree[p]; if (!list) return base('browse_directory', { path }); const up = p.replace(/\\$/, '').split('\\').slice(0, -1).join('\\'); return { current: p, parent: /^[A-Z]:$/.test(up) ? up + '\\' : up, entries: list.map(n => ({ name: n, path: !p ? n : p.replace(/\\$/, '') + '\\' + n })) }; },
   };
   // 只当服务器、连别的电脑时，程序的启停由这里模拟；平时仍用 mock-tauri.js 的
