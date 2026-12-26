@@ -277,6 +277,44 @@ pub async fn server_addresses(state: tauri::State<'_, AppState>) -> AppResult<Va
     Ok(json!({ "addresses": rows }))
 }
 
+/// 模组自己的网页：是哪个模组的、网址是什么。`up`：服务端正在运行，可以去问它；不在运行时只从模组文件里读。
+#[tauri::command]
+pub async fn mod_pages(state: tauri::State<'_, AppState>, up: bool) -> AppResult<Value> {
+    use crate::mod_pages::{from_server, match_up, scan};
+    let config = load_config(&state.paths).await;
+    let remote = config.remote();
+    if !remote.is_empty() {
+        // 别的电脑上的模组文件看不到，它不提供列表（4.0）就没有
+        let found = if up { from_server(remote).await } else { None };
+        return Ok(match found {
+            Some((base, pages)) => json!({ "ready": true, "base": base, "pages": pages.unwrap_or_default() }),
+            None => json!({ "ready": false, "base": "", "pages": [] }),
+        });
+    }
+    let (target, _) = runtime_context(&config).await;
+    let root = PathBuf::from(target.get("path").and_then(Value::as_str).unwrap_or(""));
+    if root.as_os_str().is_empty() {
+        return Ok(json!({ "ready": false, "base": "", "pages": [] }));
+    }
+    let (pages, names) = scan(&root).await;
+    let (candidates, log) = crate::server_probe::server_address_candidates(&state.sessions, &root).await;
+    let address = |c: &crate::server_probe::Candidate| if c.ip.contains(':') { format!("[{}]:{}", c.ip, c.port) } else { format!("{}:{}", c.ip, c.port) };
+    if up {
+        for candidate in &candidates {
+            if let Some((base, listed)) = from_server(&address(candidate)).await {
+                let pages = match listed {
+                    Some(listed) => match_up(listed, &pages, &names),
+                    None => pages,
+                };
+                return Ok(json!({ "ready": true, "base": base, "pages": pages }));
+            }
+        }
+    }
+    let proto = log.address.as_ref().and_then(|a| a.get("proto")).and_then(Value::as_str).unwrap_or("https").to_lowercase();
+    let base = candidates.first().map(|c| format!("{proto}://{}", address(c))).unwrap_or_default();
+    Ok(json!({ "ready": false, "base": base, "pages": pages }))
+}
+
 #[tauri::command]
 pub async fn prefs_snapshot(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     let result = prefs::snapshot(&state.paths).await?;

@@ -57,7 +57,7 @@ pub fn parse_address(input: &str) -> AppResult<String> {
 
 /// 服务端对 `/launcher/v2/version` 的回答里的 SPT 版本号。
 /// 4.0 是 `{"response":{"sptVersion":"…","eftVersion":"…"}}`，以后的版本 `response` 直接是文字。
-fn version_in(body: &str) -> Option<String> {
+pub fn version_in(body: &str) -> Option<String> {
     static VERSION: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b\d+\.\d+\.\d+").unwrap());
     let value: Value = serde_json::from_str(body).ok()?;
     let answer = ["response", "Response"].iter().find_map(|k| value.get(k)).unwrap_or(&value);
@@ -68,32 +68,38 @@ fn version_in(body: &str) -> Option<String> {
     VERSION.find(text).map(|m| m.as_str().to_string())
 }
 
+/// 问服务端一个地址，返回能用的协议和 `read` 从回答里读出来的内容。先试 https，再试 http。
+pub async fn ask<T>(address: &str, path: &str, read: impl Fn(&str) -> Option<T>) -> Option<(&'static str, T)> {
+    // 服务端用的是自己签的证书；局域网地址也不该走系统代理
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    for scheme in ["https", "http"] {
+        // 不写这个请求头，服务端会返回压缩过的内容
+        let request = client.get(format!("{scheme}://{address}{path}")).header("responsecompressed", "0");
+        let Ok(answer) = request.send().await else { continue };
+        let Ok(body) = answer.text().await else { continue };
+        if let Some(found) = read(&body) {
+            return Some((scheme, found));
+        }
+    }
+    None
+}
+
 /// 连一下别的电脑上的服务端。`state`：ok 是 SPT 服务端 / other 有回应但不是 SPT / down 没有回应。
 pub async fn probe(address: &str) -> (&'static str, String) {
     let connect = tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect(address)).await;
     if !matches!(connect, Ok(Ok(_))) {
         return ("down", String::new());
     }
-    // 服务端用的是自己签的证书；局域网地址也不该走系统代理
-    let Ok(client) = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-    else {
-        return ("other", String::new());
-    };
-    for scheme in ["https", "http"] {
-        // 不写这个请求头，服务端会返回压缩过的内容
-        let request = client.get(format!("{scheme}://{address}/launcher/v2/version")).header("responsecompressed", "0");
-        let Ok(answer) = request.send().await else { continue };
-        let Ok(body) = answer.text().await else { continue };
-        if let Some(version) = version_in(&body) {
-            return ("ok", version);
-        }
+    match ask(address, "/launcher/v2/version", version_in).await {
+        Some((_, version)) => ("ok", version),
+        None => ("other", String::new()),
     }
-    ("other", String::new())
 }
 
 /// 测试连接的结果。`local` 是本机主端的 SPT 版本；认不全的（例如 4.1.x）不拿来比较。

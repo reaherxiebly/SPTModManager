@@ -30,7 +30,7 @@ function renderProcs(p) {
   if (was !== anyRunning() || live !== fkLive() || busy !== svBusy()) rerender('savedlg', 'save'); // 开着的窗口里「先停止服务端」跟着变
   for (const e of p.events || []) if (!PS.seen.has(e.id)) { PS.seen.add(e.id); log(e.message, e.type); syNews(e); }
   watchRecords(p.recordsRev); watchSaves(p.savesRev);
-  watchFar();
+  watchFar(); watchPages();
   rerender('launch', 'shell');
 }
 async function pollProcs() {
@@ -166,7 +166,7 @@ on('launch-help', () => openDlg({
     ${farOn() ? '' : `<li>打开「同时启动 Headless」时才会启动 Headless；关闭后只启动服务端${srvOnly() ? '' : '和启动器'}。这个选项会保存。</li>`}
     <li>停止时先请求程序正常退出，没有响应的会被结束；对局中停止可能丢失没有结算的进度。</li>
     ${farOn() ? '<li>停止时只关闭这台电脑上的启动器和游戏，那台电脑上的服务端不受影响。</li>' : srvOnly() ? '' : `<li>游戏退出后是否自动停止 Headless，在「联机」页设置；有朋友连着时，会等他们离开再停止。当前服务端始终保持运行。</li>
-    <li>两个目录的服务端用的是同一个端口：换了服务端来源后，要先停止旧的才能启动新的。</li>`}</ul></div>
+    <li>两个目录的服务端用的是同一个端口：换了服务端来源后，要先停止旧的才能启动新的。</li>`}<li>有些模组带自己的设置网页。服务端就绪后，在启动页的「模组网页」里打开；停止服务端以后就打不开了。</li></ul></div>
     <footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x" data-af>知道了</button></span></footer>`,
 }));
 
@@ -290,7 +290,7 @@ R.launch = function renderLaunch() {
   <ol class="seq pan" aria-label="启动顺序">${steps}</ol>
   <div class="two">
   ${recPanel()}
-  <div class="stk3"><section aria-labelledby="h-ends"><div class="sec"><h2 id="h-ends">${S ? '服务器目录' : '游戏目录'}</h2><button type="button" class="lnk end" data-act="go" data-go="set">更改</button></div>
+  <div class="stk3">${pagesPanel()}<section aria-labelledby="h-ends"><div class="sec"><h2 id="h-ends">${S ? '服务器目录' : '游戏目录'}</h2><button type="button" class="lnk end" data-act="go" data-go="set">更改</button></div>
   <div class="pan tw"><table class="t kv"><thead><tr><th scope="col" style="width:26%"><br></th><th scope="col" style="width:37%">${sideLabel('main')}</th>${F ? '<th scope="col" style="width:37%">Fika 端</th>' : ''}</tr></thead><tbody>
   <tr><th scope="row">位置</th><td><span class="mono wrap">${esc(D.state.mainPath)}</span></td>${F ? `<td><span class="mono wrap">${esc(D.state.headlessPath)}</span></td>` : ''}</tr>
   <tr><th scope="row">SPT 版本</th><td>${d.m ? `<span class="num">${esc(d.m.sptVersion || '未识别')}</span> ${buildTag(d.m)}` : '<span class="bad">目录无效</span>'}</td>${F ? `<td>${d.f ? `<span class="num">${esc(d.f.sptVersion || '未识别')}</span> ${buildTag(d.f)}` : '<span class="bad">目录无效</span>'}</td>` : ''}</tr>
@@ -341,4 +341,4 @@ R.shell = function renderShell() {
   const stopNow = !LN.running && allUp();
   morph(box, `<ul>${rows}</ul>${stopNow ? `<button type="button" class="btn fxb" data-act="stop-all"${attr('disabled', PS.busy)}><span class="fxl">${ic('stop')}停止全部</span></button>` : `<button type="button" class="btn pri fxb" data-act="launch-all"${attr('disabled', PS.busy || LN.running || (far ? !farAddr() : !!grp('inactiveServer').count))}><span class="fxl">${LN.running ? '<span class="spin on"></span>' + (far && LN.step !== 'launcher' ? '正在连接' : '正在启动') : ic('play') + (S ? '启动服务器' : '启动游戏')}</span></button>`}`);
 };
-ENTER.launch = () => { loadReleasesForTip(); loadRecords(); if (srvOnly() || hosting()) loadAddresses(); };
+ENTER.launch = () => { MP.stale ||= !MP.ready; watchPages(); loadReleasesForTip(); loadRecords(); if (srvOnly() || hosting()) loadAddresses(); };

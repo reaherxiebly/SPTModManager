@@ -30,6 +30,7 @@ mod links;
 mod localization;
 mod mod_loc;
 mod mod_meta;
+mod mod_pages;
 mod modlist;
 mod mods;
 mod monitor;
@@ -221,6 +222,7 @@ pub fn run() {
             commands::open_external,
             commands::remote_test,
             commands::server_addresses,
+            commands::mod_pages,
             commands::check_game_folder,
             commands::inspect_server_folder,
             commands::set_role,
