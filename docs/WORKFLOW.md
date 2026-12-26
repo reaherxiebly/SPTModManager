@@ -22,11 +22,11 @@
 node scripts/check-design.js "模组更新"
 ```
 
-它检查下面的对照表里有没有这个功能、对应的画板文件是否存在、是否已经更新到画布。没通过就先回去做原型。
+它检查下面的对照表里有没有这个功能、对应的场景是否存在、所在的画板是否已经更新到画布。没通过就先回去做原型。
 
 所有画板共用一份原型源码，别人正在改任何一处，这一关都会拦下来。这时不要重新生成或覆盖，等对方更新到画布后再开工。
 
-不带功能名时检查整张表：画板和界面文件都在，后端命令都已注册；本地有还没更新到画布的改动时只提示，不算失败。PR 检查里也会跑一遍；CI 上没有原型源码，会跳过和画板文件有关的部分。
+不带功能名时检查整张表：场景和界面文件都在，后端命令都已注册；本地有还没更新到画布的改动时只提示，不算失败。PR 检查里也会跑一遍；CI 上没有原型源码，会跳过和画板文件有关的部分。
 
 只修 bug、不改变界面样子和操作方式的改动，不需要走这个流程。
 
@@ -44,9 +44,11 @@ node scripts/check-design.js "模组更新"
 
 ## 功能与画板对照表
 
+画布上的优化版按区域分成 14 张画板，每张画板在画布的「微调」（Tweaks）里用「场景」下拉框切换不同的状态。下表「场景」一列写的是状态名（原型里 `scenes.mjs` 的名字），不是画板名。
+
 状态只有两种：「原型」表示画布上已有、代码还没做完；「已实现」表示界面和后端都已完成。「后端命令」是 `src-tauri/src/lib.rs` 里注册的名字，只列主要的。
 
-| 功能 | 画板 | 界面 | 后端命令 | 状态 |
+| 功能 | 场景 | 界面 | 后端命令 | 状态 |
 |---|---|---|---|---|
 | 启动 | Next-Launch、Next-Launch-Top、Next-Launching、Next-Launch-Solo、Next-Launch-Failed、Next-Launch-Blocked | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
 | 已安装模组 | Next-Mods、Next-Remove | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
