@@ -11,7 +11,7 @@
 //   重叠      两段文字或两个按钮叠在一起
 process.env.PORT ||= '5192';
 const fs = require('fs'), path = require('path');
-const { open, PORT, EXE } = require('./smooth.js');
+const { open, PORT, EXE, SAIN } = require('./smooth.js');
 
 // 1143×715 是 2000 像素宽的窗口配 175% 缩放；最后两个比允许的最小窗口还小，屏幕放不下时才会遇到
 const SIZES = [[1460, 950], [1301, 800], [1143, 715], [1120, 720], [1024, 700], [960, 640]];
@@ -34,14 +34,14 @@ const PAGE = [
   ['汉化 · 添加汉化', `LZ.tab='add';go('lang');LT.refs=true;rerender('lang')`],
   ['汉化 · 安装记录', `LZ.tab='his';go('lang');rerender('lang')`, `LZ.tab='mods'`],
   ['汉化 · 翻译窗口', `go('lang');lzPick()`, `closeDlg()`],
-  ['汉化 · 查看内容', `go('lang');lzOpen(lzMods('main').find(m=>m.name==='SAIN').id,'main');for(let i=0;i<50&&!$('.dlg .lzg');i++)await new Promise(r=>setTimeout(r,60));$$('.dlg [data-act=lz-ed]')[1].click()`, `closeDlg()`],
-  ['汉化 · 详情里的查找结果', `LZ.tab='mods';go('lang');for(let i=0;i<50&&!$('.lzt .tn');i++)await new Promise(r=>setTimeout(r,60));LZ.sel=lzMods('main').find(m=>m.name==='SAIN').id;LZ.ev=true;rerender('lang');if(!lzHit(lzMod(LZ.sel,'main')))await lzLook([LZ.sel],'main',{one:true})`, `LZ.ev=false`],
+  ['汉化 · 查看内容', `go('lang');lzOpen(${SAIN},'main');for(let i=0;i<50&&!$('.dlg .lzg');i++)await new Promise(r=>setTimeout(r,60));$$('.dlg [data-act=lz-ed]')[1].click()`, `closeDlg()`],
+  ['汉化 · 详情里的查找结果', `LZ.tab='mods';go('lang');for(let i=0;i<50&&!$('.lzt .tn');i++)await new Promise(r=>setTimeout(r,60));LZ.sel=${SAIN};LZ.ev=true;rerender('lang');if(!lzHit(lzMod(LZ.sel,'main')))await lzLook([LZ.sel],'main',{one:true})`, `LZ.ev=false`],
   ['汉化 · 查找窗口', `go('lang');lzFind()`, `closeDlg()`],
   ['汉化 · 查找的结果', `go('lang');lzFind();await lzLook(lzMods('main').map(m=>m.id),'main')`, `closeDlg()`],
-  ['汉化 · 导入窗口', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id)`, `closeDlg()`],
-  ['汉化 · 导入译文', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\a.jsonc');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
-  ['汉化 · 导入插件', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\SAIN.ZhCN-v3.zip');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
-  ['汉化 · 替换本体', `go('lang');lzImp(lzMods('main').find(m=>m.name==='SAIN').id);lzImpRead('E:\\\\SAIN-4.1.0-汉化版.7z');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 导入窗口', `go('lang');lzImp(${SAIN})`, `closeDlg()`],
+  ['汉化 · 导入译文', `go('lang');lzImp(${SAIN});lzImpRead('E:\\\\a.jsonc');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 导入插件', `go('lang');lzImp(${SAIN});lzImpRead('E:\\\\SAIN.ZhCN-v3.zip');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
+  ['汉化 · 替换本体', `go('lang');lzImp(${SAIN});lzImpRead('E:\\\\SAIN-4.1.0-汉化版.7z');for(let i=0;i<50&&!LZ.M?.r;i++)await new Promise(r=>setTimeout(r,60))`, `closeDlg()`],
   ['汉化 · 怎么用', `go('lang');ACT['lz-help']()`, `closeDlg()`],
   ['联机', `go('fika')`],
   ['联机 · 别的电脑上的服务端', `go('fika');if(!srvOnly()){await farSet(true);Object.assign(FAR,{st:'diff',v:'4.1.6',local:'4.1.5'});rerender('fika')}`],

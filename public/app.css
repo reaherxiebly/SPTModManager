@@ -286,7 +286,7 @@ position:relative;display:grid;grid-template-columns:212px minmax(0,1fr);grid-te
 .syr{grid-template-columns:16px minmax(0,1fr) auto;min-height:54px}.syr small{display:block;font-size:12.5px;color:var(--ink3)}.syr b{font-weight:600}.syn{display:flex;align-items:baseline;gap:10px;font-size:12.5px;color:var(--ink3)}.syn .num{font-size:17px;font-weight:600;color:var(--ink)}.use{margin-left:8px;font-size:12px;font-weight:400;color:var(--ok)}
 .syf{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;min-height:52px;padding:10px 14px 10px 16px;font-size:13px;color:var(--ink2)}.syf p{flex:1 1 300px}.syf>svg{color:var(--ink3)}.syf.wn{background:var(--warn-bg);color:var(--ink)}.syf.wn>svg{color:var(--warn)}
 .syw{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);cursor:pointer}
-.syd:not(:has(input,svg)){grid-template-columns:minmax(0,1fr) auto;cursor:default}.syp .pk.na{cursor:default}.syp .pk.na:hover{background:none}.db>.pan{flex:none}
+.syd:not(:has(input,svg)){grid-template-columns:minmax(0,1fr) auto;cursor:default}.syp .pk.na{cursor:default}.syp .pk.na:hover{background:none}:where(.db>.pan){flex:none}
 .svm{width:100%;height:32px;margin-top:6px;padding:0 10px;font-size:12.5px}.svm svg{margin-left:auto}.svm .flag{font-size:12px}.svm .num{color:var(--ink3)}.app .svz{padding:10px;font-size:13px}
 @media (max-width:1300px){.split.svp{grid-template-columns:226px minmax(0,1fr)}.svc b{font-size:15px}.svc>div{padding-left:12px}}
 /* 战绩 */
