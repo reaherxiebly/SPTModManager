@@ -201,7 +201,7 @@ async function loadRuntimes() {
 }
 async function loadReleases(force) {
   if (SU.relLoad) return;
-  SU.relLoad = true; rerender('setup');
+  SU.relLoad = true; rerender('setup', 'spt');
   try {
     const r = await api('/api/spt/releases' + (force ? '?refresh=1' : ''));
     SU.rels = D.releases = r.releases || []; SU.sources = r.sources || {}; SU.warn = r.warning || '';
@@ -209,7 +209,7 @@ async function loadReleases(force) {
     if (!SU.rels.some(x => x.version === SU.rv)) SU.rv = relList()[0]?.version || '';
     if (force) log(`已加载 ${SU.rels.length} 个官方 SPT 版本（官方安装器清单 ${SU.sources.official?.count ?? 0} 个、GitHub 发布页 ${SU.sources.github?.count ?? 0} 个）`, r.offline || SU.warn ? 'warn' : 'ok');
   } catch (e) { SU.warn = e.message; log('读取官方 SPT 版本列表失败：' + e.message, 'err', { quiet: true }); }
-  finally { SU.relLoad = false; rerender('setup'); loadRuntimes(); }
+  finally { SU.relLoad = false; rerender('setup', 'spt', 'launch', 'shell'); loadRuntimes(); }
 }
 async function discardSetup() { if (SU.plan) { await post('/api/spt/discard', { token: SU.plan.token }).catch(() => {}); SU.plan = null; } }
 on('su-way', el => { SU.way = el.dataset.v; discardSetup(); rerender('setup'); loadRuntimes(); if (SU.way === 'have' && !SU.found) findSpt(); });
@@ -218,8 +218,22 @@ on('su-ssd', el => { SU.ssd = el.checked; });
 on('su-pk', el => { SU.pk = el.dataset.v; discardSetup(); rerender('setup'); });
 ACT['SUX.rs'] = () => { SU.rs = U.SUX.rs; if (!relList().some(x => x.version === SU.rv)) SU.rv = relList()[0]?.version || ''; rerender('setup'); loadRuntimes(); };
 ACT['SUX.rv'] = () => { SU.rv = U.SUX.rv; SU.notes = false; rerender('setup'); loadRuntimes(); };
-on('su-txt', el => { SU[el.dataset.k] = el.value; if (SU.plan) { discardSetup(); rerender('setup'); } });
-on('su-browse', async el => { const p = await (el.dataset.k === 'dst' ? pickGameDir : pickFolder)({ title: el.dataset.k === 'dst' ? '选择一个空文件夹安装 SPT' : '选择游戏文件夹' }); if (p) { SU[el.dataset.k] = p; await discardSetup(); rerender('setup'); } });
+/** 选到了已经装着 SPT 的文件夹：说清楚，并指到「版本」去更新 */
+const HAS = { p: '', v: '', timer: 0 };
+function lookDst() {
+  const p = SU.dst.trim(); clearTimeout(HAS.timer);
+  if (pathKey(p) === pathKey(HAS.p)) return;
+  HAS.p = p; HAS.v = ''; if (!p) return;
+  HAS.timer = setTimeout(async () => {
+    const r = await api('/api/role/inspect?path=' + encodeURIComponent(p)).catch(() => null);
+    if (HAS.p !== p) return;
+    HAS.v = r?.sptVersion || ''; if (HAS.v) rerender('setup');
+  }, 350);
+}
+const dstHas = () => HAS.v && pathKey(HAS.p) === pathKey(SU.dst.trim()) ? HAS.v : '';
+on('su-has', () => pathKey(HAS.p) === pathKey(D.state?.mainPath) ? verOpen() : hasMain() ? verSwitch(HAS.p, HAS.v) : adoptMain(HAS.p, false));
+on('su-txt', el => { SU[el.dataset.k] = el.value; if (el.dataset.k === 'dst') { const was = dstHas(); lookDst(); if (was && !dstHas()) rerender('setup'); } if (SU.plan) { discardSetup(); rerender('setup'); } });
+on('su-browse', async el => { const p = await (el.dataset.k === 'dst' ? pickGameDir : pickFolder)({ title: el.dataset.k === 'dst' ? '选择一个空文件夹安装 SPT' : '选择游戏文件夹' }); if (p) { SU[el.dataset.k] = p; if (el.dataset.k === 'dst') lookDst(); await discardSetup(); rerender('setup'); } });
 on('su-file', async el => { try { const r = await post('/api/pick-archive', {}); if (r.path) { SU[el.dataset.k] = r.path; await discardSetup(); rerender('setup'); } } catch (e) { log(e.message, 'err'); } });
 on('su-refresh', () => loadReleases(true));
 on('su-notes', () => { SU.notes = !SU.notes; rerender('setup'); });
@@ -227,16 +241,16 @@ on('su-tips', () => { SU.tips = !SU.tips; rerender('setup'); });
 on('su-reqs', () => openDlg({ cls: 'w', render: () => `${dlgHead('各版本需要什么', 'EFT 客户端版本必须和 SPT 完全一致；运行库要同一大版本、不低于表中版本')}<div class="db"><div class="pan tw"><table class="t"><thead><tr><th scope="col">SPT</th><th scope="col">EFT 客户端（该系列最新补丁）</th><th scope="col">运行库（x64）</th><th scope="col">Fika</th><th scope="col">说明</th></tr></thead><tbody>${SPT_REQUIREMENTS.map(r => `<tr${seriesOf(detected('main')?.sptVersion) === r[0] ? ' class="cur"' : ''}><th scope="row"><b>SPT ${r[0]}</b>${r[0] === '5.0.x' ? ' <span class="tag warn">测试版</span>' : ''}</th>${r.slice(1).map(x => `<td class="wr">${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="dim" style="font-size:12.5px">资料来自官方安装器的版本清单和官方 wiki。跨大版本升级（如 4.0 → 4.1）需要全新安装。</p></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x" data-af>知道了</button></span></footer>` }));
 on('su-runtime', async el => {
   if (SU.busy) return;
-  SU.busy = 'rt'; SU.rtProg = '正在获取 Microsoft 官方运行库直链…'; rerender('setup');
+  SU.busy = 'rt'; SU.rtProg = '正在获取 Microsoft 官方运行库直链…'; rerender('setup', 'spt');
   watchDownloads();
   try {
     const job = await post('/api/prep/install-runtime', { channel: el.dataset.ch, kind: el.dataset.kind });
-    const r = await watchJob(job.jobId, t => { SU.rtProg = t.split('\n').slice(-3).join('\n'); rerender('setup'); });
+    const r = await watchJob(job.jobId, t => { SU.rtProg = t.split('\n').slice(-3).join('\n'); rerender('setup', 'spt'); });
     if (r.runtimes) SU.rt = r.runtimes;
     const msg = `运行库 ${el.dataset.kind === 'desktop' ? '.NET Desktop' : 'ASP.NET Core'} ${r.version} 安装完成${r.rebootRequired ? '（建议重启电脑）' : ''}`;
     log(msg, 'ok'); toast(msg); SU.rtProg = '';
   } catch (e) { SU.rtProg = e.message; log('运行库安装失败：' + e.message, 'err'); }
-  finally { SU.busy = ''; rerender('setup'); }
+  finally { SU.busy = ''; rerender('setup', 'spt'); }
 });
 async function afterSptInstalled(r) {
   SU.preview = r.mainSet ? `SPT 已安装到 ${r.target}，并已设为${SIDE.main}${r.previousMain ? `（原来的 ${r.previousMain} 里的文件保持不变）` : ''}。` : `文件已安装到 ${r.target}，但没有识别到 SPT 服务端，没有设为主端。请在「设置 → 目录」里检查。`;
@@ -247,7 +261,6 @@ async function afterSptInstalled(r) {
 on('su-installer', async el => {
   if (SU.busy) return;
   const launch = el.dataset.launch === '1';
-  if (launch && !await sptGate(newestRelease()?.version)) return;
   SU.busy = 'inst'; SU.prog = '正在下载官方 SPTInstaller.exe…（进度见底栏）'; rerender('setup');
   watchDownloads();
   try {
@@ -259,7 +272,7 @@ on('su-installer', async el => {
   } catch (e) { SU.prog = '下载官方安装器失败：' + e.message; log('下载官方 SPT 安装器失败：' + e.message, 'err'); }
   finally { SU.busy = ''; rerender('setup'); }
 });
-on('su-auto', async el => { const install = el.dataset.install === '1'; if (!install || await sptGate(SU.rv)) return downloadSpt(install); });
+on('su-auto', el => downloadSpt(el.dataset.install === '1'));
 async function downloadSpt(install) {
   if (SU.busy) return;
   if (install && (!SU.src.trim() || !SU.dst.trim())) { SU.prog = '先选好游戏来源和安装位置。'; rerender('setup'); return; }
@@ -303,9 +316,13 @@ async function findSpt({ auto = false } = {}) {
     if (auto && fresh.length === 1 && !hasMain()) await adoptMain(fresh[0].path, true);
     else if (auto && fresh.length) log(`找到刚安装的 SPT：${fresh.map(x => x.path).join('、')}。在「安装 SPT」里点「设为主端」就能切换。`, 'ok');
   } catch (e) { SU.findErr = e.message; log('查找本机 SPT 失败：' + e.message, 'err', { quiet: true }); }
-  finally { SU.finding = false; rerender('setup'); }
+  finally { SU.finding = false; rerender('setup', 'spt'); }
 }
-async function adoptMain(path, auto) { await saveConfig({ mainPath: path }, auto ? `已自动把刚安装的 SPT 设为${SIDE.main}：${path}` : `已设为${SIDE.main}：${path}`); rerender('setup'); }
+async function adoptMain(path, auto) {
+  // 换成另一套时，它自己的 Fika 端也要一起换
+  if (hasMain() && !srvOnly() && !auto) { const x = VP.ov?.sets.find(y => pathKey(y.main) === pathKey(path)); await verSwitch(path, SU.found?.find(y => pathKey(y.path) === pathKey(path))?.sptVersion || '', x?.fika || ''); return; }
+  await saveConfig({ mainPath: path }, auto ? `已自动把刚安装的 SPT 设为${SIDE.main}：${path}` : `已设为${SIDE.main}：${path}`); rerender('setup');
+}
 on('su-find', () => findSpt());
 on('su-adopt', el => adoptMain(el.dataset.p, false));
 on('su-pick-main', async () => { const p = await pickGameDir({ title: '选择装有 SPT 的游戏目录', start: D.state?.mainPath || '' }); if (p) await adoptMain(p, false); });
@@ -327,13 +344,12 @@ R.setup = function renderSetup() {
   const rel = SU.rels.find(x => x.version === SU.rv);
   const relInfo = rel ? ['SPT ' + rel.version, rel.gameVersion ? (/\./.test(rel.gameVersion) ? 'EFT ' : 'EFT 构建 ') + rel.gameVersion : '', rel.bytes ? fmtSize(rel.bytes) : '', rel.checkedAt ? '发布于 ' + rel.checkedAt : '', rel.runtimeMin ? '.NET ' + rel.runtimeMin + ' 或更高' : ''].filter(Boolean).join(' · ')
     : SU.relLoad ? '正在读取官方版本…' : SU.rels.length ? '这个来源没有可下载的版本，换个来源试试' : '没有读到官方版本，点刷新重试，或改用本地的包';
-  const need = !SU.src.trim() || !SU.dst.trim();
+  const has = dstHas(), mine = has && pathKey(HAS.p) === pathKey(D.state?.mainPath), need = !SU.src.trim() || !SU.dst.trim() || !!has;
   const way = (v, title, sub, extra, body) => `<div class="way${SU.way === v ? ' open' : ''}"><label><input type="radio" class="ck r" name="way"${attr('checked', SU.way === v)} data-change="su-way" data-v="${v}"><span><b>${title}</b><small>${sub}</small></span><span class="dim">${extra}</span></label>${fold(SU.way === v, `<div class="wb">${body}</div>`)}</div>`;
   const found = (SU.found || []).filter(x => !x.legacy), legacy = (SU.found || []).filter(x => x.legacy);
   const newest = newestStable();
-  morph(el, `<header class="head"><h1>安装 SPT</h1><span class="dim">装好后会自动设为${SIDE.main}，就可以启动${srvOnly() ? '服务端' : '游戏'}和管理模组</span><div class="end"><button type="button" class="btn gho" data-act="ext" data-url="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide">官方安装指南${ic('ext', 'width:13px;height:13px')}</button></div></header>
+  morph(el, `<header class="head"><h1>安装 SPT</h1><span class="dim">装好后会自动设为${SIDE.main}，就可以启动${srvOnly() ? '服务端' : '游戏'}和管理模组</span><div class="end">${hasMain() ? '<button type="button" class="btn gho" data-act="ver-open">返回「版本」</button>' : ''}<button type="button" class="btn gho" data-act="ext" data-url="https://wiki.sp-tushonka.com/en/SPT_4x/Installation_Guide">官方安装指南${ic('ext', 'width:13px;height:13px')}</button></div></header>
   <div class="view">
-  ${setupTop()}
   <section class="st now"><span class="n" aria-hidden="true">1</span><div><div class="sec"><h2>准备</h2>${t ? `<span class="dim">按 SPT ${esc(t.version)} 检查</span>` : ''}<button type="button" class="lnk end dim" data-act="su-reqs">各版本需要什么</button></div><ul class="pan need">
   ${rt ? rtRow('desktop', rt.desktop) + rtRow('aspnetcore', rt.aspnetcore) : [['desktop', `.NET ${t?.channel || '10.0'} Desktop Runtime`], ['aspnetcore', `ASP.NET Core ${t?.channel || '10.0'} Runtime`]].map(([k, name]) => `<li data-key="${k}"><span class="spin dim"></span><div class="dim">${name}</div><span class="dim">检查中</span></li>`).join('')}
   <li><input type="checkbox" class="ck" aria-label="正版游戏已更新"${attr('checked', SU.eft)} data-change="su-eft"><div><b>正版《逃离塔科夫》已更新到最新版</b><small>能正常进入游戏；安装期间关闭游戏和 BSG 启动器</small></div><span></span></li>
@@ -344,12 +360,13 @@ R.setup = function renderSetup() {
   ${way('man', '手动安装', '已经有 EFT 游戏文件或完整包，支持文件夹、ZIP、7Z、RAR', '', `<p class="dim">管理器只从本地复制文件，不会运行压缩包里的程序。</p>
     <div class="fl"><span>游戏来源</span><div class="row" style="flex-wrap:nowrap;gap:8px"><input type="text" class="fld mono" aria-label="游戏来源" placeholder="E:\\Downloads\\EFT.7z" data-bind="SUX.src" data-input="su-txt" data-k="src" value="${esc(SU.src)}"><button type="button" class="btn" data-act="su-browse" data-k="src">选择目录…</button><button type="button" class="btn" data-act="su-file" data-k="src">选择压缩包…</button></div></div>
     <div class="fl"><span>安装到一个空文件夹</span><div class="row" style="flex-wrap:nowrap;gap:8px"><input type="text" class="fld mono" aria-label="安装位置" placeholder="E:\\Games\\SPT" data-bind="SUX.dst" data-input="su-txt" data-k="dst" value="${esc(SU.dst)}"><button type="button" class="btn" data-act="su-browse" data-k="dst">选择目录…</button></div></div>
+    ${has ? `<div class="note" role="status">${ic('info')}<div><b>这个文件夹里已经装了 SPT <span class="num">${esc(has)}</span></b><p>${mine ? '想更新它不用重装，存档和模组都会留着。' : '不用重装，可以直接用它。'}要另外装一套，就换一个空文件夹。</p></div><button type="button" class="btn sm" data-act="su-has">${mine ? '去更新' : '用这个…'}</button></div>` : ''}
     <div class="fl"><span>SPT 发布包</span><div class="row" style="gap:8px">${seg([['online', '在线下载'], ['local', '用本地的包']], SU.pk, 'su-pk')}
     ${SU.pk === 'online' ? `${sel('SUX.rs', [['all', `全部来源（${SU.rels.length}）`], ['official', '官方安装器清单'], ['github', 'GitHub 发布页'], ['test', '测试版']], SU.rs, '版本来源')}${sel('SUX.rv', relList().length ? relList().map(r => [r.version, `SPT ${r.version}${r.gameVersion ? '（EFT ' + r.gameVersion + '）' : ''}${r.channel === 'test' ? ' 测试版' : ''}`]) : [['', SU.relLoad ? '正在读取…' : '没有可下载的版本']], SU.rv, 'SPT 版本')}<button type="button" class="icb bare" data-act="su-refresh" aria-label="刷新版本列表" title="刷新版本列表">${SU.relLoad ? '<span class="spin"></span>' : ic('refresh')}</button>`
       : `<input type="text" class="fld mono" style="flex:1 1 260px;width:auto" aria-label="本地 SPT 发布包" placeholder="和游戏版本匹配的发布包；游戏来源里已有 SPT 时留空" data-bind="SUX.lp" data-input="su-txt" data-k="lp" value="${esc(SU.lp)}"><button type="button" class="btn" data-act="su-file" data-k="lp">选择压缩包…</button>`}</div>
     ${SU.pk === 'online' ? `<div class="row" style="gap:4px 12px"><span class="dim num">${esc(relInfo)}</span>${rel?.notes ? `<button type="button" class="more" data-act="su-notes" aria-expanded="${SU.notes}">版本说明${ic('chev')}</button>` : ''}</div>${rel?.notes ? fold(SU.notes, `<div class="desc" style="white-space:pre-wrap">${esc(rel.notes)}</div>`) : ''}${SU.rs === 'test' && !relList().length ? '<p class="dim">SPT 5.0 目前只有 Bleeding Edge 测试构建，只在官方 Discord 的 #be-testing 频道分发；按测试版说明装好后，在「已经装好了」里指定目录。</p>' : ''}${SU.warn ? `<p class="warn">${esc(SU.warn)}</p>` : ''}` : ''}</div>
     ${SU.plan ? `<div class="note info">${ic('info')}<div><b>检查通过，可以安装</b><p>装到 ${esc(SU.plan.target)}，${SU.plan.files} 个文件、${fmtSize(SU.plan.bytes)}，SPT ${esc(SU.plan.sptVersion)}${SU.plan.freeBytes == null ? '，没能读取剩余空间，请自己确认' : '，目标磁盘可用 ' + fmtSize(SU.plan.freeBytes)}。</p>${(SU.plan.notes || []).map(n => `<p>${esc(n)}</p>`).join('')}</div></div>` : ''}
-    ${SU.pk === 'online' ? `<div class="row" style="gap:8px"><button type="button" class="btn pri" data-act="su-auto" data-install="1"${attr('disabled', need || !SU.rv || !!SU.busy)}>${SU.busy === 'auto' ? '<span class="spin"></span>' : ''}下载 SPT 并安装</button><button type="button" class="btn gho" data-act="su-auto" data-install="0"${attr('disabled', !SU.rv || !!SU.busy)}>${SU.busy === 'dl' ? '<span class="spin"></span>' : ''}仅下载发布包</button>${need ? '<span class="dim">先选好游戏来源和安装位置</span>' : ''}</div>`
+    ${SU.pk === 'online' ? `<div class="row" style="gap:8px"><button type="button" class="btn pri" data-act="su-auto" data-install="1"${attr('disabled', need || !SU.rv || !!SU.busy)}>${SU.busy === 'auto' ? '<span class="spin"></span>' : ''}下载 SPT 并安装</button><button type="button" class="btn gho" data-act="su-auto" data-install="0"${attr('disabled', !SU.rv || !!SU.busy)}>${SU.busy === 'dl' ? '<span class="spin"></span>' : ''}仅下载发布包</button>${need ? `<span class="dim">${has ? '换一个空文件夹才能安装' : '先选好游戏来源和安装位置'}</span>` : ''}</div>`
       : `<div class="row" style="gap:8px"><button type="button" class="btn${SU.plan ? '' : ' pri'}" data-act="su-check"${attr('disabled', need || !!SU.busy)}>${SU.busy === 'chk' ? '<span class="spin"></span>' : ''}检查并预览</button>${SU.plan ? `<button type="button" class="btn pri" data-act="su-install"${attr('disabled', !!SU.busy)}>${SU.busy === 'install' ? '<span class="spin"></span>' : ''}确认安装</button><button type="button" class="btn gho" data-act="su-discard"${attr('disabled', !!SU.busy)}>取消</button>` : ''}</div>`}`)}
   ${way('have', '已经装好了', '在本机查找 SPT，或手动选择目录', '', `<div class="row" style="gap:8px"><button type="button" class="btn" data-act="su-find"${attr('disabled', SU.finding)}>${SU.finding ? '<span class="spin"></span>' : ''}在本机查找</button><button type="button" class="btn gho" data-act="su-pick-main">手动选择目录…</button><span class="dim">${SU.found ? (found.length ? `找到 ${found.length} 个` : '没有找到') : ''}</span></div>
     ${found.length ? `<ul class="pan">${found.map(x => { const cur = pathKey(x.path) === pathKey(D.state?.mainPath), fk = pathKey(x.path) === pathKey(D.state?.headlessPath); return `<li class="opt" style="padding:9px 14px" data-key="${esc(x.path)}"><div><span class="mono">${esc(x.path)}</span> <span class="dim">${x.sptVersion ? '· SPT <span class="num">' + esc(x.sptVersion) + '</span>' : ''}${x.isFika ? ' · Fika' : ''}${x.isHeadless ? ' · Headless' : ''}</span> ${buildTag(x)}${isFresh(x) ? ' <span class="tag ok">刚安装</span>' : ''}</div>${cur ? `<span class="dim">当前${SIDE.main}</span>` : fk ? '<span class="dim">已是 Fika 端</span>' : `<button type="button" class="btn sm" data-act="su-adopt" data-p="${esc(x.path)}">设为${SIDE.main}</button>`}</li>`; }).join('')}</ul>` : SU.found && !SU.finding ? '<p class="dim">在各磁盘根目录、Games / SPT 等文件夹和桌面、下载、文档里都没有找到装有 SPT 4.x 或 5.0 的游戏目录。装在别处时点「手动选择目录」。</p>' : ''}
@@ -463,7 +480,7 @@ R.set = function renderSet() {
   ${srvOnly() ? '' : F ? `<div class="opt"><div><b>Fika 端</b><small>运行 Fika 服务端和 Headless。${d.f?.sptVersion ? 'SPT <span class="num">' + esc(d.f.sptVersion) + '</span>' : '<span class="bad">目录无效</span>'} ${buildTag(d.f)}</small></div><span class="mono wrap">${esc(s.headlessPath)}</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">更改…</button><button type="button" class="btn sm gho" data-act="fk-off"${attr('disabled', FO.wait)}>${hold((FO.wait ? '<span class="spin on"></span>' : '') + '清除', ['清除'], true)}</button></div>`
     : `<div class="opt"><div><b>Fika 端</b><small>可选。不联机，或者 Fika 服务端直接装在主端时，不用设置</small></div><span class="dim">未设置</span><button type="button" class="btn sm" data-act="set-dir" data-k="headlessPath">选择…</button></div>`}</div></section>
   <section id="set-env" aria-labelledby="h-env"><h2 id="h-env">SPT 环境</h2><div class="pan">
-  <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${newSpt() ? '<button type="button" class="btn sm" data-act="sg-open">查看新版…</button>' : ''}<button type="button" class="btn sm" data-act="go" data-go="setup">安装或更新…</button></div>
+  <div class="opt"><div><b>SPT ${cur ? `<span class="num">${esc(cur)}</span>` : '还没有设置'}</b><small>${sptEnvText()}</small></div>${hasMain() ? '<button type="button" class="btn sm" data-act="ver-open">版本与更新…</button>' : '<button type="button" class="btn sm" data-act="go" data-go="setup">安装…</button>'}</div>
   <div class="opt"><div><b>.NET 运行库</b><small>${srvOnly() ? '服务端需要' : '服务端和启动器需要'}</small></div>${rt ? ['desktop', 'aspnetcore'].map(k => rt[k]?.installed ? `<span class="good" data-key="${k}">${ic('chk')}${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'} <span class="num">${esc(rt[k].version)}</span></span>` : `<span class="warn" data-key="${k}">缺少 ${k === 'desktop' ? 'Desktop' : 'ASP.NET Core'}</span>`).join('') : '<span class="dim" data-key="wait">检查中…</span>'}${rt && !(rt.desktop?.installed && rt.aspnetcore?.installed) ? '<button type="button" class="btn sm" data-act="go" data-go="setup">去安装</button>' : ''}</div></div></section>
   <section id="set-upd" aria-labelledby="h-upd"><h2 id="h-upd">模组更新</h2><div class="pan">
   <div class="opt"><div><b>启动时检查模组更新</b><small>只检查已经关联 Forge 或 GitHub 的模组，<span class="num">6</span> 小时内检查过就不再联网</small></div>${sw(String(s.checkModUpdates !== false), 'upd-start', '启动时检查模组更新')}</div>

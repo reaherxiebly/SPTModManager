@@ -60,8 +60,8 @@
       if (steps.some(s => s[0] === '只当服务器')) continue; // 会先弹出选目录的窗口，流程在 flow.js 的 T.srvset
       // 服务端换到别的电脑上，本机的地址和 Fika 端目录整块收起来，下面的内容本来就上移（smooth.js 里也标了 move），只查横向和宽度
       const far = steps.some(s => s[0] === '别的电脑');
-      // 筛选升级检查的结果时，剩下的行本来就要往上挪
-      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => s[0] === '不能用') ? { ...o, skip: '.sgr' } : far ? { ...o, flow: true } : o);
+      // 筛选更新后的模组时，剩下的行本来就要往上挪
+      await each(out, `${page} · ${steps.map(s => s[0]).join('/')}`, root, steps, steps.some(s => /^(没有新版|不适配)$/.test(s[0])) ? { ...o, skip: '.sgr' } : far ? { ...o, flow: true } : o);
       await at(Math.max(0, first))(); await calm();
     }
     const sels = [...root().querySelectorAll('.sel')].filter(seen).length;
@@ -128,10 +128,10 @@
       if (document.querySelectorAll('[data-change=sy-end]').length > 1) await each(out, '存档 · 看另一端的', () => document.querySelector('#scr-save .syp'), [['另一端', 1], ['正在用的', 0]].map(([n, i]) => [n, () => document.querySelectorAll('[data-change=sy-end]')[i].click()]));
       await each(out, '存档 · 换一个存档', () => document.querySelector('#scr-save .svl'), svShown().map(s => [svName(s), () => ACT['sv-pick']({ dataset: { k: svKey(s) } })]));
     }
-    // 升级 SPT 的弹窗：?spt5=1 时才有不能用、说不准的模组
-    if (on('spt') && newSpt()) {
-      go('launch'); openSpt(); await wait(() => document.querySelector('.dlg .sgr'), 9000); await calm();
-      await controls(out, '升级 SPT', {}); closeDlg(); await nap(300);
+    // 更新 SPT 的页面：?spt5=1 时才有没有新版、说不准的模组
+    if (on('spt') && newerSpts().length) {
+      verOpen(newerSpts().at(-1).v); await wait(() => document.querySelector('#scr-spt .sgr') && VP.chk[VP.on]?.st === 'ok', 9000); await calm();
+      await controls(out, '更新 SPT', { skip: '.vact .btn' });
     }
     // 命名窗口：?names=1 时才接入了演示用的 AI
     if (on('names') && aiReady()) for (const [k, n] of [['arc', '给压缩包命名'], ['mod', '给模组命名']]) {

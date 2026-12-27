@@ -223,7 +223,7 @@ APP.addEventListener('pointerdown', wake, { once: true, capture: true });
 APP.addEventListener('keydown', wake, { once: true, capture: true });
 
 // ---------------- 导航 ----------------
-const PAGES = { launch: '启动', mods: '模组', save: '存档', lib: '模组库', lang: '汉化', fika: '联机', set: '设置', setup: '安装 SPT' };
+const PAGES = { launch: '启动', mods: '模组', save: '存档', lib: '模组库', lang: '汉化', fika: '联机', set: '设置', spt: '版本', setup: '安装 SPT' };
 const ENTER = {}; // 页面 → 进入时加载数据
 function go(page, opts = {}) {
   if (!PAGES[page]) return;
@@ -231,7 +231,7 @@ function go(page, opts = {}) {
   if (!same) soft(canFly(U.page, page) ? 'fly' : 'page', order.indexOf(page) - order.indexOf(U.page));
   U.page = page;
   if (!canBlend()) showScreen();
-  for (const b of $$('#nav [data-go]')) { if (b.dataset.go === (page === 'setup' ? 'launch' : page)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+  for (const b of $$('#nav [data-go]')) { if (b.dataset.go === (page === 'setup' ? 'spt' : page)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
   syncInd(); // 选中条先动，页面随后跟上
   closePop();
   if (!same || opts.force) ENTER[page]?.(opts);
@@ -240,7 +240,7 @@ function go(page, opts = {}) {
 /** 显示当前页面。切换时由 paint 在拍下旧页面之后调用 */
 function showScreen() { for (const s of $$('.screen', APP)) s.hidden = s.dataset.page !== U.page; }
 on('go', el => go(el.dataset.go, { sub: el.dataset.sub }));
-$('#nav').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
+$('#nav').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) b.dataset.go === 'spt' && (U.page === 'spt' || !hasMain()) ? verOpen() : go(b.dataset.go); });
 
 // ---------------- 外观：主题、主题色、对比度、动画、导航位置 ----------------
 const Look = {

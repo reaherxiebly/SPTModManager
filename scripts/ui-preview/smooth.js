@@ -22,7 +22,7 @@ const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chr
 
 const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1&names=1&ai=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
-const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'setup'];
+const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'spt', 'setup'];
 
 /** 汉化页里 SAIN 的条目标识。读取完才有；按 GUID 找，因为显示的名称会跟着关联的来源、改过的名称变 */
 const SAIN = `(await (async()=>{const f=()=>lzByGuid('me.sol.sain','main');for(let i=0;i<100&&!f();i++)await new Promise(r=>setTimeout(r,60));if(!f())throw new Error('汉化列表里没有 SAIN');return f().id})())`;
@@ -43,7 +43,9 @@ const CASES = [
   ['模组库：换一个模组', `go('lib');setTimeout(()=>$$('[data-act=lib-sel]')[0].click(),60)`, `$$('[data-act=lib-sel]')[2].click()`, '#scr-lib .side', { ind: 1 }],
   ['模组库：搜常用词', `LB.qs.mods='';go('lib');browse(1)`, `$$('[data-act=lib-kw]').find(e=>e.dataset.v==='SAIN').click()`, '#scr-lib .view'],
   ['分类：换一个标签', `MU.sub='tag';go('mods');rerender('mods')`, `$$('[data-act=tag-sel]').find(b=>b.getAttribute('aria-current')!=='true').click()`, '#scr-mods .view'],
-  ['弹窗：换页签', `go('launch');openSpt('mods')`, `$('[data-act=sg-tab][data-v=notes]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
+  ['版本：总览 → 更新页', `await openV('');`, `verOpen('5.0.0')`, '#main', { move: 1 }],
+  ['版本：更新页 → 总览', `await openV('5.0.0');`, `verOpen()`, '#main', { move: 1 }],
+  ['版本：模组的筛选', `await openV('5.0.0');VP.f='all';rerender('spt');$('.vact').scrollIntoView()`, `$('[data-act=ver-f][data-v=up]').click()`, '#scr-spt .view', { after: `VP.f='all'` }],
   ['命名：换一组', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `$('[data-act=nm-only][data-v=all]').click()`, '.scrim .dlg', { after: `closeDlg()` }],
   ['命名：起好名字', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc')`, `nmTop().items.forEach(i=>Object.assign(i,{st:'ok',zh:'中文名',en:'English Name',v:'1.2.0',by:'forge'}));soft('dlg');nmDraw()`, '.scrim .dlg', { after: `closeDlg()` }],
   ['命名：整理目录', `MU.sub='arc';go('mods');rerender('mods');nmOpen('arc');for(const i of nmTop().items)i.td={state:'ok'}`, `$('[data-change=nm-tidy]').click()`, '.scrim .dlg', { after: `closeDlg()`, move: 1 }],
@@ -151,6 +153,7 @@ async function open(n, errs) {
   await load(DEMO);
   // 电脑忙的时候后面的脚本会晚一点才到
   if (!await until(`document.readyState==='complete'&&typeof go==='function'&&typeof D!=='undefined'&&!!D.state&&D.unified.length>0`, 20000)) throw new Error('预览页 20 秒还没打开');
+  await ev(`window.openV=async v=>{verOpen(v);for(let i=0;i<100&&!(v?VP.chk[v]?.st==='ok'&&$('.sgr'):VP.ov);i++)await new Promise(r=>setTimeout(r,50))};1`);
   await ev(`setLook('theme','${THEME}');APP.classList.add('live');document.head.append(Object.assign(document.createElement('style'),{textContent:'.toasts,#dlBtn,.spin{visibility:hidden}'}));1`); // 提示条、下载任务和加载图标自己会动，不算
   /** 等动画放完、没有加载中的内容 */
   const calm = async () => { await sleep(60); await until(`!document.getAnimations().some(a=>a.playState==='running'&&a.effect.getComputedTiming().endTime!==Infinity)&&!$('.screen:not([hidden]) .spin,.scrim .spin,.dimmed,[data-vt]')`); };

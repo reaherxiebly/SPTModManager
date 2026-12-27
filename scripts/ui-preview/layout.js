@@ -50,6 +50,10 @@ const PAGE = [
   ['AI 助手', `go('ai')`],
   ['设置', `go('set')`],
   ['安装 SPT', `go('setup')`],
+  ['版本', `go('spt');verOpen();for(let i=0;i<60&&!VP.ov;i++)await new Promise(r=>setTimeout(r,60))`],
+  ['版本 · 更新补丁', `verOpen(newerSpts()[0].v);for(let i=0;i<80&&!(VP.chk[VP.on]?.st==='ok'&&$('.sgr'));i++)await new Promise(r=>setTimeout(r,60))`],
+  ['版本 · 更新大版本', `verOpen(newerSpts().at(-1).v);for(let i=0;i<80&&!(VP.chk[VP.on]?.st==='ok'&&$('.sgr'));i++)await new Promise(r=>setTimeout(r,60))`],
+  ['版本 · 模组清单', `verOpen(newerSpts().at(-1).v);for(let i=0;i<80&&!(VP.chk[VP.on]?.st==='ok'&&$('.sgr'));i++)await new Promise(r=>setTimeout(r,60));$('.vact').scrollIntoView()`],
   ['日志打开', `go('mods');setLogOpen(true)`, `setLogOpen(false)`],
 ];
 

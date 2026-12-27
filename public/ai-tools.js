@@ -162,10 +162,10 @@ let aiDropQueued = () => {};
   tool('list_components', 'read', '查看官方组件', '列出可以安装的官方组件：Fika 服务端、Fika 客户端插件、Headless 等，以及本地是否已装。', {}, [], { run: async () => { await loadPrepCatalog(); if (!PREP.data) throw new Error(PREP.err); const x = PREP.data.items; return { s: `${x.length} 个组件`, d: x.map(i => ({ id: i.id, name: i.name, about: i.description, latest: i.remote?.version, local: i.localStatus })) }; } });
   tool('test_network', 'read', '测试网络', '测试能不能连上模组库和 GitHub。下载失败时用。', {}, [], { run: async () => { const r = await post('/api/network/test', {}), bad = r.results.filter(x => !x.ok); return { s: bad.length ? `${bad.map(x => x.name).join('、')} 连不上` : '都能连上', d: { via: r.mode, results: r.results.map(x => ({ name: x.name, ok: x.ok, ms: x.ms, error: x.error })) }, list: r.results.map(x => `${x.name}：${x.ok ? x.ms + ' ms' : x.error}`) }; } });
   tool('get_settings', 'read', '查看设置', '查看可以用 change_setting 修改的设置。', {}, [], { run: async () => ({ s: '当前设置', d: Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, { value: s.get(), about: s.name, options: s.options }])) }) });
-  const PAGE = { launch: '启动', saves: '存档', mods: '已安装的模组', tags: '分类', archives: '压缩包', history: '安装记录', library: '模组库', localization: '汉化', fika: '联机', settings: '设置', setup: '安装 SPT' };
+  const PAGE = { launch: '启动', saves: '存档', mods: '已安装的模组', tags: '分类', archives: '压缩包', history: '安装记录', library: '模组库', localization: '汉化', fika: '联机', settings: '设置', version: 'SPT 版本', setup: '安装 SPT' };
   tool('open_page', 'read', '打开页面', '把界面切到某一页给用户看。只在用户想看某页，或某件事必须由用户自己操作时用。', { page: str('页面', { enum: Object.keys(PAGE) }) }, ['page'], {
     label: a => `打开「${PAGE[a.page] || a.page}」`,
-    run: async a => { const sub = { mods: 'inst', tags: 'tag', archives: 'arc', history: 'his' }[a.page]; if (!PAGE[a.page]) throw new Error('没有这个页面'); if (sub) MU.sub = sub; go(sub ? 'mods' : { saves: 'save', library: 'lib', localization: 'lang', settings: 'set' }[a.page] || a.page); return { s: '已打开', d: '已打开，用户现在看到的是这一页' }; },
+    run: async a => { const sub = { mods: 'inst', tags: 'tag', archives: 'arc', history: 'his' }[a.page]; if (!PAGE[a.page]) throw new Error('没有这个页面'); if (sub) MU.sub = sub; go(sub ? 'mods' : { saves: 'save', library: 'lib', localization: 'lang', settings: 'set', version: 'spt' }[a.page] || a.page); return { s: '已打开', d: '已打开，用户现在看到的是这一页' }; },
   });
 
   // ---------------- 存档 ----------------

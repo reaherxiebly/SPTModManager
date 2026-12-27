@@ -136,7 +136,7 @@ async function loadState() {
   const prev = D.state;
   D.state = await api('/api/state');
   SIDE.main = srvOnly() ? '服务器' : '主端';
-  noteMainPath();
+  noteMainPath(); adoptPlan();
   (D.state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
   if (prev?.headlessPath !== D.state.headlessPath || prev?.serverOnly !== D.state.serverOnly) HEALTH.reset?.();
   $('#appVer').textContent = D.state.appVersion ? 'v' + D.state.appVersion : '';

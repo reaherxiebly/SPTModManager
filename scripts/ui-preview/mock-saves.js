@@ -106,7 +106,7 @@
   for (const end of ['main', 'headless']) for (const [h, why] of [[720, '手动备份'], [200, '更新 SAIN 前'], [26, '安装 MoreBots 前'], [20, '安装 WTT - Content Backport 前']]) if (S[end].length) { backup(end, why); baks[end][0].createdAt = new Date(Date.now() - h * 36e5).toISOString(); }
   const AUTO = [['经验换算到新版的等级表', '每一级需要的经验变了。换算后等级和这一级的进度不变。'], ['商人好感按新版任务重算', '按完成过的任务重新计算好感，再定商人等级。'], ['补上新版才有的内容', '通行证、剧情结局和地图解锁记录，从零开始。'], ['任务物品移到单独的任务仓库', '新版把任务物品和普通物品分开放。']].map(([name, detail]) => ({ name, detail }));
   const ser = v => v.split('.').slice(0, 2).join('.');
-  async function versionOf(end) { const s = await base('app_state'); return (end === 'headless' ? s.headless : s.main).detected.sptVersion; }
+  async function versionOf(end) { const c = await window.__mock.ver?.cur(); if (c) return end === 'headless' ? c.fikaVersion || c.version : c.version; const s = await base('app_state'); return (end === 'headless' ? s.headless : s.main).detected.sptVersion; }
   async function check(b) {
     await wait(Number(Q.get('svslow') || 120));
     const s = (b.dir ? old : S[b.end]).find(x => x.id === b.id), version = b.version || await versionOf(b.target || b.end || 'main'), cross = ser(version) !== ser(s.version), rich = s.summary.nickname === 'Kestrel', bad = (has('svbad') || (has('svlack') && b.end !== 'main' && b.target === 'main')) && rich && !fixed.has(s.id);
