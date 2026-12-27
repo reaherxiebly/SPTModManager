@@ -170,6 +170,7 @@
     if (path === '/api/instances/create') return invoke('create_instance_job', { body });
     if (path === '/api/jobs') return invoke('job_state', { id: query.id || '' });
     if (path === '/api/server-ready') return invoke('server_ready_state');
+    if (path === '/api/mod-pages') return invoke('mod_pages', { up: !!body.up });
     if (path === '/api/headless/issues') return invoke('headless_issues');
     if (path === '/api/headless/disable-issues') return invoke('disable_headless_issues', { body });
     if (path === '/api/launch') return invoke('launch', { body });

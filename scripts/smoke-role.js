@@ -1,7 +1,7 @@
 'use strict';
 // 在真实程序里走一遍「服务器在另一台电脑上」：测试连接的每种结果 → 启动时先连接 → 共享文件夹不能当游戏目录 →
 // 换成只当服务器（安装清单、来源关联、档案备份跟着目录走）→ 有程序在运行时不能换 → 换回玩游戏，再核对磁盘上的结果 →
-// 自己玩又开服：给朋友的地址、本机自己的连接不算朋友。
+// 自己玩又开服：给朋友的地址、本机自己的连接不算朋友 → 模组网页：启动前从 DLL 里读，就绪后问服务端，4.0 没有接口时用读到的。
 // 界面预览用的是模拟后端，查不出前后端参数对不上的问题，这个脚本专门补上这一块。约 20 秒。
 //
 //   npm run build:debug -- --no-bundle
@@ -64,6 +64,10 @@ async function servers() {
   const gone = net.createServer(), down = await new Promise(r => gone.listen(0, '127.0.0.1', () => { const a = '127.0.0.1:' + gone.address().port; gone.close(() => r(a)); }));
   return { same, newer, old, other, down, tls: !!tls, close: () => all.forEach(s => { s.close(); s.closeAllConnections?.(); }) };
 }
+
+/** 冒充服务端的程序：在给它的端口上回答。list 是模组网页的列表，没有就是 4.0，不认识这个接口 */
+const FAKE = list => `const S = JSON.stringify, list = ${S(list)}; require('http').createServer((q, r) => { const a = q.url === '/launcher/v2/version' ? ${list ? "'4.1.5'" : "{ sptVersion: '4.0.13' }"} : q.url === '/launcher/v2/mod-pages' && list; if (!a) { r.writeHead(404); return r.end(); } const b = Buffer.from(S({ response: a })); r.end(q.headers.responsecompressed === '0' ? b : require('zlib').deflateSync(b)); }).listen(+process.argv[1], '127.0.0.1', () => console.log('ok'))`;
+const freePort = () => new Promise(r => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 async function run(js, far) {
   for (let i = 0; ; i++) { try { if (await js(`return document.readyState === 'complete' && !!D.state;`)) break; } catch (e) { if (i > 100) throw e; } await sleep(150); }
@@ -134,6 +138,23 @@ async function run(js, far) {
     await js(`$('#scr-launch [data-act=proc][data-t=server][data-a=stop]').click(); await until(() => topDlg() || !grp('server').running); if (topDlg()) throw new Error('没有朋友也问了');`);
     ok('没有朋友时直接停止', await Promise.race([ended.then(() => true), sleep(5000)]));
   } finally { friend?.destroy(); host.kill(); }
+  // 模组网页
+  const mods = (...p) => at('Fika', 'SPT_Runtime', 'user', 'mods', ...p), fx = n => fs.readFileSync(path.join(__dirname, '..', 'src-tauri', 'src', 'fixtures', n)), web = await freePort();
+  put(mods('DemoPages', 'Demo.dll'), fx('pages-41.dll')); put(mods('OldPages', 'Old.dll'), fx('pages-40.dll')); put(at('Fika', 'SPT_Runtime', 'SPT_Data', 'configs', 'http.json'), S({ ip: '0.0.0.0', port: web }));
+  const seenPages = `({ on: MP.ready, off: $$('.mpg .btn').filter(b => b.disabled).length, rows: $$('.mpg li').map(x => x.querySelector('b').textContent + '=' + x.querySelector('small').textContent) })`, url = p => `127.0.0.1:${web}${p}`;
+  const idle = await js(`await refreshMods(); go('mods'); await new Promise(r => setTimeout(r, 200)); go('launch'); await until(() => $$('.mpg li').length === 2); return ${seenPages};`);
+  ok('没启动时从模组文件里读出网页，不能打开', !idle.on && idle.off === 2 && S(idle.rows) === S(['DemoPages=https://' + url('/demopages'), 'OldPages=https://' + url('/oldpages')]), S(idle));
+  for (const [name, list, want] of [
+    ['4.1：以服务端给的列表为准，对得上是哪个模组', [{ name: 'Demo by Someone', homePage: '/demopages', description: 'Configure Demo' }, { name: 'Bad', homePage: '//evil.example', description: null }], ['DemoPages=http://' + url('/demopages')]],
+    ['4.0：没有列表时用模组文件里读到的', null, ['DemoPages=http://' + url('/demopages'), 'OldPages=http://' + url('/oldpages')]],
+  ]) {
+    const srvp = spawn(fake, ['-e', FAKE(list), String(web)], { stdio: ['ignore', 'pipe', 'ignore'] }), quit = new Promise(r => srvp.on('exit', r));
+    try {
+      await new Promise((r, no) => { srvp.stdout.once('data', r); setTimeout(() => no(new Error('假服务端没有启动')), 8000); });
+      const live = await js(`await until(() => grp('server').running && MP.ready && !$$('.mpg .btn').some(b => b.disabled)); return ${seenPages};`); ok(name, S(live.rows) === S(want), S(live));
+    } finally { srvp.kill(); await quit; }
+    ok('停止后又不能打开', (await js(`await until(() => !grp('server').running && $$('.mpg .btn').every(b => b.disabled)); return ${seenPages};`)).off > 0);
+  }
   const errors = await js(`return LOGS.filter(l => l.c === 'err').map(l => l.m).join('\\n');`); ok('没有意外的错误日志', !errors.split('\n').filter(l => l && !/连不上/.test(l)).length, errors);
 }
 

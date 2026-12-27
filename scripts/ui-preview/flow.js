@@ -79,6 +79,9 @@
 //   T.fartest  /?nolink=1          换到别的电脑、测试连接的每一种结果
 //   T.farhint  /?remote=1&nolink=1 建议「以后直接连它」
 //   T.share    /?nolink=1          选到别的电脑上的共享文件夹
+//   T.pages    /?pagewait=1&nolink=1  模组网页：启动前后、就绪后能打开、停止后不能
+//   T.pagesfar /?far=1&nolink=1    模组网页：连别的电脑时用那边的地址，断开后留着上次的
+//   T.pagesno  /?pages=none&nolink=1  没有带网页的模组
 //   T.guest    /?guest=1&nolink=1  自己玩又开服，有朋友连着：地址、停止前先问、退出游戏后
 //   T.alone    /?running=1&nolink=1  没有朋友连着：停止不用问；没有 Fika 时不出现地址见 T.solo
 //   T.solo     /?nofika=1&nolink=1  不用 Fika：不出现给朋友的地址
@@ -708,7 +711,7 @@
       await ready(); go('launch'); await w(() => $('.rkc'));
       const id = () => $('.dlg .rdn select')?.value, sum = () => txt('.dlg .eq .sum dd');
       store.set('spt-mm.savesShown', ''); SV.show = {}; rerender('launch'); ok('只列正在用的', await w(() => $$('.who .wh').length === 2) && txt('.who [aria-current=page] b') === 'Kestrel');
-      ok('右边三块都在', $$('.stk3 h2').map(x => x.textContent).join() === '游戏目录,建议处理,最近安装');
+      ok('右边三块都在', $$('.stk3 h2').map(x => x.textContent).join() === '模组网页,游戏目录,建议处理,最近安装');
       ok('八项成绩', $$('.rkc>div').length === 8 && txt('.rkc'));
       ok('十根柱子，默认看最近一局', $$('.bars button').length === 10 && /海关/.test(txt('.rkl')) && /\+₽ 552,318/.test(txt('.rkl')));
       $$('.bars button')[8].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); ok('指到的那一局', await w(() => /储备站.*阵亡/.test(txt('.rkl')) && /−₽ 253,912/.test(txt('.rkl'))));
@@ -1104,6 +1107,29 @@
       set(inTop('[data-bind="LZ.M.url"]'), 'E:\\坏的.zip'); await w(() => !LZ.M.r); inTop('[data-act=lz-mgo]').click(); ok('读不出来说明原因', await w(() => /没有读出来压缩包损坏/.test(txt(top())))); closeDlg(); await sleep(250);
       $('[data-act=lz-tab][data-v=add]').click(); await w(() => $('[data-bind="LT.url"]')); set($('[data-bind="LT.url"]'), 'E:\\Downloads\\SAIN.ZhCN-v3.zip'); await w(() => !$('[data-act=lt-go]').disabled); $('[data-act=lt-go]').click(); ok('添加汉化页也认得', await w(() => /识别为 SAIN 的汉化里面有程序文件/.test(txt('#scr-lang')))); $('[data-act=lt-dll]').click(); ok('走同一个窗口', await w(() => /独立的汉化插件，给 SAIN 用/.test(txt(top())))); put().click(); ok('装好后清空', await w(() => !DLG.length && !LT.url && !/识别为/.test(txt('#scr-lang'))));
       ok('没有错误', !LOGS.some(l => l.c === 'err') || LOGS.filter(l => l.c === 'err').map(l => l.m).join());
+    }),
+    pages: suite(async ok => {
+      const off = () => $$('.mpg .btn').filter(b => b.disabled).length, say = () => txt('.stk3 .sec .dim'), y = () => $('#h-ends').getBoundingClientRect().top;
+      await ready(); go('launch'); ok('没启动时也列出来，不能点', await w(() => $$('.mpg li').length === 3 && off() === 3) && say() === '启动服务端后可以打开'); const a = y();
+      await canLaunch(); await startOne('server'); ok('启动了、还没就绪时不能点', await w(() => calls('mod_pages').some(x => x.up) && say() === '服务端就绪后可以打开') && off() === 3); ROLE.web = true;
+      ok('就绪后自动变成能点', await w(() => !off() && say() === '在浏览器里打开')); ok('下面的内容没有挪动', y() === a);
+      const names = $$('.mpg b').map(x => x.textContent).join(); ok('用模组页的名称，对不上时用模组自己报的', names === "Acid's Bot Placement System,MoreBots,SVM Server" && names);
+      ok('写着完整网址', $$('.mpg small').map(x => x.textContent).join() === 'https://127.0.0.1:6969/botplacementsystem,https://127.0.0.1:6969/morebots,https://127.0.0.1:6969/svm');
+      const n = calls('mod_pages').length; await pollProcs(); await pollProcs(); ok('就绪后不再反复问', calls('mod_pages').length === n);
+      $('.mpg [data-act=page-open]').click(); ok('打开', await w(() => calls('open_external').at(-1)?.url === 'https://127.0.0.1:6969/botplacementsystem' && /已在浏览器打开 Acid/.test(txt('.toasts')))); ok('记进日志', LOGS.some(l => /已在浏览器打开 .* 的网页：https/.test(l.m)));
+      await control('server', 'stop'); ok('停止后不能点，列表留着', await w(() => $$('.mpg li').length === 3 && off() === 3 && say() === '启动服务端后可以打开'));
+      await startOne('server'); ok('再启动又能点', await w(() => !off())); go('mods'); await sleep(300); go('launch'); ok('切走再回来还在', await w(() => $$('.mpg li').length === 3 && !off()));
+      $('[data-act=launch-help]').click(); ok('说明里有', await w(() => /带自己的设置网页/.test(txt(top())))); closeDlg(); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    pagesfar: suite(async ok => {
+      const off = () => $$('.mpg .btn').filter(b => b.disabled).length, say = () => txt('.stk3 .sec .dim');
+      await ready(); go('launch'); await w(() => $('.seq')); await sleep(400); ok('还没连过，不知道有哪些', !$('.mpg') && !calls('mod_pages').length);
+      await canLaunch(); $('#scr-launch [data-act=launch-all]').click(); ok('连上后列出来', await w(() => $$('.mpg li').length === 3 && !off())); ok('用那台电脑的地址', /https:\/\/192\.168\.1\.20:6969\/svm/.test(txt('.mpg')));
+      ok('不拿本机的模组去对', $$('.mpg b').some(x => x.textContent === 'server') && !/MoreBots/.test(txt('.mpg'))); await w(() => !LN.running); await control('all', 'stop'); ok('断开后留着上次的，不能点', await w(() => $$('.mpg li').length === 3 && off() === 3 && say() === '连上服务器后可以打开'));
+      await farSet(false); ok('改回这台电脑就换成本机的', await w(() => /127\.0\.0\.1:6969\/svm/.test(txt('.mpg')) && /MoreBots/.test(txt('.mpg'))));
+    }),
+    pagesno: suite(async ok => {
+      await ready(); go('launch'); await w(() => calls('mod_pages').length); await sleep(400); ok('不占地方', !$('.mpg') && $$('.stk3 h2').map(x => x.textContent).join() === '游戏目录,建议处理,最近安装'); ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
     /* ?running */
     locrun: suite(async ok => {
