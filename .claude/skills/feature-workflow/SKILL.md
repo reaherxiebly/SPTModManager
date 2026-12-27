@@ -1,71 +1,69 @@
 ---
 name: feature-workflow
-description: 给 SPT 模组管理器新增或修改用户能看到的功能时必须先走的流程：先确认设计画布（Artifact）里已有这个功能的原型，没有就先做原型，再按原型改 public/ 前端并完善 src-tauri/ 后端。凡是要加功能、加页面、加弹窗、改界面布局或交互，都先读这个。只修 bug、不改界面样子和操作方式的改动不用走。
+description: SPT 模组管理器功能开发与界面改动的标准五步工作流（纯 Stitch 驱动）：先完成前后端协同契约与 Stitch 原型更新（项目 15701802658604385906），过关卡后再按 Stitch 画板同步实现 src-tauri/ 后端与 public/ 前端，执行全量前后端与动效验证，最后将最终设计结果回同步至 Stitch 与项目文档。凡涉及新增功能、新增页面或弹窗、修改界面布局样式或交互逻辑时必须先读；仅修底层 bug 且不改变界面与操作方式时跳过。
 ---
 
-# 功能开发流程：先原型，再前端，再后端
+# 功能开发流程：先 Stitch 原型，再协同实现前后端，验证后回同步设计
 
-给用户看的内容全部用中文，不用 emoji。总说明和「功能与画板对照表」在 `docs/WORKFLOW.md`。
+面向用户的所有输出必须用中文，中英文与数字之间留空格，禁止使用 emoji。总说明与「功能与画板对照表」见 `docs/WORKFLOW.md`；完整 Stitch 画板清单见 `.agents/skills/feature-workflow/references/stitch-canvas.md`，验证清单见 `.agents/skills/feature-workflow/references/verification-checklist.md`（与 Antigravity 技能 `.agents/skills/feature-workflow/SKILL.md` 及根目录规则 `AGENTS.md` 保持完全一致）。
 
-## 0. 开工前的关卡（每次都做，不能跳过）
+唯一设计源：Stitch 项目 `15701802658604385906`（<https://stitch.google.com/projects/15701802658604385906>，可通过环境变量 `STITCH_PROJECT_ID` 覆盖），包含 23 张 `v2-*` 画板、`DESIGN.md` 与 `docs/2005292360297992131.md`（`ARCH.md`）。
 
-1. 跑 `node scripts/check-design.js "<功能名>"`。通过说明画布里已有这个功能的场景、并且已经更新到画布，直接进第 2 步。
-2. 没通过就先做第 1 步。**原型没有更新到画布之前，不改 `public/` 和 `src-tauri/`。**
-3. 看画布有没有被手动改过：`get_artifact` 取当前版本，和 `published.json` 里的版本不同就 `list_files`，逐个比对 `project/` 下文件的 sha256。内容有不同就停下来告诉用户是哪几张画板，不要覆盖。
-4. 看有没有别的会话或每日打磨任务（`spt-frontend-daily-polish`，每天 22 点左右）正在改同一份原型：看 `D/design` 下文件的修改时间、`CHANGELOG.md` 顶部和 `claude/daily-polish-*` 分支。检查脚本说「在本地改过」而你没有动过，就是别人正在改：不要重新生成、不要覆盖，等它更新到画布后再开工。
+## 0. 开工前关卡（强制，不可跳过）
 
-画布：https://claude.ai/artifact/6qa39ReDkZiBxdaDMoagZo ，slug `2f45c107-e47a-435d-860e-2704a35d5ff2`。
-原型源码在 `E:/Games/Mods/ModDesign`（仓库主目录旁边，下称 D，可用环境变量 `SPT_DESIGN_DIR` 指到别处）。命令、模板语法、更新画布的步骤都在 `D/README.md`，动手前完整读一遍。
+1. 运行设计关卡脚本：
+   ```powershell
+   node scripts/check-design.js "<功能名>"
+   ```
+   通过说明该功能已在 `docs/WORKFLOW.md` 登记，且对应画板文件和画布节点均已就绪于 Stitch 项目 `15701802658604385906`。未通过则先完成第 1、2 步；**Stitch 原型未更新到位前，禁止改动 `public/` 与 `src-tauri/`**。
+2. 防覆盖核查：动手修改 Stitch 前，先检查目标画板当前内容、最新 `etag` 与未解决评论（Stitch MCP `canvas_list` / `comment_list_threads` 或 `stitch find files --project 15701802658604385906 --json`）。若发现手工改动或未处理评论，先向用户说明，严禁直接覆盖。
 
-## 1. 原型
+## 1. 前后端协同规划
 
-1. 把 `D/design/src2` 备份到本次会话的临时目录。
-2. 只改 `D/design/src2` 里的源码。画布上的 `Next-*` 画板是同一个原型，按区域分成 14 张，每张在画布的「微调」（Tweaks）里用「场景」下拉框切换状态。新功能要在 `scenes.mjs` 里加自己的场景（按名字自动归到对应区域的画板，不要一个状态开一张画板），至少包括：主要状态、进行中的状态、需要用户确认的状态。
-3. 原型要能真的操作，不是静态图；失败、空、处理中、没有 Fika 端这几种情况都要能看到。
-   换内容的地方（页签、筛选、详情、读取完成）用 `soft()` 交叉淡化，不要先清空再淡入。
-4. 在 `D/cap/flows.mjs` 里给新交互补测试，然后按 README 把全部检查跑一遍：flows 0 失败，audit「没有发现问题」，1460×950 和 1120×720 都没有溢出，画板里换场景 0 处不一致（`boards.mjs`）。看截图确认。
-5. 更新到画布，写回 `published.json`，在 `D/CHANGELOG.md` 顶部记一条。对用户说「更新了画布」，不说「发布」。
-6. 在 `docs/WORKFLOW.md` 的对照表里加一行，状态写「原型」，再跑一次第 0 步的检查。
+开始改 Stitch 原型前，先一次性对齐前端状态与后端契约：
 
-## 2. 前端
+- 列出目标页面的全部状态：正常、空、加载 / 处理中、报错、需要用户确认、无 Fika 端、只当服务器、断网、服务端运行中锁定。
+- 明确 Tauri IPC 契约：新增或变更的命令名、参数与返回结构、错误提示文案，确保后续在 `src-tauri/src/lib.rs` 的 `generate_handler!` 与 `public/api.js` 两处同步注册。
+- 明确数据流与并发边界：安装 / 卸载走 `install_tx.rs` 安装事务，存档读写遵守 `save_sync.rs` 锁与状态机。
 
-- 按对应的场景实现到 `public/`，文案、布局、操作顺序以原型为准，写法以真实前端为准（`R.页面名`、`morph()`、`on()`、`openDlg()`、`ask()`，见 `docs/DEVELOPMENT.md`「设计要点」）。不照抄原型的模板语法和演示数据。
-- 做的时候发现画板有问题：先改原型并更新画布，再改前端，不要让两边各走各的。
-- 原有功能一个都不能少，改完对照 `docs/FEATURES.md`。
-- 切换要顺，也不能闪，两条都要满足：
-  - 顺：换内容之前调 `soft(种类, 方向)`，会换内容的区域写 `data-blend`。直接 `rerender()` 是硬切；给已有内容加从全透明开始的动画会空一拍。打字搜索例外，结果立刻出来。
-  - 不闪、不跳位：控件按最长的文字留宽度，重新读取时沿用上一次的结果。
-  - 具体规则见 `docs/DEVELOPMENT.md`「动效」和「尺寸稳定」。
+## 2. 先改 Stitch 原型
 
-## 3. 后端
+1. 确定要修改或新增的 `v2-*` 画板（画板 slug 见 `docs/WORKFLOW.md` 与 `.agents/skills/feature-workflow/references/stitch-canvas.md`），遵循 Stitch 项目 `DESIGN.md` 的色彩、字体与组件令牌，覆盖第 1 步列出的所有状态，并保持 `v2-*` 画板间的交互与顶部 / 侧边导航切换一致。
+2. 通过 Stitch 工具保存画板（写入时携带最新 `etag` 防覆盖），新增画板需合理摆放到画布且不与现有节点重叠，同时保持 `interactionMode: "interact"`。
+3. 在 `docs/WORKFLOW.md` 对照表中登记或更新功能与画板 slug（状态先标 `原型`），重跑 `node scripts/check-design.js "<功能名>"` 确认通过。
+4. 渲染核验并用预览呈现给用户确认。对用户表述为「更新了 Stitch 画布」，不说「发布」。
 
-- 业务判断放在 `src-tauri/`，前端只负责展示和确认。新命令要在 `lib.rs` 的 `generate_handler!` 和 `public/api.js` 里各注册一次。
-- 判断类的逻辑写成纯函数并补单元测试。
-- 必须照顾：没有 Fika / Headless 的用户；目录是硬链接、交接点（junction）或符号链接；断网；程序正在运行时不能改模组。
-- 凡是会改动游戏目录的操作都走现有的安装事务（`install_tx.rs`），失败能还原。
+## 3. 据此协同修改后端与前端
 
-## 4. 验证
+1. **Rust 后端（`src-tauri/`）**：
+   - 业务判断抽为纯函数并补单元测试；在 `src-tauri/src/lib.rs` 与 `public/api.js` 同步注册命令。
+   - 照顾无 Fika 端 / Headless 用户、硬链接 / 交接点 / 符号链接、断网回退、运行中禁止改模组。
+   - 若实现中发现后端限制导致原型方案需调整，先回改 Stitch 画板，再继续改代码，不让设计与实现脱节。
+2. **原生 JS 前端（`public/`）**：
+   - 严格按 Stitch 画板和 `DESIGN.md` 实现，保持无框架零构建，遵循 `R.页面名`、`morph()`、`on()`、`openDlg()`、`ask()`、`choose()`、`pickFolder()`、`modsAt()`、`sideLabel()`、`hlEnd()` 等现有约定。
+   - 窗口默认 `1460×950`、最小 `1120×720`；侧边导航与顶部导航（`.rail.hz`）两种布局下均不得溢出、裁切或重叠。
+   - 动效时长 `120–240 ms`，位移不超过 `10 px`，遵守「不生硬 / 不闪 / 不跳位 / 两种导航都对 / 不挡手」五条规则，开启「减少动画」时全部关闭（写法见 `docs/DEVELOPMENT.md`）。
 
-```bash
-node scripts/check-ui.js
-node scripts/check-design.js
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
-```
+## 4. 全量验证
 
-再用界面预览（`scripts/ui-preview/`，端口 5178，用法见 `docs/DEVELOPMENT.md`「界面预览」）在浏览器里把流程走一遍：浅色、深色、1120×720、没有 Fika 端，控制台没有报错，并和画板对照。
+按 `.agents/skills/feature-workflow/references/verification-checklist.md` 逐项验证（全部通过且无新报错）：
 
-- 加了筛选、下拉框、页签或会变字的按钮时，跑一遍 `scripts/ui-preview/steady.js`，不能有「!!」。规则见 `docs/DEVELOPMENT.md`「尺寸稳定」。
-- 加了或改了任何会换内容的操作时，在 `scripts/ui-preview/smooth.js` 的 `CASES` 里补一行，再跑 `node scripts/ui-preview/smooth.js`，不能有「!!」。它和 `steady.js` 一起跑：一个保证不生硬，一个保证不跳位。只看途中的截图会漏掉一闪而过的问题，要看它报的「首帧」「末帧」；报出差异时先查原因，不要放宽标准。
-- 新功能的演示数据加到 `scripts/ui-preview/`，流程检查加到 `flow.js`，以后改到同一块时可以直接重跑。
-- 流程检查里要等状态出现（`w(() => …)`），不要用固定的短延时；一闪而过的状态，把演示数据里的耗时调长再检查。
-- 预览的后端是模拟的，不检查参数类型和真实返回值，**预览通过不等于功能可用**。改了前后端之间的接口，必须再在真实程序里跑一遍：`npm run build:debug -- --no-bundle`，然后 `node scripts/smoke-updates.js`（关联与更新）。新功能照着它补一段，用临时目录和本机假接口，不碰用户的游戏目录。管理器同时只能开一个，运行前先确认用户没有开着它。
-- `.claude/launch.json` 不进仓库。新工作树里没有时自己建一份：名称 `ui-preview`，命令 `node scripts/ui-preview/server.js`，端口 5178。
+1. 静态、对照表与 Rust 检查（注意 Stitch CLI 核验顺序执行，避免并发）：
+   - `node scripts/check-ui.js`
+   - `node scripts/check-design.js`
+   - `cargo test --manifest-path src-tauri/Cargo.toml --lib`
+   - `cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings`
+2. 界面预览与动效 / 排布检查：补齐 `scripts/ui-preview/` 模拟数据后，运行 `run-flow.js`、`run-steady.js`、`smooth.js`、`layout.js`。
+3. 实机冒烟验证：凡新增或修改前后端接口，构建 debug 程序并在隔离目录中运行对应 `scripts/smoke-*.js`。
 
-## 5. 收尾
+## 5. 回同步最终设计结果与文档
 
-- 更新 `docs/FEATURES.md`、`docs/DEVELOPMENT.md`，把对照表里这一行的状态改成「已实现」并填上界面文件和后端命令。
-- 不改版本号：版本号变了，合并到 main 会自动公开发布，要用户同意。
-- 提交、推送、开 PR 前先问用户。
-- 提交和 PR 的标题用「新增项：」「优化项：」「修复项：」开头，PR 正文按 `.github/pull_request_template.md` 分这三类写。
-- 发新版本时，更新说明只用这三类，顺序不变：复制 `docs/changelog/TEMPLATE.md` 和 `docs/release-notes/TEMPLATE.md` 来写，再跑 `scripts/check-version.ps1`，没按三类写会报错。细节见 `docs/DEVELOPMENT.md`「打包发布」。
+1. 把实现与验证中落地的最终文案、状态、布局或令牌变化回同步到 Stitch 对应画板、`DESIGN.md` 与 `docs/2005292360297992131.md`（`ARCH.md`），渲染核验后向用户展示最终效果。
+2. 更新 `docs/WORKFLOW.md`（将功能状态改为 `已实现`，补齐 `public/` 文件与 `src-tauri/src/lib.rs` 命令）、`docs/FEATURES.md` 与 `docs/DEVELOPMENT.md`。
+3. 重跑 `node scripts/check-design.js` 与 `powershell -ExecutionPolicy Bypass -File scripts/check-version.ps1` 收尾。
+
+## 不可逾越的红线
+
+- 严禁擅自修改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/src/util.rs`）。
+- 提交、推送、开 PR 前必须先征求用户同意；标题以 `新增项：`、`优化项：`、`修复项：` 开头。
+- 不要提交 `.work/`、`.stitch/`、截图临时产物或个人数据。

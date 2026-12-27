@@ -171,9 +171,11 @@ SPTModManager\
 │  ├─ src\                   Rust 源码（见上表）
 │  └─ target\                编译缓存与输出（构建时生成，已在 .gitignore 中；删除后下次需完整重新编译）
 ├─ public\                   前端页面（由 Tauri 直接打包）：index.html、app.css、core.js、api.js 等
+├─ AGENTS.md                 Antigravity 项目规范与 Stitch 驱动工作流入口
+├─ .agents\skills\           Antigravity 功能开发流程技能与画板 / 验证参考
+├─ .claude\skills\           同步为同一套 Stitch 流程的 Claude Code 技能
 ├─ scripts\                  端到端验证、截图、演示环境脚本（开发用，不打包）
 │  └─ ui-preview\            浏览器里的界面预览：模拟后端、演示数据和流程检查
-├─ .claude\skills\           用 Claude Code 开发时的功能开发流程
 ├─ packaging\portable\       便携版模板：使用说明.txt + data\ 空骨架
 ├─ docs\                     功能说明、路线图、各版本更新说明与截图
 ├─ dist\                     最终分发产物（安装包 / 便携版）
@@ -181,7 +183,7 @@ SPTModManager\
 └─ node_modules\             Tauri CLI
 ```
 
-`.gitignore` 已排除 `target/`、`node_modules/`、`dist/`、`data/`、`*.log`。
+`.gitignore` 已排除 `target/`、`node_modules/`、`dist/`、`data/`、`.work/`、`.stitch/`、`*.log`。
 
 ---
 
@@ -213,7 +215,7 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --lib --tests -- -D warnings  
 
 **加功能的顺序**
 
-先在设计画布上做好原型，再改界面，最后完善后端。每一步怎么做、哪个功能对应哪些原型场景，见 [功能开发流程](WORKFLOW.md)。
+采用纯 Stitch 驱动的五步协同流程：先对齐前后端契约并更新 Stitch 原型（项目 `15701802658604385906`），过关卡后按画板协同修改 `src-tauri/` 后端与 `public/` 前端，完成静态、预览动效与实机冒烟验证，最后将最终设计结果回同步至 Stitch 与项目文档。每一步怎么做、哪个功能对应哪张 Stitch 画板，见 [功能开发流程](WORKFLOW.md)（Antigravity 会自动遵循 `AGENTS.md` 与 `.agents/skills/feature-workflow/SKILL.md`）。
 
 **界面预览**
 

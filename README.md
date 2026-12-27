@@ -79,6 +79,6 @@ npm ci
 npm run dev
 ```
 
-[构建和测试](docs/DEVELOPMENT.md) · [Fika 官方文档](https://wiki.project-fika.com/)
+[构建和测试](docs/DEVELOPMENT.md) · [功能开发流程](docs/WORKFLOW.md) · [Fika 官方文档](https://wiki.project-fika.com/)
 
 遇到问题时，请在 [Issues](https://github.com/reaherxiebly/SPTModManager/issues) 附上管理器、SPT 和 Fika 版本以及复现步骤。提交日志前请移除个人路径、IP、账号标识和令牌。

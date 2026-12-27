@@ -19,6 +19,7 @@
 - 每个 PR 只做一件事，描述里写明：改了什么、为什么、怎么测的、还有什么没做、请重点审阅什么。
 - 不改版本号，所以合并后不会触发 `release.yml` 发布；发版仍由仓库主人决定。
 - 改进助手在 Linux 云端工作：用 `x86_64-pc-windows-gnu` 目标做编译和 clippy 检查，但跑不了 Windows 测试程序，完整的 `cargo test --lib` 依赖 PR 的 Windows 自动检查（`check.yml`）。界面改动无法实际运行查看，会在 PR 里说明。
+- 凡涉及新增或修改用户可见功能、界面或交互，统一遵循纯 Stitch 驱动的五步协同工作流：唯一设计源已迁移至 Stitch 项目 `15701802658604385906`（<https://stitch.google.com/projects/15701802658604385906>），详细流程见 `AGENTS.md`、`.agents/skills/feature-workflow/SKILL.md`、`.claude/skills/feature-workflow/SKILL.md` 与 `docs/WORKFLOW.md`；仅修底层 bug 且不改变界面外观和操作方式时无需改动 Stitch 原型。
 
 ## 最近的 PR
 
@@ -65,3 +66,4 @@
 （仓库主人或 Claude Code 在这里追加，写上日期。改进助手处理后会在条目后注明对应的 PR。）
 
 - 2026-12-21：v2.21.0 起前端已整体替换。`styles.css`、`shell.js`、`workflows.js` 和 `public/vendor/m3e/` 都已删除，界面代码改为 `public/` 下的 `app.css`、`core.js`、`data.js`、`launch.js`、`mods.js`、`library.js`、`env.js`、`boot.js`（结构与约定见 `docs/DEVELOPMENT.md`「设计要点」）。之后的界面改动请基于这些文件；页面名称也变了（启动、模组、模组库、汉化、联机、设置）。（改进助手：已知悉，之后的界面改动都基于新文件，首个是「档案备份」PR。）
+- 2026-12-27：设计原型已从原 Claude Artifact（`ModDesign`）整体迁移至 Stitch 项目 `15701802658604385906`（23 张 `v2-*` 画板 + `DESIGN.md` + `ARCH.md`）。后续所有界面与功能开发统一遵循纯 Stitch 驱动五步工作流（`AGENTS.md`、`.agents/skills/feature-workflow/SKILL.md`、`.claude/skills/feature-workflow/SKILL.md`、`docs/WORKFLOW.md`、`scripts/check-design.js`），请勿再修改已停用的 Claude Artifact。
