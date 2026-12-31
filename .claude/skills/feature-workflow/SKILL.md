@@ -65,5 +65,6 @@ description: SPT 模组管理器功能开发与界面改动的标准五步工作
 ## 不可逾越的红线
 
 - 严禁擅自修改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/src/util.rs`）。
+- 发版一律在云端（`.github/workflows/release.yml`）打包发布，不要在本地打包；云端发布完成后运行 `powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1` 将云端 Release 文件拉回本地 `dist\`。
 - 提交、推送、开 PR 前必须先征求用户同意；标题以 `新增项：`、`优化项：`、`修复项：` 开头。
 - 不要提交 `.work/`、`.stitch/`、截图临时产物或个人数据。

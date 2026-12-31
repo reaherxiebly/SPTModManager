@@ -82,4 +82,4 @@ description: >-
 
 1. **得出并回同步最终设计结果**：若实现与验证阶段调整了文案、字段、状态或样式，同步更新 Stitch 对应画板、`DESIGN.md`（若令牌有变）与 `docs/2005292360297992131.md`（`ARCH.md`）；调用 Stitch MCP `file_render` 核验最终画面、确认相关节点 `interactionMode` 为 `"interact"`，并调用 `project_preview` 向用户展示最终设计结果与可点击链接 `[SPT 模组管理器 (Stitch)](https://stitch.google.com/projects/15701802658604385906)`。
 2. **更新项目文档与对照表**：更新 `docs/WORKFLOW.md`（将对应行状态改为 `已实现`，补全 `public/` 文件与 `src-tauri/src/lib.rs` 后端命令）、`docs/FEATURES.md`、`docs/DEVELOPMENT.md`，再跑一次 `node scripts/check-design.js` 确保整表 0 问题。
-3. **版本与提交收尾**：不擅自修改版本号；提交、推送、开 PR 前先问用户；标题以 `新增项：` / `优化项：` / `修复项：` 开头；发版更新说明按三类撰写并运行 `scripts/check-version.ps1`。
+3. **版本与提交收尾**：不擅自修改版本号；提交、推送、开 PR 前先问用户；标题以 `新增项：` / `优化项：` / `修复项：` 开头；发版更新说明按三类撰写并运行 `scripts/check-version.ps1`。发版一律走云端 GitHub Actions（`release.yml`）打包发布，不要在本地打包；云端发布完成后必须运行 `powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1` 将云端 Release 文件拉回本地 `dist\`。

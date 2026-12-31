@@ -25,6 +25,8 @@
 ## 3. 版本与 Git 安全规则
 
 - 严禁擅自修改版本号（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/src/util.rs`）：合并带新版本号的 PR 到 `main` 会触发 `release.yml` 自动公开发布。
+- **发版一律在云端打包，不要在本地打包**：经用户确认修改版本号并提交/推送至 `main` 后，由 GitHub Actions（`.github/workflows/release.yml`）完成测试、打包、建标签与创建 GitHub Release；日常发版禁止在本地运行 `scripts/package-release.ps1` 或 `npm run build` 打包，也不要手动创建或推送 `v*` 标签。
+- **云端打包发布完成后必须拉回本地**：待云端 `release.yml` 成功发布后，运行 `powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1` 将云端 Release 附件拉取到本地 `dist\`，自动核对 SHA-256 并解压/更新便携版目录（保留原有 `data`）。
 - 提交、推送、开 PR 前必须先征求用户同意。
 - 提交与 PR 标题以 `新增项：`、`优化项：`、`修复项：` 开头，PR 正文按 `.github/pull_request_template.md` 分为这三类。
 - 发版更新说明复制 `docs/changelog/TEMPLATE.md` 与 `docs/release-notes/TEMPLATE.md` 撰写，并运行 `scripts/check-version.ps1` 校验。

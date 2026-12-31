@@ -248,15 +248,19 @@ release 配置为 `lto = true`、`opt-level = "s"`、`strip = true`、`panic = "
 
 顺序不变，没有内容的分类整段删掉，不另起别的分类；没测过的内容写在最后的「还没有实测的部分」。提交和 PR 的标题也用「新增项：」「优化项：」「修复项：」开头，发版时照着归类。发版提交写「发布 vX.Y.Z：一句话说明」。
 
-改完运行 `powershell -ExecutionPolicy Bypass -File scripts\check-version.ps1`，会列出漏改的地方，更新说明没按三类写也会报错。PR 检查和发布前也会运行它。
+改完运行 `powershell -ExecutionPolicy Bypass -File scripts\check-version.ps1`，会列出漏改的地方，更新说明没按三类写也会报错。PR 检查和发布前也会运行它。本地发版前仅运行检查脚本与单元测试，**不需要也不要在本地打包**。
 
-**2. 本地打包**
+**2. 云端打包发布（GitHub Actions，唯一正式打包方式）**
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
-```
+正式发版一律在云端打包，不要在本地打包。
 
-脚本先核对各处版本号是否一致，再执行 `npm run build -- --bundles nsis`，然后在 `dist\` 生成与 GitHub Release 相同的 4 个文件：
+| 时机 | 云端做什么 | 工作流 |
+|---|---|---|
+| PR 有新提交 | 自动检查：版本号、界面脚本语法、clippy 代码检查（有警告即失败）、Rust 单元测试。不打包 | `check.yml` |
+| 合并或推送到 `main`，版本号是新的 | 测试 → 调用 `scripts/package-release.ps1` 打包 → 建立 `vX.Y.Z` 标签并发布 GitHub Release，上传 4 个文件 | `release.yml` |
+| 合并或推送到 `main`，版本号没变 | 看到对应标签已经存在，直接跳过，不编译 | `release.yml` |
+
+云端 `release.yml` 会在 GitHub Release 上传以下 4 个文件：
 
 | 文件 | 说明 |
 |---|---|
@@ -265,17 +269,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
 | `SHA256SUMS.txt` | 上面两个文件的 SHA-256 |
 | `QuickStart-zh-CN.txt` | 中文快速入门 |
 
-已经构建过、只想重新组装时加 `-SkipBuild`。设置了 `CARGO_TARGET_DIR` 时从该目录取构建产物。
-
 > 便携版 ZIP 用 `ZipArchive.CreateEntry` 逐项写入，条目名统一用 `/`，并保留空目录。不要改用 `Compress-Archive` 或 `[IO.Compression.ZipFile]::CreateFromDirectory`：它们在 Windows PowerShell 5.1（.NET Framework）上会写出反斜杠路径，部分解压工具会解成一层扁平文件。
 
-**3. 云端发布（GitHub Actions）**
-
-| 时机 | 云端做什么 | 工作流 |
-|---|---|---|
-| PR 有新提交 | 自动检查：版本号、界面脚本语法、clippy 代码检查（有警告即失败）、Rust 单元测试。不打包 | `check.yml` |
-| 合并到 `main`，版本号是新的 | 测试 → 打包 → 建立 `vX.Y.Z` 标签并发布 GitHub Release，上传 4 个文件 | `release.yml` |
-| 合并到 `main`，版本号没变 | 看到对应标签已经存在，直接跳过，不编译 | `release.yml` |
+`scripts/package-release.ps1` 主要供云端工作流调用，仅在排错构建问题时才手动在本地运行（已经构建过、只想重新组装时可加 `-SkipBuild`，设置了 `CARGO_TARGET_DIR` 时从该目录取构建产物）。
 
 Dependabot（`.github/dependabot.yml`）每月检查一次 Rust、npm 和 GitHub Actions 依赖，有新版本时自动开 PR；小版本和补丁合成一个 PR，大版本单独开。这些 PR 不改版本号，合并后不会发布，跟着下一次发版带给用户。
 
@@ -287,13 +283,13 @@ Release 标题和正文取自 `docs/release-notes/vX.Y.Z.md`（第一行 `# 标�
 
 云端构建时会删除 `.cargo\config.toml`，直连 crates.io 官方源。
 
-**4. 拉回本地**
+**3. 拉回云端 Release 文件到本地（发版必做）**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1
 ```
 
-在 `main` 分支上会先更新代码，再用 GitHub CLI 下载当前版本的 Release 附件到 `dist\`，核对 SHA-256 后解压便携版。便携版文件夹已经存在时只替换程序，不动其中的 `data`。云端还没发布完时会直接提示，稍后再运行即可；`-Tag vX.Y.Z` 可以指定版本。
+云端 `release.yml` 发布完成后，必须运行该脚本将云端发布的全部附件拉取到本地 `dist\`。在 `main` 分支上会先更新代码，再用 GitHub CLI 下载当前版本的 Release 附件到 `dist\`，自动核对 SHA-256 后解压/更新便携版文件夹。便携版文件夹已经存在时只替换程序，不动其中的 `data`。云端还没发布完时会直接提示，稍后再运行即可；`-Tag vX.Y.Z` 可以指定版本。
 
 ## 测试环境
 
