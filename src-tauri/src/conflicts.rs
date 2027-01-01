@@ -41,6 +41,7 @@ pub struct FileConflict {
     pub rel: String,
     pub target: PathBuf,
     pub owners: Vec<String>,
+    pub is_core: bool,
 }
 
 /// 内容是否完全相同。读不出来时按不同处理，宁可多问一次。
@@ -68,17 +69,38 @@ fn same_content(a: &Path, b: &Path) -> bool {
     compare().unwrap_or(false)
 }
 
-/// 找出计划写入的文件里，会改掉其他模组文件的那些。只读取，不改动。
+/// 找出计划写入的文件里，会改掉其他模组或 SPT 核心组件文件的那些。只读取，不改动。
 pub async fn find(paths: &Paths, project: &Project, staged: &Staged, me: &ModId) -> AppResult<Vec<FileConflict>> {
     let rels = staged.files().map(|(_, rel, _)| rel);
     let owners = all_owners(paths, project, &staged.old, staged.source.as_ref(), Some(me), rels).await?;
+    let active_core = crate::core_replace::active_for_project(paths, project);
     let mut out = Vec::new();
     for (src, rel, target) in staged.files() {
-        let Some(names) = owners.get(&real_key(target)) else { continue };
         if std::fs::symlink_metadata(target).is_err() || same_content(src, target) {
             continue;
         }
-        out.push(FileConflict { rel: rel.to_string(), target: target.to_path_buf(), owners: names.clone() });
+        let mut names = owners.get(&real_key(target)).cloned().unwrap_or_default();
+        let is_core = if let Some((_, core_key)) = crate::detect::core_owner_of_rel(rel) {
+            let core_label = match active_core.by_rel.get(&crate::util::win_key(rel)) {
+                Some(prev) => format!("SPT 核心组件（{core_key}，当前已被「{prev}」替换）"),
+                None => format!("SPT 核心组件（{core_key}）"),
+            };
+            if !names.contains(&core_label) {
+                names.insert(0, core_label);
+            }
+            true
+        } else {
+            false
+        };
+        if names.is_empty() {
+            continue;
+        }
+        out.push(FileConflict {
+            rel: rel.to_string(),
+            target: target.to_path_buf(),
+            owners: names,
+            is_core,
+        });
     }
     Ok(out)
 }
@@ -136,29 +158,37 @@ impl Scan {
                                 rel: rel.to_string(),
                                 target: target.to_path_buf(),
                                 owners: vec![other.name.clone()],
+                                is_core: crate::detect::core_owner_of_rel(rel).is_some(),
                             }),
                         }
                     }
                 }
                 self.planned.insert(key, Planned { src: src.to_path_buf(), id: me.clone(), name: label.to_string() });
             }
-            let mut by_owner: Vec<(String, Vec<String>)> = Vec::new();
+            let mut by_owner: Vec<(String, bool, Vec<String>)> = Vec::new();
             for conflict in found {
                 let owner = conflict.owners.join("、");
-                match by_owner.iter_mut().find(|(known, _)| *known == owner) {
-                    Some((_, files)) => files.push(conflict.rel),
-                    None => by_owner.push((owner, vec![conflict.rel])),
+                match by_owner.iter_mut().find(|(known, _, _)| *known == owner) {
+                    Some((_, is_core, files)) => {
+                        *is_core |= conflict.is_core;
+                        files.push(conflict.rel);
+                    }
+                    None => by_owner.push((owner, conflict.is_core, vec![conflict.rel])),
                 }
             }
-            self.groups.extend(by_owner.into_iter().map(|(owner, files)| {
-                json!({
+            self.groups.extend(by_owner.into_iter().map(|(owner, is_core, files)| {
+                let mut item = json!({
                     "archive": archive_name,
                     "modName": label,
                     "project": project.id,
                     "projectName": project.name,
                     "owner": owner,
                     "files": files,
-                })
+                });
+                if is_core {
+                    item["isCore"] = json!(true);
+                }
+                item
             }));
         }
     }

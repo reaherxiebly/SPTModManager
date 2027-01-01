@@ -14,6 +14,7 @@
   pollProcs();
   watchDownloads();
   ENTER[U.page]?.({});
+  loadReleasesForTip(); // 读取状态时可能已经切到别的页面，那些页面不会去读
   rerender();
   startupCheck();
   setTimeout(warmSaves, 800);

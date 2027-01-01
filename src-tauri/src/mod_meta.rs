@@ -69,6 +69,9 @@ fn clean_name(name: &str) -> AppResult<String> {
     if name.is_empty() {
         return Err(AppError::new("标签名不能为空"));
     }
+    if name == "核心" {
+        return Err(AppError::new("「核心」为系统强制标签，不能手动创建或修改"));
+    }
     if name.chars().count() > MAX_NAME {
         return Err(AppError::new(format!("标签名最多 {MAX_NAME} 个字")));
     }
@@ -477,6 +480,8 @@ mod tests {
         let other = meta.create("别的", "").unwrap();
         assert!(meta.update(&other, Some("LOOT"), None).is_err());
         assert!(meta.create("  ", "").is_err());
+        assert!(meta.create("核心", "").is_err(), "核心标签为系统保留");
+        assert!(meta.update(&other, Some("核心"), None).is_err(), "不能把自定义标签改成核心");
         assert!(meta.create(&"长".repeat(MAX_NAME + 1), "").is_err());
         assert!(meta.assign(&[item(&["k:x"])], &["不存在".into()], &[]).is_err());
         assert!(meta.apply(&json!({ "op": "?" })).is_err());

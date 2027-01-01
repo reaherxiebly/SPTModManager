@@ -172,9 +172,12 @@ on('launch-help', () => openDlg({
 }));
 
 // ---------------- 建议处理：跨系列还在启用的模组、SPT 新版本 ----------------
+let relTip = false;
 async function loadReleasesForTip() {
-  if (D.releases?.length || !hasMain()) return;
+  if (relTip || D.releases?.length || !hasMain()) return;
+  relTip = true;
   try { const r = await api('/api/spt/releases'); D.releases = r.releases || []; resumeWait(); rerender('launch', 'set', 'setup', 'spt', 'shell'); } catch { /* 下次打开页面再读 */ }
+  finally { relTip = false; }
 }
 function todoItems() {
   const list = [], ups = UP.run ? [] : upView().news;
@@ -328,7 +331,8 @@ function recentInstalls(n) {
 R.shell = function renderShell() {
   const nm = D.unified.filter(x => x.anyInstalled).length;
   $('#navModsN').textContent = nm || '';
-  $('#navVerN').textContent = hasMain() && tipSpt()?.v || '';
+  const nv = hasMain() && tipSpt()?.v || '', vn = $('#navVerN');
+  vn.textContent = nv ? '可更新' : ''; vn.title = nv ? `可以更新到 SPT ${nv}` : ''; vn.classList.toggle('upd', !!nv);
   const box = $('#run');
   const hide = U.page === 'launch';
   box.hidden = hide;

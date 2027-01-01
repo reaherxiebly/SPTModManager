@@ -573,6 +573,56 @@ impl CommunityLocalization {
         Ok(json!({ "ok": true, "id": record.token, "files": record.files.len() }))
     }
 
+    /// 检查刚应用的社区汉化记录：若覆盖了 SPT 核心文件，同步登记到核心替换状态。
+    pub async fn sync_core_replacements(
+        &self,
+        paths: &Paths,
+        project: &crate::config::Project,
+        token: &str,
+    ) {
+        if token.is_empty() {
+            return;
+        }
+        let Some(record) = crate::util::read_json_safe(self.history_dir.join(format!("{token}.json"))).await else {
+            return;
+        };
+        let source = record.get("source").and_then(Value::as_str).unwrap_or("社区汉化");
+        let label = format!("社区汉化（{source}）");
+        let Some(files) = record.get("files").and_then(Value::as_array) else {
+            return;
+        };
+        for file in files {
+            let Some(rel) = file.get("relativePath").and_then(Value::as_str) else {
+                continue;
+            };
+            if crate::detect::core_owner_of_rel(rel).is_none() {
+                continue;
+            }
+            let (Some(before_b64), Some(after_b64)) = (
+                file.get("before").and_then(Value::as_str),
+                file.get("after").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let (Ok(before), Ok(after)) = (
+                base64::engine::general_purpose::STANDARD.decode(before_b64),
+                base64::engine::general_purpose::STANDARD.decode(after_b64),
+            ) else {
+                continue;
+            };
+            let _ = crate::core_replace::record_external(
+                paths,
+                project,
+                rel,
+                &before,
+                &after,
+                &label,
+                source,
+            )
+            .await;
+        }
+    }
+
     pub async fn apply(&self, root: &str, token: &str) -> AppResult<Value> {
         let plan = {
             let plans = self.plans.lock().await;

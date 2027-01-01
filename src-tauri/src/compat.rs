@@ -46,7 +46,7 @@ impl Compat {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Family {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<[u32; 3]>,

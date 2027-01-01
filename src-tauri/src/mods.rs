@@ -2,8 +2,8 @@
 
 use crate::config::Project;
 use crate::detect::{
-    protected_patchers, protected_plugins, protected_server, server_base_name,
-    server_disabled_rels, server_mods_rel, PATCHERS_DISABLED_REL, PATCHERS_REL,
+    core_owner_of_rel, is_core_component, is_protected_patcher, is_protected_plugin,
+    server_base_name, server_disabled_rels, server_mods_rel, PATCHERS_DISABLED_REL, PATCHERS_REL,
     PLUGINS_DISABLED_REL, PLUGINS_REL,
 };
 use crate::error::{AppError, AppResult};
@@ -37,14 +37,13 @@ pub async fn location_of(root: &Path, component: &str, enabled: bool) -> PathBuf
 }
 
 fn guard(component: &str, key: &str) -> AppResult<()> {
-    let lower = key.to_lowercase();
-    if component == "server" && protected_server().iter().any(|p| *p == lower) {
+    if component == "server" && is_core_component("server", key) {
         return Err(AppError::new("受保护组件, 不可操作"));
     }
-    if component == "patcher" && protected_patchers().iter().any(|p| *p == lower) {
+    if component == "patcher" && is_protected_patcher(key) {
         return Err(AppError::new("SPT 核心预补丁, 不可操作"));
     }
-    if component == "client" && protected_plugins().iter().any(|p| *p == lower.trim_end_matches(".dll")) {
+    if component == "client" && is_protected_plugin(key) {
         return Err(AppError::new("SPT 核心插件, 不可操作"));
     }
     Ok(())
@@ -173,6 +172,7 @@ pub async fn uninstall_component(
         return Err(AppError::new("安装清单与当前组件不一致，请刷新后重试"));
     }
     let mut removed = Vec::new();
+    let mut restored_core = Vec::new();
     if target_is_link {
         crate::util::remove_link(&target).await?;
         removed.push(relative_string(&root, &target));
@@ -180,6 +180,11 @@ pub async fn uninstall_component(
             let empty = ["files", "serverKeys", "clientKeys", "patcherKeys"].iter()
                 .all(|k| manifest.get(*k).and_then(Value::as_array).is_none_or(Vec::is_empty));
             if empty {
+                if let Some(mid) = manifest.get("id").and_then(Value::as_str) {
+                    if let Ok(list) = crate::core_replace::restore_for_manifest(paths, project, mid).await {
+                        restored_core.extend(list);
+                    }
+                }
                 tokio::fs::remove_file(path).await?;
             } else {
                 crate::util::write_json_atomic(path, &manifest).await?;
@@ -188,6 +193,9 @@ pub async fn uninstall_component(
     } else if managed {
         for path in files {
             let path = assert_inside(&target, &path)?;
+            if core_owner_of_rel(&relative_string(&root, &path)).is_some() {
+                continue;
+            }
             if !path.try_exists()? { continue; }
             // 组件内部的单个文件若是链接，只删链接本身，不碰它指向的文件。
             if !crate::util::is_link(&path) {
@@ -201,6 +209,11 @@ pub async fn uninstall_component(
             let empty = ["files", "serverKeys", "clientKeys", "patcherKeys"].iter()
                 .all(|k| manifest.get(*k).and_then(Value::as_array).is_none_or(Vec::is_empty));
             if empty {
+                if let Some(mid) = manifest.get("id").and_then(Value::as_str) {
+                    if let Ok(list) = crate::core_replace::restore_for_manifest(paths, project, mid).await {
+                        restored_core.extend(list);
+                    }
+                }
                 tokio::fs::remove_file(path).await?;
             } else {
                 crate::util::write_json_atomic(path, &manifest).await?;
@@ -214,7 +227,7 @@ pub async fn uninstall_component(
         }
         removed.push(relative_string(&root, &target));
     }
-    Ok(json!({ "removed": removed, "remaining": target.exists() }))
+    Ok(json!({ "removed": removed, "restoredCore": restored_core, "remaining": target.exists() }))
 }
 
 pub fn manifest_matches_project(manifest: &Value, root: &Path) -> bool {
@@ -303,6 +316,7 @@ pub async fn uninstall_mod(
     let containers = ModContainers::new(&root, &base);
     let mut skipped: Vec<String> = Vec::new();
     let mut kept_for_others: Vec<String> = Vec::new();
+    let mut restored_core: Vec<String> = Vec::new();
     match manifest_used {
         Some((manifest_file, manifest)) => {
             // 同一目录里其他模组的清单也列着的文件（共用的前置库、共用配置等）不删，免得卸载 A 弄坏 B
@@ -310,6 +324,9 @@ pub async fn uninstall_mod(
             if let Some(files) = manifest.get("files").and_then(|v| v.as_array()) {
                 for file in files {
                     let Some(rel) = file.as_str() else { continue };
+                    if core_owner_of_rel(rel).is_some() {
+                        continue;
+                    }
                     if claimed.contains(&crate::util::win_key(rel)) {
                         kept_for_others.push(rel.to_string());
                         continue;
@@ -372,6 +389,11 @@ pub async fn uninstall_mod(
             for dir in top_dirs {
                 prune_empty_dirs(&dir).await;
             }
+            if let Some(mid) = manifest.get("id").and_then(Value::as_str) {
+                if let Ok(list) = crate::core_replace::restore_for_manifest(paths, project, mid).await {
+                    restored_core.extend(list);
+                }
+            }
             let _ = tokio::fs::remove_file(&manifest_file).await;
         }
         None => {
@@ -392,6 +414,7 @@ pub async fn uninstall_mod(
         "removed": removed,
         "skippedShared": skipped,
         "keptForOthers": kept_for_others,
+        "restoredCore": restored_core,
         "profileBackup": profile_note,
     }))
 }
@@ -667,6 +690,9 @@ mod component_tests {
         assert!(uninstall_component(&paths, &project, "client", "Demo", true, true).await.is_err());
         assert!(uninstall_component(&paths, &project, "client", r"..\patchers", true, false).await.is_err());
         assert!(uninstall_component(&paths, &project, "patcher", "spt-prepatch.dll", true, false).await.is_err());
+        assert!(uninstall_component(&paths, &project, "patcher", "sptushonka-prepatch.dll", true, false).await.is_err());
+        assert!(toggle_mod(&project, "patcher", "sptushonka-prepatch.dll", false).await.is_err());
+        assert!(uninstall_mod(&paths, &project, "patcher", "sptushonka-prepatch.dll").await.is_err());
         let result = uninstall_component(&paths, &project, "client", "Demo", false, true).await?;
         assert_eq!(result["remaining"], true);
         assert!(!root.join(r"BepInEx\plugins_disabled\Demo\part.dll").exists());

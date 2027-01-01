@@ -7,6 +7,7 @@
 //   T.settings /                   设置里的「模组更新」
 //   T.running  /?running=1         程序正在运行
 //   T.offline  /?offline=1         连不上 Forge
+//   T.check    /?deplost=1&nolink=1  兼容性检查的表格放得下；装模组时有前置没装上
 //   T.stop     /?auto=1            更新到一半停止
 //   T.blind    /?blind=1           查不到前置时不自动更新，手动更新照常
 //   T.bare     /?nofika=1&nolink=1 没有 Fika 端、什么都没关联
@@ -68,6 +69,7 @@
 //   T.loclim   /?ai=1&aiweb=1&looklimit=1  GitHub 次数用完，重试没查成的
 //   T.lockey   /?nofika=1          没有接 AI：只按关键词查；没有 Fika 端
 //   T.locown   /?ai=1&locmore=1    自带中文、部分中文：只译剩下的
+//   T.core     /?core=1&tags=1     核心组件强制不可改「核心」标签、防删除、被模组顶替提示与恢复原版
 //   T.locimp   /?ai=1&locmore=1    按模组导入：译文、独立插件、替换本体、选错模组、认不出来；开关、卸载、撤销
 //   T.locrun   /?running=1         程序正在运行时，带程序文件的汉化不能动
 //   T.locnone  /?locnone=1         没有带设置界面的模组；添加汉化和安装记录两页
@@ -94,6 +96,22 @@
 //   T.guest    /?guest=1&nolink=1  自己玩又开服，有朋友连着：地址、停止前先问、退出游戏后
 //   T.alone    /?running=1&nolink=1  没有朋友连着：停止不用问；没有 Fika 时不出现地址见 T.solo
 //   T.solo     /?nofika=1&nolink=1  不用 Fika：不出现给朋友的地址
+//   T.early    /?scan=900         刚打开就切到「模组」页，启动时的检查照常进行
+//   T.many     /?plans=1&many=12  已安装列表的多选：全选、只处理一端、批量关闭和撤销、更新、卸载
+//   T.manybad  /?swfail=SAIN      批量关闭时有一个没改成
+//   T.plans    /?plans=1          方案：换过去、撤销、存成方案、改名、删除、全部关闭再恢复
+//   T.plannone /?nofika=1         还没有方案、没有 Fika 端
+//   T.planerr  /?planerr=1        方案文件损坏，重试
+//   T.planrun  /?plans=1&running=1  程序正在运行时不能换方案、不能批量处理
+//   T.deps     /?deplost=net      没装上的前置：详情里一直提示，重试失败、再重试成功
+//   T.token    /?ghfail=limit     查询次数用完，填写访问令牌、写错、清除、撤销
+//   T.tokenbad /?tok=bad          令牌失效
+//   T.comps    /?ghfail=net       联机组件：两端的版本、只装需要的那一端、查不到最新版本
+//   T.logs     /                  日志面板：搜索、看以前的日志、上报记录
+//   T.epver    /?fikaver=4.1.4    「版本」页写明两端目录，版本不一样时提示
+//   T.aimods   /?ai=1&plans=1&spt5=1&vstep=60&dep=1  AI 助手里的更新、关联、方案、战绩、SPT 更新和退回
+//   T.ailang   /?ai=1&nofika=1&zhok=1  AI 助手里的语言库、汉化包、组件、以前的日志
+//   T.airun    /?ai=1&plans=1&running=1  程序正在运行时，AI 不能更新、换方案
 (() => {
   // 页面在后台时，浏览器会把计时器和画面刷新降到约一秒一次；Worker 里的计时器不受影响，所以检查期间都用它
   const clock = window.__clock ||= (() => {
@@ -104,13 +122,19 @@
     return ms => new Promise(r => { wait.set(++id, r); worker.postMessage({ id, ms }); });
   })();
   const sleep = clock;
+  /** 演示数据里已经确认来源的模组，列表里显示的是 Forge 上的名称 */
+  const FULL = { SAIN: "SAIN 4.0 - Solarint's AI Modifications", MoreBots: 'MoreBots API' }, N = n => FULL[n] || n;
   const w = async (f, ms = 9000) => { const t = Date.now(); while (Date.now() - t < ms) { try { if (f()) return true; } catch { /* 还没出现 */ } await sleep(40); } return false; };
+  /** 数据齐了，画面也重画完了。数据先到、画面晚一帧，电脑忙时会差得更久 */
+  const shown = (f, ms) => w(() => f() && !frame, ms);
   const txt = s => (typeof s === 'string' ? $(s) : s)?.textContent.replace(/\s+/g, ' ').trim() || '';
   const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
   const calls = c => __calls.filter(x => x[0] === c).map(x => x[1]);
   // 命名窗口里某一行、它的输入框和内容
   const row = n => $$('.nmr').find(r => r.dataset.key.includes(n) || r.querySelector('.cu')?.textContent.includes(n)), inp = n => row(n)?.querySelector('.fld'), val = n => inp(n)?.value, arcs = async () => { MU.sub = 'arc'; go('mods'); rerender('mods'); await w(() => $$('[data-act=arc-row]').length === 9 && (!aiReady() || $('.head [data-act=nm-arc]'))); };
   const undo = () => $$('.toasts .ta').findLast(b => b.textContent === '撤销');
+  /** 提示条在做完以后才出来 */
+  const takeBack = async () => { await w(undo); undo().click(); };
   const top = () => topDlg()?.box, inTop = s => $(s, top());
   /** 能点「启动游戏」了：演示数据里打开程序会先自动更新一个模组，更新完才能启动 */
   const canLaunch = () => w(() => LOGS.some(l => /SAIN 已从/.test(l.m)) && !UP.run && !$('[data-act=launch-all]').disabled, 12000);
@@ -118,12 +142,12 @@
   const ready = async () => { await w(() => D.state && D.unified.length); go('mods'); await w(() => $('[data-act=mods-sub]')); await sleep(200); };
   const pickMod = async name => { const b = $$('.mods .tn').find(x => x.textContent === name); b.click(); await w(() => txt('.side h2') === name); };
   const locReady = async () => { await w(() => D.state && D.unified.length); go('lang'); await w(() => $('.lzt .tn')); await sleep(250); };
-  const locRow = n => $$('.lzt tbody tr').find(r => $('.tn', r).textContent === n), locCell = n => txt(locRow(n)?.children[3]);
+  const locRow = n => $$('.lzt tbody tr').find(r => $('.tn', r).textContent === N(n)), locCell = n => txt(locRow(n)?.children[3]);
   window.T = {
     /* ?dep&fail */
     update: suite(async ok => {
       await ready();
-      ok('自动更新失败写日志', await w(() => LOGS.some(l => l.c === 'err' && /更新 SAIN 失败/.test(l.m))));
+      ok('自动更新失败写日志', await w(() => LOGS.some(l => l.c === 'err' && /更新 SAIN .*失败/.test(l.m))));
       await w(() => !UP.run);
       if (!UP.dlg) $('[data-act=up-open]').click(); await sleep(300);
       ok('失败原因和重试', /已重试 5 次重试/.test(txt('.dlg [data-key="7"] .us')));
@@ -153,7 +177,7 @@
     ver: suite(async ok => {
       await w(() => D.state && D.unified.length && newerSpts().length > 1); await control('all', 'stop'); go('launch');
       const cur = () => txt($('#nav [aria-current]'));
-      ok('启动页先提示补丁', await w(() => /SPT 可以更新到 4\.1\.7.*另外还有大版本 5\.0\.0/.test(txt('.todo [data-key=rel]'))) && txt('.todo [data-key=rel]')); ok('导航上写着新版本', txt('#navVerN') === '4.1.7');
+      ok('启动页先提示补丁', await w(() => /SPT 可以更新到 4\.1\.7.*另外还有大版本 5\.0\.0/.test(txt('.todo [data-key=rel]'))) && txt('.todo [data-key=rel]')); ok('导航上写着新版本', txt('#navVerN') === '可更新' && /4\.1\.7/.test($('#navVerN').title) && $('#navVerN').title);
       ok('不会自己检查或安装', !['spt_upgrade_check', 'spt_update_check', 'spt_update_apply', 'prep_install_item', 'spt_auto_install'].some(c => calls(c).length));
       $('#nav [data-go=spt]').click(); ok('打开版本页', await w(() => U.page === 'spt' && VP.ov && SU.found && $$('.vst').length === 3) && $$('.vst').map(txt).join('｜')); ok('导航高亮的是版本', /版本/.test(cur()));
       ok('补丁在前，大版本在后', /4\.1\.7 补丁.*5\.0\.0 大版本/.test($$('.vnr').map(txt).join('｜')) && $$('.vnr').map(txt).join('｜'));
@@ -183,7 +207,7 @@
       $('[data-act=ver-go]').click(); ok('写着步骤', await w(() => VP.job?.i >= 1) && txt('.vrun')); go('launch'); await sleep(80); launchAll(); ok('更新时不启动', await w(() => /做完再启动/.test(txt('#toasts'))) && !LN.running && !calls('launch').length); $('#nav [data-go=spt]').click();
       ok('换文件时不能取消', await w(() => VP.job?.i >= 3 && !$('[data-act=ver-stop]')));
       ok('更新好了', await w(() => /已经是 SPT 4\.1\.7/.test(txt('.st')) && !VP.job) && txt('.st .pan')); ok('两端都换了', targetVer('main') === '4.1.7' && targetVer('headless') === '4.1.7'); ok('做完的步骤打了勾', $$('.st.fin').length === 2 && $('.st.now .n').textContent === '3');
-      ok('导航改成提示大版本', txt('#navVerN') === '5.0.0'); ok('选好的还在', $('select', row('Raid Timer')).value === 'off'); await w(() => !$('[data-act=ver-mods]').disabled); $('[data-act=ver-mods]').click(); ok('关掉了', await w(() => /已关掉/.test(txt(row('Raid Timer')))) && !D.unified.find(i => i.name === 'Raid Timer').slots['main-client'].installed[0].enabled);
+      ok('导航改成提示大版本', txt('#navVerN') === '可更新' && /5\.0\.0/.test($('#navVerN').title)); ok('选好的还在', $('select', row('Raid Timer')).value === 'off'); await w(() => !$('[data-act=ver-mods]').disabled); $('[data-act=ver-mods]').click(); ok('关掉了', await w(() => /已关掉/.test(txt(row('Raid Timer')))) && !D.unified.find(i => i.name === 'Raid Timer').slots['main-client'].installed[0].enabled);
       ok('都做完了', await w(() => /都做完了/.test(txt('.vend')))); go('launch'); ok('启动页不催', await w(() => $('.todo [data-key=rel]')) && !$('.todo [data-key=plan]')); verOpen('4.1.7'); ok('还能回来看', await w(() => VP.see && VP.on === '4.1.7'));
       $('.st [data-act=ver-back]').click(); await w(() => DLG.length); ok('退回先问存档', /用现在的存档.*也换回更新前的存档.*模组保持现在的版本/.test(txt(top()))); inTop('[data-v=old]').click(); inTop('[data-act=sk-go]').click(); ok('退回去了', await w(() => targetVer('main') === '4.1.5' && !DLG.length && !VP.see) && calls('spt_update_undo').at(-1).saves === 'old'); ok('清掉这次更新', !RUN.read() && newerSpts()[0].v === '4.1.7');
       ok('没有错误', !LOGS.some(l => l.c === 'err') || '!! ' + LOGS.filter(l => l.c === 'err').map(l => l.m).join('；'));
@@ -212,7 +236,7 @@
     }),
     /* ?nofika&spt5&svnolast */
     vbig: suite(async ok => {
-      const row = n => $$('.sgr').find(r => txt($('b', r)) === n);
+      const row = n => $$('.sgr').find(r => txt($('b', r)) === N(n));
       await w(() => D.state && D.unified.length && newerSpts().length > 1 && UP.res && !UP.busy && !UP.run); await control('all', 'stop'); verOpen('5.0.0');
       ok('说明要另外装', await w(() => /不能盖在 4\.1\.5 上/.test(txt('.vlead')) && /装到 E:\\Games\\SPT-5\.0\.0/.test(txt('.need'))) && txt('.need')); ok('分组按没有新版在前', await w(() => $$('.sgr').length > 5) && txt($('.sgk')) === '没有新版');
       ok('原因说得清', [txt($('.sub', row('SAIN'))), txt($('.sub', row('MoreBots'))), txt($('.sub', row('Waypoints')))].join('｜')); ok('不检查 Fika 组件和 SPT 自己', !row('Fika.Core') && !row('SPT'));
@@ -228,7 +252,7 @@
       await w(() => $('[data-act=ver-bring]:not([data-id])') && !$('[data-act=ver-bring]:not([data-id])').disabled); $('[data-act=ver-bring]:not([data-id])').click(); ok('全部带过来', await w(() => !oldLeft().length && needConv()) && $$('.svf').map(txt).join('｜')); ok('还差换算', await w(() => /还差一步：启动一次服务端/.test(txt('.st.now')))); $('[data-act=ver-conv]').click(); ok('启动服务端', await w(() => calls('launch').some(x => x.target === 'server'))); await w(() => anyRunning()); await __mock.converted('main'); ok('换算完说一声', await w(() => $$('.svf .good').filter(x => /进度没有变少/.test(txt(x))).length === 2, 9000));
       ok('程序开着时不装模组', $('[data-act=ver-mods]').disabled); await control('all', 'stop'); await w(() => !$('[data-act=ver-mods]').disabled); ok('不要了的不算', /装上 2 个/.test(txt('[data-act=ver-mods]')) && $('select', row('Server Value Modifier')).value === 'drop'); $('[data-act=ver-mods]').click(); ok('装好了', await w(() => /已装好/.test(txt(row('MoreBots'))) && /已装好/.test(txt(row('UI Fixes'))) && !VP.modRun, 12000) && calls('forge_install').map(x => x.id + '@' + x.version).join('，'));
       ok('装的是适配的版本', calls('forge_install').some(x => x.id === 101 && x.version === '2.0.0')); ok('都做完了，还在等一个', await w(() => /都做完了.*还在等作者/.test(txt('.vend')))); ok('说明留在旧目录', /没有新版的 1 个不会装进 5\.0\.0/.test(txt('.vft') + $$('.vft').map(txt).join())); go('launch'); await sleep(150); ok('启动页不再催', !$('.todo [data-key=plan]'));
-      __mock.ver.late(); setRun({ checkedAt: 0 }); VP.lateAt = 0; go('mods'); go('launch'); ok('等到了新版就提醒', await w(() => /1 个等着的模组有新版了.*SAIN 5\.0\.0/.test(txt('.todo [data-key=late]'))) && txt('.todo [data-key=late]')); $('.todo [data-key=late] [data-act=ver-open]').click(); ok('排在最前', await w(() => txt($$('.sgr b')[0]) === 'SAIN' && /刚有新版/.test(txt($$('.sgr')[0])))); $('[data-act=ver-mods]').click(); ok('装上', await w(() => /已装好/.test(txt(row('SAIN'))) && !VP.modRun)); go('launch'); ok('提醒收起', await w(() => !$('.todo [data-key=late]')));
+      __mock.ver.late(); setRun({ checkedAt: 0 }); VP.lateAt = 0; go('mods'); go('launch'); ok('等到了新版就提醒', await w(() => /1 个等着的模组有新版了.*SAIN .*5\.0\.0/.test(txt('.todo [data-key=late]'))) && txt('.todo [data-key=late]')); $('.todo [data-key=late] [data-act=ver-open]').click(); ok('排在最前', await w(() => txt($$('.sgr b')[0]) === N('SAIN') && /刚有新版/.test(txt($$('.sgr')[0])))); $('[data-act=ver-mods]').click(); ok('装上', await w(() => /已装好/.test(txt(row('SAIN'))) && !VP.modRun)); go('launch'); ok('提醒收起', await w(() => !$('.todo [data-key=late]')));
       verOpen('5.0.0'); await w(() => $('.st [data-act=ver-switch]') && !$('.st [data-act=ver-switch]').disabled); $('.st [data-act=ver-switch]').click(); await w(() => DLG.length); inTop('[data-act=dlg-ok]').click(); ok('换回原来那套', await w(() => targetVer('main') === '4.1.5' && D.unified.length > 5 && !VP.see)); ok('两套都列着', await w(() => $$('.vst').length === 2 && /5\.0\.0/.test(txt($$('.vst')[1]))) && $$('.vst').map(txt).join('｜'));
       ok('没有错误', !LOGS.some(l => l.c === 'err') || '!! ' + LOGS.filter(l => l.c === 'err').map(l => l.m).join('；'));
     }),
@@ -315,7 +339,7 @@
       ok('版本认不出来时不会直接关联', LK.ver === '');
       set($('#lk-v'), '?'); await sleep(80); ok('可以选不确定', !$('[data-act=lk-ok]').disabled);
       $('[data-act=lk-ok]').click(); await w(() => !DLG.length);
-      ok('当作旧版本可更新', await w(() => /可更新到 1.5.0/.test(txt('.ub'))) && txt($$('.mods tr').find(r => /LootingBots/.test(r.textContent))));
+      ok('当作旧版本可更新', await w(() => /可更新到 1.5.0/.test(txt('.ub'))) && txt($$('.mods tr').find(r => /Looting ?Bots/.test(r.textContent))));
       ok('提示带更新按钮', $$('.toast').at(-1)?.textContent);
       $('.ub [data-act=up-more]').click(); await sleep(1200); ok('更新内容', txt('.ub .tips'));
       $('.seg [data-v=up]').click(); await sleep(120); ok('可更新筛选', await w(() => $$('.mods tbody tr').length === 3));
@@ -375,11 +399,21 @@
     }),
     /* ?offline */
     offline: suite(async ok => {
-      await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click(); await sleep(200);
-      ok('断网提示', txt('.dlg .note.bad'));
-      $('[data-act=up-tab][data-v=none]').click(); await sleep(1200); $$('.dlg [data-act=up-link],.dlg [data-act=up-quick]')[0].click(); await w(() => DLG.length === 2 && !LK.load); await sleep(400);
-      ok('关联弹窗断网', /连不上 Forge/.test(txt(top())) || /没有找到/.test(txt(top())));
+      await ready(); await w(() => UP.res && !UP.busy && !UP.run); $('[data-act=up-open]').click();
+      ok('断网提示', await w(() => txt('.dlg .note.bad')) && txt('.dlg .note.bad'));
+      const lk = () => $('.dlg [data-act=up-link],.dlg [data-act=up-quick]');
+      $('[data-act=up-tab][data-v=none]').click(); await w(lk); await sleep(1200); lk().click(); await w(() => DLG.length === 2);
+      ok('关联弹窗断网', await w(() => /连不上 Forge|没有找到/.test(txt(top()))));
       closeDlg(); await sleep(200); ok('只关一层', DLG.length === 1);
+    }),
+    /* ?deplost&nolink */
+    check: suite(async ok => {
+      await ready(); await w(() => $('[data-act=mods-check]')); $('[data-act=mods-check]').click(); ok('列出结果', await w(() => $$('.dlg tbody tr').length === 4));
+      const t = $('.dlg .tw'); ok('不用横向滚动就能看完', t.scrollWidth <= t.clientWidth);
+      ok('日志写的是没有能用的版本', LOGS.some(l => /其中 1 个没有适配当前 SPT 系列的版本/.test(l.m))); closeDlg(); await sleep(250);
+      go('lib'); await w(() => U.page === 'lib'); await forgeInstall({ id: 101, mod: { name: 'MoreBots API' } }, '1.3.0', false, 'with', ['main']);
+      ok('装好了，也写明哪个前置没装上', await w(() => /已安装 MoreBots API v1\.3\.0 到主端，但有 1 个前置没有装上：Gone Lib/.test(txt('#toasts'))) && txt('#toasts')); ok('装上的前置不算', !/BigBrain/.test(txt('#toasts'))); ok('原因写进日志', LOGS.some(l => /前置 Gone Lib：没有适配/.test(l.m)));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
     /* ?auto：一次更新多个，停止剩余 */
     stop: suite(async ok => {
@@ -391,9 +425,9 @@
     }),
     /* ?blind：查不到前置 */
     blind: suite(async ok => {
-      await ready(); ok('不自动更新', await w(() => LOGS.some(l => /没能查到需要哪些前置，没有自动更新/.test(l.m))) && !UP.run && !calls('mod_update').length);
-      $('[data-act=up-open]').click(); await sleep(200); $('.dlg [data-act=up-one]').click();
-      ok('手动更新照常', await w(() => calls('mod_update').length === 1) && LOGS.some(l => /继续更新/.test(l.m))); await w(() => !UP.run);
+      await ready(); ok('不自动更新', await w(() => LOGS.some(l => /没能查到需要哪些前置，没有自动更新/.test(l.m)), 15000) && !UP.run && !calls('mod_update').length);
+      $('[data-act=up-open]').click(); await w(() => $('.dlg [data-act=up-one]')); $('.dlg [data-act=up-one]').click();
+      ok('手动更新照常', await w(() => calls('mod_update').length === 1 && LOGS.some(l => /继续更新/.test(l.m)))); await w(() => !UP.run);
       ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
     /* ?nofika&nolink */
@@ -467,7 +501,7 @@
       ok('列表里也有', await w(() => /3 处要处理/.test(txt('.svl')) && $$('.svl .good').length === 1));
       ok('主端还没有', /主端还没有这个存档/.test(txt('[data-key=ends]')) && txt('[data-key=ends]')); ok('内容', txt('.svc')); ok('模组内容', txt('[data-key=mods] ul'));
       set($('[data-bind="SV.to"]'), 'new'); ok('对照新版', await w(() => /SPT 5\.0\.0 可能/.test(txt('.svv'))) && txt('.svv'));
-      ok('换算说明', /自动换算 4 项，另外收好 2 个模组/.test(txt('.svt'))); $('[data-act=sv-more]').click(); ok('展开换算', await w(() => $('[data-key=check] .fold.open') && /经验换算到新版的等级表/.test(txt('[data-key=check] .fold'))));
+      ok('写出是哪些，明细先收着', /2 件物品找不到所在的箱子、1 叠物品的数量不对/.test(txt('.svt')) && !$('[data-key=check] .fold.open')); $('[data-act=sv-rows]').click(); ok('展开明细', await w(() => $$('[data-key=check] .fold.open li').length === 2)); $('[data-act=sv-rows]').click(); await w(() => !$('[data-key=check] .fold.open')); $('[data-act=sv-more]').click(); ok('展开换算', await w(() => $('[data-key=check] .fold.open') && /经验换算到新版的等级表/.test(txt('[data-key=check] .fold.open'))));
       set($('[data-bind="SV.to"]'), 'cur'); await w(() => $('[data-act=sv-fix]')); $('[data-act=sv-fix]').click();
       ok('修复窗口', await w(() => /修复 Kestrel/.test(txt(top()))) && $$('.svf', top()).map(txt).join('｜'));
       set($('[data-change=fx-how]'), 'keep'); ok('自己装回的提醒', await w(() => /装好并打开模组之前/.test(txt(top()))) && !inTop('[data-act=fx-go]').disabled);
@@ -746,15 +780,15 @@
       ok('没成时说清楚', await w(() => /没有同步.*已换回原来的存档/.test(txt(top()))) && !inTop('[data-act=sy-go]').disabled); closeDlg(); await sleep(250); $$('[data-change=sy-end]')[1].click(); ok('坏的也能看能删', await w(() => /这个存档读不出来/.test(txt('.svg2')) && $('[data-act=sv-del]')));
     }),
     /* ?svnone */
-    svnone: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('空状态', await w(() => /还没有存档/.test(txt('#scr-save'))) && txt('#scr-save')); $('[data-act=sv-bring]').click(); ok('选旧版的文件夹', await w(() => BR.d && !BR.load && /还没有选文件夹/.test(txt(top()))) && txt(top())); closeDlg(); verOpen('4.1.7'); ok('更新页', await w(() => /还没有存档/.test(txt('#scr-spt')))); }),
+    svnone: suite(async ok => { await w(() => D.state && D.unified.length); go('save'); ok('空状态', await w(() => /还没有存档/.test(txt('#scr-save'))) && txt('#scr-save')); $('[data-act=sv-bring]').click(); ok('选旧版的文件夹', await w(() => BR.d && !BR.load && /还没有选文件夹/.test(txt(top()))) && txt(top())); closeDlg(); ok('没进过启动页也知道有新版', await w(() => newerSpts().length)); verOpen('4.1.7'); ok('更新页', await w(() => /还没有存档/.test(txt('#scr-spt')))); }),
     /* 不带参数 */
     record: suite(async ok => {
       await ready(); go('launch'); await w(() => $('.rkc'));
       const id = () => $('.dlg .rdn select')?.value, sum = () => txt('.dlg .eq .sum dd');
       store.set('spt-mm.savesShown', ''); SV.show = {}; rerender('launch'); ok('只列正在用的', await w(() => $$('.who .wh').length === 2) && txt('.who [aria-current=page] b') === 'Kestrel');
-      ok('右边三块都在', $$('.stk3 h2').map(x => x.textContent).join() === '模组网页,游戏目录,建议处理,最近安装');
-      ok('八项成绩', $$('.rkc>div').length === 8 && txt('.rkc'));
-      ok('十根柱子，默认看最近一局', $$('.bars button').length === 10 && /海关/.test(txt('.rkl')) && /\+₽ 552,318/.test(txt('.rkl')));
+      ok('右边几块都在', await w(() => $$('.stk3 h2').map(x => x.textContent).join() === '模组网页,游戏目录,建议处理,最近安装'));
+      ok('八项成绩', await w(() => $$('.rkc>div').length === 8) && txt('.rkc'));
+      ok('十根柱子，默认看最近一局', await w(() => $$('.bars button').length === 10 && /海关/.test(txt('.rkl')) && /\+₽ 552,318/.test(txt('.rkl'))));
       $$('.bars button')[8].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); ok('指到的那一局', await w(() => /储备站.*阵亡/.test(txt('.rkl')) && /−₽ 253,912/.test(txt('.rkl'))));
       $('.bars').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body })); ok('移开后回到最近一局', await w(() => /海关/.test(txt('.rkl'))));
       $('.sec [data-act=rec-open]').click(); ok('侧边滑出', await w(() => DLG.length === 1 && $('.scrim.dr .dlg h3')?.textContent === '海关'));
@@ -1003,6 +1037,100 @@
       $('[data-act=set-dir][data-k=mainPath]').click(); await pick(); await w(() => inTop('[data-act=far-from]')); inTop('[data-act=far-from]').click();
       ok('填写地址', await w(() => !DLG.length && farOn() && $('#far-a')?.value === 'GAME-SERVER')); ok('目录没有变', D.state.mainPath === was);
     }),
+    /* ?scan=900 */
+    early: suite(async ok => { ok('列表还没读完', await w(() => D.state && !D.mods.main)); go('mods'); ok('检查过了', await w(() => LOGS.some(l => /检查模组更新完成/.test(l.m)), 15000)); ok('自动更新也做了', await w(() => LOGS.some(l => /SAIN .*已从/.test(l.m)), 15000)); }),
+    /* ?plans&many=12 */
+    many: suite(async ok => {
+      await ready(); await w(() => !UP.run && LOGS.some(l => /SAIN .*已从/.test(l.m)), 15000); const box = n => $('.ck', $$('.mods tbody tr').find(r => new RegExp(n).test(r.textContent))), off = () => calls('toggle_mods').at(-1).body?.items || calls('toggle_mods').at(-1).items;
+      ok('没选时没有批量栏', !$('#scr-mods .act')); ok('Fika 和核心组件不能选', box('Fika.Core').disabled && /不能批量处理/.test(box('Fika.Core').closest('td').title));
+      box('Raid Timer').click(); box('MoreBots').click(); ok('选了两个', await w(() => /已选 2 个/.test(txt('#scr-mods .act')) && !$('[data-act=ms-set][data-v="0"]').disabled) && txt('#scr-mods .act')); ok('写着能更新几个', /更新 1 个/.test(txt('[data-act=ms-up]')) && txt('[data-act=ms-up]') || '!! ' + txt('[data-act=ms-up]') + JSON.stringify([pickedMods().map(i => [i.name, i.links]), upView().news.map(r => r.id), UP.run?.s]));
+      $('[data-act=ms-end][data-e=headless],[data-change=ms-end][data-e=headless]').click(); await sleep(80); $('[data-act=ms-set][data-v="0"]').click(); ok('正在处理时开关在转', await w(() => $$('#scr-mods .sw.wait').length >= 1)); ok('一次交给后端', await w(() => !MODQ.ops.length) && calls('toggle_mods').length === 1 && off().every(i => i.project === 'main' && i.enable === false) && off().map(i => i.key).join());
+      ok('写进日志', LOGS.some(l => /已关闭 2 个模组：/.test(l.m))); await takeBack(); ok('撤销', await w(() => !MODQ.ops.length && calls('toggle_mods').length === 2 && D.unified.find(i => i.rawName === 'Raid Timer').slots['main-client'].installed[0].enabled));
+      ok('选择还留着', /已选 2 个/.test(txt('#scr-mods .act'))); set($('#scr-mods .mf input'), 'Raid'); ok('搜索以后说明没列出来的', await w(() => /其中 1 个没有列出来/.test(txt('#scr-mods .act')))); set($('#scr-mods .mf input'), ''); await w(() => $$('.mods tbody tr').length > 10);
+      $('[data-act=ms-rm]').click(); ok('一起卸载先列出来', await w(() => /卸载 2 个模组/.test(txt(top()))) && txt($('.db', top()))); closeDlg(); await sleep(250);
+      $('[data-act=ms-none]').click(); ok('取消选择', await w(() => !$('#scr-mods .act'))); $('.mods thead .ck').click(); ok('全选', await w(() => MU.msel.size === D.unified.filter(canBatch).length) && MU.msel.size); $('.mods thead .ck').click(); await w(() => !MU.msel.size);
+      box('MoreBots').click(); await w(() => $('[data-act=ms-up]')); $('[data-act=ms-up]').click(); ok('更新选中的', await w(() => calls('mod_update').some(b => b.id === 101), 12000)); await w(() => !UP.run); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?swfail=SAIN */
+    manybad: suite(async ok => {
+      await ready(); await w(() => !UP.run && LOGS.some(l => /SAIN .*已从/.test(l.m)), 15000); for (const n of ['SAIN', 'Raid Timer']) $('.ck', $$('.mods tbody tr').find(r => r.textContent.includes(n))).click(); await w(() => $('[data-act=ms-set][data-v="0"]')); $('[data-act=ms-set][data-v="0"]').click();
+      ok('说明没改成几项', await w(() => /已关闭 2 个模组，有 2 项没有改成/.test(txt('#toasts'))) && txt('#toasts')); ok('原因在日志里', LOGS.some(l => l.c === 'err' && /文件正在被另一个程序使用/.test(l.m))); ok('其他的照常关掉', !D.unified.find(i => i.rawName === 'Raid Timer').slots['main-client'].installed[0].enabled);
+    }),
+    /* ?plans */
+    plans: suite(async ok => {
+      await ready(); await w(() => !UP.run && LOGS.some(l => /SAIN .*已从/.test(l.m)), 15000); $('[data-act=mods-sub][data-v=plan]').click(); ok('列出方案', await w(() => $$('.plr').length === 3) && $$('.plr').map(txt).join('｜')); ok('现在用的', /联机.*现在用的/.test(txt($$('.plr')[0])));
+      const go1 = n => $('[data-act=pl-go]', $$('.plr').find(r => txt($('b', r)) === n)), saves = () => calls('mod_plans').filter(x => (x.body || x).set).map(x => (x.body || x).set);
+      go1('单机').click(); ok('先列出会改哪些', await w(() => /换成「单机」/.test(txt(top()))) && txt(top())); inTop('[data-act=dlg-ok]').click(); ok('换好了', await w(() => !MODQ.ops.length && PL.set.cur === 'solo' && /和方案「单机」一样/.test(txt('#scr-mods .ln')))); ok('只开关，不安装', !calls('forge_install').length && !calls('uninstall_mod').length);
+      await takeBack(); ok('撤销回原来的方案', await w(() => !MODQ.ops.length && PL.set.cur === 'co' && /现在用的/.test(txt($$('.plr')[0]))));
+      $('[data-act=mods-sub][data-v=inst]').click(); await w(() => $('.mods')); $('.mods tbody tr:not(.off) .sw:not(:disabled)').click(); await w(() => MODQ.ops.length); await w(() => !MODQ.ops.length); $('[data-act=mods-sub][data-v=plan]').click(); ok('手动改过会提示', await w(() => /改动过 1 个/.test(txt($$('.plr')[0])))); $('[data-act=pl-keep]').click(); ok('存进这个方案', await w(() => /现在用的/.test(txt($$('.plr')[0]))));
+      $('.sec [data-act=pl-edit]').click(); await w(() => DLG.length); inTop('[data-act=pl-word][data-v="排错"]').click(); await sleep(60); inTop('[data-act=pl-ok]').click(); ok('存成新方案', await w(() => !DLG.length && $$('.plr').length === 4 && /排错.*现在用的/.test(txt($$('.plr')[0]))));
+      $('[data-act=pl-edit][data-id]').click(); await w(() => DLG.length); const f = $('.fld', top()); set(f, '联机'); ok('重名时说清楚', await w(() => /保存会换掉它/.test(txt(top())) && /换掉它/.test(txt(inTop('[data-act=pl-ok]'))))); set(f, '试试看'); await sleep(60); inTop('[data-act=pl-ok]').click(); ok('改名', await w(() => !DLG.length && txt($('b', $$('.plr')[0])) === '试试看'));
+      $('[data-act=pl-del]').click(); ok('删除后能撤销', await w(() => $$('.plr').length === 3)); await takeBack(); await w(() => $$('.plr').length === 4);
+      const on = () => D.unified.filter(canBatch).filter(isOn).length, n0 = on(); $('[data-act=pl-off]').click(); ok('全部关闭先问', await w(() => /关闭全部模组/.test(txt(top()))) && txt($('p', top()))); inTop('[data-act=dlg-ok]').click(); ok('都关了', await w(() => !MODQ.ops.length && !on() && /模组都关着/.test(txt('#scr-mods .ln')))); ok('Fika 不受影响', D.unified.find(i => i.rawName === 'Fika.Core').slots['main-client'].installed[0].enabled);
+      await w(() => $('[data-act=pl-back]') && !$('[data-act=pl-back]').disabled); $('[data-act=pl-back]').click(); ok('恢复关闭前的状态', await w(() => !MODQ.ops.length && on() === n0 && !$('[data-act=pl-back]'))); ok('存着的是端、组件和键', Object.keys(saves().at(-1).plans[0].map)[0]); ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?nofika */
+    plannone: suite(async ok => {
+      await ready(); $('[data-act=mods-sub][data-v=plan]').click(); ok('还没有方案', await w(() => /还没有方案/.test(txt('#scr-mods .view')))); $('.empty [data-act=pl-edit]').click(); await w(() => DLG.length); set($('.fld', top()), '单机'); await sleep(60); inTop('[data-act=pl-ok]').click(); ok('存下第一个', await w(() => $$('.plr').length === 1)); ok('不提 Fika 端', !/Fika 端|两端/.test(txt('#scr-mods .view')));
+    }),
+    /* ?planerr */
+    planerr: suite(async ok => {
+      await ready(); $('[data-act=mods-sub][data-v=plan]').click(); ok('说明没读到', await w(() => /没能读取模组方案.*文件损坏/.test(txt('#scr-mods .view')))); window.__planok = 1; $('[data-act=pl-load]').click(); ok('重试后读到', await w(() => /还没有方案/.test(txt('#scr-mods .view'))));
+    }),
+    /* ?plans&running */
+    planrun: suite(async ok => {
+      await ready(); await w(() => anyRunning()); $('.mods tbody .ck:not(:disabled)').click(); ok('批量按钮不能点', await w(() => $('#scr-mods .act')) && ['ms-rm', 'ms-set', 'ms-up'].every(a => $(`[data-act=${a}]`).disabled)); $('[data-act=mods-sub][data-v=plan]').click(); ok('方案页说明原因', await w(() => /程序正在运行，暂时不能换方案/.test(txt('#scr-mods .view')))); ok('不能换', $$('[data-act=pl-go]').every(b => b.disabled) && $('[data-act=pl-off]').disabled); $('.view [data-act=stop-all]').click(); ok('停下以后就能换', await w(() => !anyRunning() && !$('[data-act=pl-off]').disabled));
+    }),
+    /* ?deplost=net */
+    deps: suite(async ok => {
+      await ready(); await w(() => !UP.run && LOGS.some(l => /SAIN .*已从/.test(l.m)), 15000); await forgeInstall({ id: 101, mod: { name: 'MoreBots API' } }, '1.3.0', false, 'with', ['main']); ok('提示条能直接重试', await w(() => /有 1 个前置没有装上：BigBrain重试/.test(txt('#toasts')))); await pickMod(N('MoreBots'));
+      const box = () => txt('#scr-mods .side .ub.q'); ok('详情里写着原因', /前置 BigBrain 没有装上下载失败：连接被重置/.test(box()) && box()); $('#scr-mods .side [data-act=dep-again]').click(); ok('正在安装', await w(() => /正在安装/.test(box()))); ok('再失败只提示一次', await w(() => !LOST.busy && /还是没有装上/.test(txt('#toasts'))) && $$('#toasts .toast').filter(t => /BigBrain/.test(t.textContent) && !/MoreBots/.test(t.textContent)).length === 1);
+      window.__depok = 1; $('#scr-mods .side [data-act=dep-again]').click(); ok('装好后收起', await w(() => !LOST.busy && !box() && /前置 BigBrain 已装好/.test(txt('#toasts')))); ok('只装到要用的那一端', calls('forge_install').at(-1).targets.join() === 'main' && calls('forge_install').at(-1).depFor.id === '101');
+    }),
+    /* ?ghfail=limit */
+    token: suite(async ok => {
+      await w(() => D.state && D.unified.length); go('fika'); ok('说清楚什么时候恢复', await w(() => /GitHub 的查询次数用完了，\d+:\d+ 恢复/.test(txt('#scr-fika'))) && txt('#scr-fika .note')); $('#scr-fika [data-act=tk-open]').click(); await w(() => $('#tk-v')); ok('输入时不显示', $('#tk-v').type === 'password'); ok('空的不能保存', inTop('[data-act=tk-go]').disabled);
+      set($('#tk-v'), '短的'); await sleep(60); inTop('[data-act=tk-go]').click(); ok('不对时说原因', await w(() => /不认这个令牌/.test(txt(top()))) && $('#tk-v').value === '短的'); set($('#tk-v'), 'github_pat_11ABCDEFG0123456789_abcdWxYz'); await sleep(60); inTop('[data-act=tk-go]').click(); ok('保存后重新查', await w(() => !DLG.length && !/查询次数用完/.test(txt('#scr-fika')))); ok('日志里没有令牌', !LOGS.some(l => /github_pat/.test(l.m)));
+      go('set'); ok('只显示末四位', await w(() => /已保存 …WxYz/.test(txt('#set-net'))) && !/github_pat/.test(document.body.textContent)); $('[data-act=tk-x]').click(); ok('清除', await w(() => /可选。不填也能用/.test(txt('#set-net')))); await takeBack(); ok('撤销清除', await w(() => /已保存 …WxYz/.test(txt('#set-net'))));
+    }),
+    /* ?tok=bad */
+    tokenbad: suite(async ok => { await w(() => D.state && D.unified.length); go('set'); ok('说明令牌失效', await w(() => /GitHub 不认这个令牌了.*已失效 …x7Qa/.test(txt('#set-net')))); ok('可以更换和清除', !!$('#set-net [data-act=tk-open]') && !!$('#set-net [data-act=tk-x]')); }),
+    /* ?ghfail=net */
+    comps: suite(async ok => {
+      await w(() => D.state && D.unified.length); go('fika'); await w(() => PREP.data && $$('#scr-fika .t.pick tbody tr').length); const row = n => $$('#scr-fika .t.pick tbody tr').find(r => r.dataset.id === n); ok('没查到就说明，并写着是什么时候查的', /没有查到组件的最新版本.*连接超时.*下面显示的是/.test(txt('#scr-fika .note')) && txt('#scr-fika .note'));
+      ok('两端各写各的版本', /2\.4\.2可更新2\.4\.1更新2\.4\.1 → 2\.4\.2/.test(txt(row('fika-server'))) && /已装2\.4\.8更新2\.4\.7 → 2\.4\.8/.test(txt(row('fika-plugin')))); ok('有新版的先勾上', [...PREP.pick].sort().join() === 'fika-plugin,fika-server'); ok('只装 Fika 端的说清楚', /只装到 Fika 端.*不需要/.test(txt(row('fika-headless'))));
+      $('[data-act=prep-run][data-install="1"]').click(); await w(() => !PREP.busy && calls('prep_install_item').length === 2); ok('自动选择只装需要的那一端', calls('prep_install_item').map(x => { const b = x.body || x; return b.id + '>' + b.targets.join('+'); }).join() === 'fika-server>headless,fika-plugin>headless');
+      await w(() => !PREP.busy && !$('#scr-fika .t.pick .ck').disabled); if (!PREP.pick.has('fika-plugin')) row('fika-plugin').click(); await w(() => $('#scr-fika select[data-bind="PREP.to"]')); set($('#scr-fika select[data-bind="PREP.to"]'), 'main'); ok('改成只装主端', await w(() => /重装|安装|更新/.test(txt(row('fika-plugin').children[3])) && /已装|可更新/.test(txt(row('fika-plugin').children[4]))) && txt(row('fika-plugin')));
+    }),
+    /* ? */
+    logs: suite(async ok => {
+      await w(() => D.state && D.unified.length); go('set'); await w(() => RCP.items.length); $('[data-act=log-see]').click(); ok('打开最近的一份', await w(() => LG.open && LG.old && $$('#logBody .ll').length === 3) && txt('#logBody')); ok('旧日志不能清空', $('#logClear').disabled); set($('#logFind select'), LG.days[1]); ok('换一天', await w(() => /BepInEx 日志里有 1 个错误/.test(txt('#logBody')))); ok('错误数跟着变', /错误 ?1/.test(txt('#log header')));
+      set($('#logFind input'), 'sain'); ok('搜索', await w(() => $$('#logBody .ll').length === 1 && /错误 ?1/.test(txt('#log header')))); set($('#logFind input'), '没有这句'); ok('搜不到时说明', await w(() => /没有/.test(txt('#logBody')) && !$$('#logBody .ll').length) && txt('#logBody')); set($('#logFind input'), ''); set($('#logFind select'), LG.days[2]); ok('太长时说明只有最后一段', await w(() => /这一天的日志很长/.test(txt('#logBody'))));
+      set($('#logFind select'), ''); ok('回到这次的', await w(() => !LG.day && /就绪/.test(txt('#logBody')))); setLogOpen(false); $('[data-act=rc-open]').click(); ok('上报过的问题', await w(() => $$('.rcl li').length === 2) && txt($('.rcl li'))); closeDlg();
+    }),
+    /* ?fikaver=4.1.4 */
+    epver: suite(async ok => { await w(() => D.state && D.unified.length); go('spt'); ok('写明两端的目录', await w(() => /主端E:\\Games\\SPTFika 端E:\\Games\\SPT-Headless/.test(txt('.vst')))); ok('版本不一样时提示', /SPT 4\.1\.4，和主端不一样/.test(txt('.vst'))); }),
+    /* ?ai&plans&spt5&vstep=60&dep */
+    aimods: suite(async ok => {
+      await ready(); await w(() => LOGS.some(l => /SAIN .*已从/.test(l.m)) && !UP.run, 15000); const it = n => AIT.get(n), j = p => [p.title, ...(p.list || []).filter(Boolean).map(l => l.join('='))].join('｜'), no = async (n, a) => { try { await it(n).plan(a); return ''; } catch (e) { return e.message; } }, run = async (n, a) => { const p = it(n).plan ? await it(n).plan(a) : null; return p?.skip ? { skip: p.skip } : { p, r: await it(n).run(a, p, { stop: false }) }; };
+      const c = await it('check_mod_updates').run({}); ok('检查更新', c.d.mods.some(m => m.new_version === '1.3.0' && m.status === '可以更新') && c.d.not_linked.length && c.s); ok('只查看，不会自己更新', it('check_mod_updates').level === 'read');
+      const a = await run('update_mods', { mods: ['MoreBots'] }); ok('更新前列出版本和前置', /1\.2\.0 → 1\.3\.0.*一起装的前置=BigBrain 1\.4\.0/.test(j(a.p)) && j(a.p)); ok('更新好了', a.r.d.updated.length === 1 && calls('forge_install').some(b => b.id === 20) && !DLG.length); const b = await run('update_mods', {}); ok('不兼容 Fika 的说明白', /UI Fixes 有新版 5\.1\.0，但标注不兼容 Fika/.test(b.skip?.d.note) && b.skip.d.note || '!! ' + JSON.stringify(b.skip || [j(b.p), b.r]));
+      ok('没关联的先关联', /没有关联来源，先用 link_mod/.test(await no('update_mods', { mods: ['Raid Timer'] }))); ok('版本对不上先问', /先问用户现在装的是哪个/.test(await no('link_mod', { mod: 'LootingBots', id: 7 }))); const l = await run('link_mod', { mod: 'Waypoints', id: 8 }); ok('关联来源', /Forge 的 Waypoints - Expanded Navmesh.*现在的版本=1\.2\.0|现在的版本/.test(j(l.p)) && l.r.d.ok && D.unified.find(i => i.rawName === 'Waypoints').link.id === 8 && j(l.p)); await run('set_mod_auto_update', { mods: ['Waypoints'], on: true }); ok('打开自动更新', D.unified.find(i => i.rawName === 'Waypoints').link.auto === true);
+      const s = await run('switch_mod_plan', { name: '单机' }); ok('换方案先列出来', /关闭=.*SAIN/.test(j(s.p)) && PL.set.cur === 'solo' && j(s.p)); await run('switch_mod_plan', { action: 'all_off' }); ok('全部关闭', !D.unified.filter(canBatch).some(isOn)); await run('switch_mod_plan', { action: 'restore' }); ok('恢复', D.unified.filter(canBatch).some(isOn) && !planOff()); await run('save_mod_plan', { name: '新的' }); ok('存成方案', (await it('list_mod_plans').run({})).d.plans.some(p => p.name === '新的' && !p.different)); ok('没有这个方案', /现有的有：/.test(await no('switch_mod_plan', { name: '没有' })));
+      const r = await it('get_raid_records').run({ raids: 3 }); ok('战绩', r.d.recent.length === 3 && r.d.level === 27 && r.list.slice(0, 2).join('；')); const v = await it('check_spt_updates').run({}); ok('SPT 新版本', v.d.newer.map(x => x.version + x.kind).join() === '4.1.7patch,5.0.0major' && v.s); ok('大版本不让直接更新', /要另外装一套.*请用户到「版本」页/.test(await no('update_spt', { version: '5.0.0' })));
+      const u = await run('update_spt', {}); ok('更新 SPT 每次都问', it('update_spt').level === 'danger' && /现在=SPT 4\.1\.5.*主端和 Fika 端.*备份/.test(j(u.p)) && j(u.p)); ok('已更新', detected('main').sptVersion === '4.1.7' && u.r.d.version === '4.1.7'); const k = await run('rollback_spt', {}); ok('退回', detected('main').sptVersion === '4.1.5' && /保留现在的进度/.test(j(k.p)) && calls('spt_update_undo').at(-1).saves === 'keep'); ok('没有弹窗', !DLG.length); ok('没有错误', !LOGS.some(x => x.c === 'err') || '!! ' + LOGS.filter(x => x.c === 'err').map(x => x.m).join('；'));
+    }),
+    /* ?ai&nofika&zhok */
+    ailang: suite(async ok => {
+      await ready(); const it = n => AIT.get(n), no = async (n, a) => { try { await it(n).plan(a); return ''; } catch (e) { return e.message; } };
+      const p = await it('update_official_chinese').plan({}); ok('只有主端时只装主端', p.ends.join() === 'main'); const r = await it('update_official_chinese').run({}, p); ok('语言库已经是最新', /已经是最新/.test(r.s) && r.s); ok('汉化包每次都问', it('install_language_pack').level === 'danger' && /只支持 http/.test(await no('install_language_pack', { url: 'file:///c:/x' })));
+      const a = { url: 'https://example.com/zh' }, q = await it('install_language_pack').plan(a), x = await it('install_language_pack').run(a, q); ok('装好汉化包', x.d.files.length === 2 && x.s); const c = await it('list_components').run({}); ok('组件写着装了哪个版本', c.d.some(i => i.id === 'fika-plugin' && i.main === '2.4.8') && !c.d.some(i => i.fika));
+      const g = await it('read_log').run({}); ok('能列出以前的日志', g.d.some(l => /^app:\d{4}-/.test(l.id))); const o = await it('read_log').run({ log: g.d.filter(l => /^app:/.test(l.id))[1].id, find: 'sain' }); ok('读以前的日志', /错误 BepInEx/.test(o.d) && o.d); ok('提示词里有新的例子', (go('ai'), await w(() => /把能更新的模组都更新一下.*我最近打得怎么样/.test(txt('#scr-ai .sug')))));
+    }),
+    /* ?ai&plans&running */
+    airun: suite(async ok => {
+      await ready(); await w(() => anyRunning()); const no = async (n, a) => { try { await AIT.get(n).plan(a); return ''; } catch (e) { return e.message; } }; for (const [n, a] of [['update_mods', {}], ['update_spt', {}], ['rollback_spt', {}], ['switch_mod_plan', { name: '单机' }], ['install_language_pack', { url: 'https://example.com/zh.zip' }]]) { const m = await no(n, a); ok(n, /停止/.test(m) && m); } ok('查看类的照常', (await AIT.get('list_mod_plans').run({})).d.plans.length === 3);
+    }),
     /* ?ai&tags */
     loc: suite(async ok => {
       await locReady();
@@ -1014,7 +1142,7 @@
       set($('[data-bind="LZ.tag"]'), 't1'); ok('按标签筛选', await w(() => $$('.lzt .tn').map(x => x.textContent).join() === 'UI Fixes')); set($('[data-bind="LZ.tag"]'), ''); await w(() => $$('.lzt .tn').length === 7);
       // 翻译
       $('[data-act=lz-pick].pri').click(); await w(() => $('.dlg .lzr'));
-      ok('默认勾上没有译文的、有新内容的和没译完的', $$('.dlg .lzr').filter(r => $('.ck', r).checked).map(r => txt($('b', r))).join() === 'Looting Bots,SAIN,Waypoints' && /3 个模组，9 条，约 3 次请求/.test(txt('.dlg .df')) && txt('.dlg .df'));
+      ok('默认勾上没有译文的、有新内容的和没译完的', $$('.dlg .lzr').filter(r => $('.ck', r).checked).map(r => txt($('b', r))).join() === `Looting Bots,${N('SAIN')},Waypoints` && /3 个模组，9 条，约 3 次请求/.test(txt('.dlg .df')) && txt('.dlg .df'));
       inTop('[data-act=lz-only][data-v=all]').click(); await w(() => $$('.dlg .lzr').length === 5); ok('社区汉化的不用重译', $('.dlg .lzr[data-key] .ck:disabled') && /都是社区汉化/.test(txt(top())));
       inTop('[data-act=lz-only][data-v=need]').click(); await sleep(200); inTop('[data-act=lz-go]').click();
       ok('正在翻译', await w(() => /正在翻译/.test(txt('.dlg h2')) && $('.dlg .bar')) && await w(() => /正在翻译 \d \/ 3/.test(txt('#scr-lang .head'))));
@@ -1044,7 +1172,7 @@
       // 批量
       for (const n of ['SAIN', 'UI Fixes']) $('.ck', locRow(n)).click(); ok('批量栏', await w(() => /已选 2 个/.test(txt('#scr-lang .act')))); $('[data-act=lz-flip]').click(); ok('一起停用', await w(() => locCell('SAIN') === '已停用' && locCell('UI Fixes') === '已停用')); await w(() => !LZ.busy); ok('全停用后变成启用', txt('[data-act=lz-flip]') === '启用');
       // 和模组页的衔接
-      $('#scr-lang .side [data-act=lz-mod]').click(); ok('在模组页查看', await w(() => U.page === 'mods' && /汉化/.test(txt('#scr-mods .side .dl')))); const it = D.unified.find(x => x.name === 'SAIN'); MU.sel = it.id; rerender('mods'); ok('模组页显示汉化状态', await w(() => /已停用 查看/.test(txt('#scr-mods .side .dl')))); $('#scr-mods [data-act=lz-show]').click(); ok('跳回来', await w(() => U.page === 'lang' && txt('#scr-lang .side h2') === 'SAIN'));
+      $('#scr-lang .side [data-act=lz-mod]').click(); ok('在模组页查看', await w(() => U.page === 'mods' && /汉化/.test(txt('#scr-mods .side .dl')))); const it = D.unified.find(x => x.rawName === 'SAIN'); MU.sel = it.id; rerender('mods'); ok('模组页显示汉化状态', await w(() => /已停用 查看/.test(txt('#scr-mods .side .dl')))); $('#scr-mods [data-act=lz-show]').click(); ok('跳回来', await w(() => U.page === 'lang' && txt('#scr-lang .side h2') === N('SAIN')));
       $('[data-act=lt-to][data-v=headless]').click(); ok('Fika 端的提示', await w(() => /Headless，没有界面/.test(txt('.lzf')) && $$('.lzt .tn').length === 1)); $('[data-act=lz-help]').click(); ok('怎么用', await w(() => $$('.dlg .lzo li').length === 5));
     }),
     /* ?ai&aibad */
@@ -1066,7 +1194,7 @@
     }),
     /* ?ai&locfresh */
     locnew: suite(async ok => {
-      await locReady(); ok('没装插件', /没装它，游戏里看不到译文/.test(txt('.lzp')) && txt('[data-act=lz-plug]') === '安装'); await lzRun([lzMods().find(m => m.name === 'SAIN').id]); await w(() => locCell('SAIN') === '还没有安装');
+      await locReady(); ok('没装插件', /没装它，游戏里看不到译文/.test(txt('.lzp')) && txt('[data-act=lz-plug]') === '安装'); await lzRun([lzMods().find(m => m.name === N('SAIN')).id]); await w(() => locCell('SAIN') === '还没有安装');
       ok('译好的提示', /译好 1 个模组，还没有安装/.test(txt('#toasts'))); $('[data-act=lz-ins]', locRow('SAIN')).click(); await w(() => DLG.length); ok('先装插件', /先安装 F12 中文插件/.test(txt(top())) && /MIT 许可/.test(txt(top()))); inTop('[data-act=dlg-ok]').click();
       ok('插件和译文一起装好', await w(() => locCell('SAIN') === 'F12 已汉化' && lzFront('main').ok, 15000)); const g = calls('github_download')[0]; ok('选对文件', g.files.join() === 'ConfigurationManager.zh-cn-2.14.2-Mono-SPT4x-zh-CN.zip' && g.targets.join() === 'main');
     }),
@@ -1078,21 +1206,21 @@
     }),
     /* ?ai&aiweb&locmore */
     locfind: suite(async ok => {
-      const side = () => txt('#scr-lang .side .lzw'), row = n => txt($$('.dlg .lzr').find(r => txt($('b', r)) === n));
-      await locReady(); locRow('SAIN').click(); await w(() => txt('#scr-lang .side h2') === 'SAIN');
+      const side = () => txt('#scr-lang .side .lzw'), row = n => txt($$('.dlg .lzr').find(r => txt($('b', r)) === N(n)));
+      await locReady(); locRow('SAIN').click(); await w(() => txt('#scr-lang .side h2') === N('SAIN'));
       ok('写死的窗口先说清楚', /按 F6 打开的窗口还是英文文字写在程序里，AI 译不了/.test(side()) && /还没查过/.test(side()));
       $('#scr-lang .side [data-act=lz-look]').click(); ok('四步', await w(() => $$('.side .lzs li').length === 4 && $('.side .lzs .spin'))); ok('查的时候不能再点，能停', $('.side [data-act=lz-look]').disabled && $('.side [data-act=lz-halt]'));
       ok('就地给结果', await w(() => /有社区汉化SAIN 汉化补丁 v3，独立插件/.test(side()) && /今天 \d+:\d+ 查过/.test(side()))); ok('就在眼前就不弹提示', !/SAIN：/.test(txt('#toasts')));
       const f = calls('mod_loc_find')[0]; ok('带上模型', f.provider === 'demo' && f.model === 'mini' && f.guid === 'me.sol.sain' && f.runId);
       $('#scr-lang .side [data-act=lz-ev]').click(); ok('有依据', await w(() => /本机文件设置文件是英文.*Forge 页面.*GitHub 仓库.*论坛和网页有一份社区汉化/.test(txt('.side .fold.open')))); ok('能打开网页', $('.side [data-act=ext]')?.dataset.url === 'https://example.com/sain-zh');
       $('.head [data-act=lz-find]').click(); await w(() => $('.dlg .lzr')); const names = () => $$('.dlg .lzr').map(r => txt($('b', r))).join();
-      ok('只列还缺中文的', names().split(',').sort().join() === 'Demo HUD,Raid Timer,SAIN,Waypoints'); ok('查过的不再勾', /已选 3 个，只发送模组名、作者和公开资料/.test(txt('.dlg .df'))); ok('会上网', /使用 演示模型 mini，会上网搜索/.test(txt('.dlg .db')));
-      inTop('[data-act=lz-sonly][data-v=all]').click(); ok('也能全部再查', await w(() => $$('.dlg .lzr').length === 9)); for (const n of ['SAIN', 'Demo Tasks']) $('.ck', $$('.dlg .lzr').find(r => txt($('b', r)) === n)).click();
+      ok('只列还缺中文的', names().split(',').sort().join() === `Demo HUD,Raid Timer,${N('SAIN')},Waypoints`); ok('查过的不再勾', /已选 3 个，只发送模组名、作者和公开资料/.test(txt('.dlg .df'))); ok('会上网', /使用 演示模型 mini，会上网搜索/.test(txt('.dlg .db')));
+      inTop('[data-act=lz-sonly][data-v=all]').click(); ok('也能全部再查', await w(() => $$('.dlg .lzr').length === 9)); for (const n of ['SAIN', 'Demo Tasks']) $('.ck', $$('.dlg .lzr').find(r => txt($('b', r)) === N(n))).click();
       inTop('[data-act=lz-sgo]').click(); ok('进行中', await w(() => txt('.dlg h2') === '正在查找' && /正在看/.test(txt('.dlg .lzl')) && /正在查找 \d \/ 5/.test(txt('.head [data-act=lz-find]')))); ok('查完', await w(() => txt('.dlg h2') === '查完了', 15000));
       ok('五种结果', /1 个自带中文，1 个新版才有，1 个有社区汉化，1 个没查到，1 个没查成/.test(txt('.dlg .df')) && txt('.dlg .df')); ok('不写成不支持', !/不支持/.test(txt('.dlg'))); ok('新版才有', /1\.3\.0 起自带中文/.test(row('Waypoints')));
       $('.dlg [data-act=lz-up]').click(); ok('去更新', await w(() => DLG.length === 2 && /更新/.test(txt($('h2', top()))))); closeDlg(); await sleep(250);
       $('.dlg [data-act=lz-link]').click(); ok('去关联', await w(() => DLG.length === 2 && /关联/.test(txt($('h2', top()))))); closeDlg(); await sleep(250);
-      $('.dlg [data-act=lz-imp]').click(); ok('直接导入', await w(() => txt($('h2', top())) === '给 SAIN 导入汉化') && /返回/.test(txt($('.df', top())))); ok('正在看结果时不再推荐去查', !inTop('[data-act=lz-mfind]')); closeDlg(); ok('回到结果', txt($('h2', top())) === '查完了');
+      $('.dlg [data-act=lz-imp]').click(); ok('直接导入', await w(() => txt($('h2', top())) === `给 ${N('SAIN')} 导入汉化`) && /返回/.test(txt($('.df', top())))); ok('正在看结果时不再推荐去查', !inTop('[data-act=lz-mfind]')); closeDlg(); ok('回到结果', txt($('h2', top())) === '查完了');
       await sleep(250); inTop('[data-act=lz-str]').click(); ok('接着翻译没查到的', await w(() => txt($('h2', top())) === '用 AI 翻译模组设置' && $$('.lzr .ck:checked', top()).length === 1)); ok('查过就说查过了', /选中的都查过/.test(txt($('.note', top()))) || !$('.note', top()));
       closeDlg(); await sleep(250); ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
@@ -1113,13 +1241,13 @@
     /* ?nofika */
     lockey: suite(async ok => {
       await locReady(); $('.head [data-act=lz-find]').click(); await w(() => $('.dlg .lzr')); ok('没有 AI 也能查', /没有接入 AI，只按关键词查 Forge 和 GitHub/.test(txt('.dlg .note'))); inTop('[data-act=lz-sgo]').click();
-      ok('查完', await w(() => txt('.dlg h2') === '查完了', 15000)); ok('没查论坛要说明', /没查到Forge 和 GitHub 上没有，论坛没有查/.test(txt($$('.dlg .lzr').find(r => txt($('b', r)) === 'SAIN')))); ok('没有 AI 就没有翻译按钮', !$('.dlg [data-act=lz-str]')); ok('不带模型', calls('mod_loc_find').every(x => x.provider === '' && x.model === '')); closeDlg(); await sleep(250);
+      ok('查完', await w(() => txt('.dlg h2') === '查完了', 15000)); ok('没查论坛要说明', /没查到Forge 和 GitHub 上没有，论坛没有查/.test(txt($$('.dlg .lzr').find(r => txt($('b', r)) === N('SAIN'))))); ok('没有 AI 就没有翻译按钮', !$('.dlg [data-act=lz-str]')); ok('不带模型', calls('mod_loc_find').every(x => x.provider === '' && x.model === '')); closeDlg(); await sleep(250);
       locRow('SAIN').click(); await sleep(200); $('.side [data-act=lz-look]').click(); ok('说明跳过了哪一步', await w(() => /论坛和网页没有联网搜索，跳过/.test(txt('.side .lzs')))); await w(() => !LZ.look);
       window.__pick = 'E:\\Downloads\\SAIN.ZhCN-v3.zip'; $('.side [data-act=lz-imp]').click(); await w(() => DLG.length); inTop('[data-act=lz-mpick]').click(); ok('没有 Fika 就不提房主', await w(() => /独立的汉化插件/.test(txt(top()))) && !/房主/.test(txt(top())));
     }),
     /* ?ai&locmore */
     locown: suite(async ok => {
-      const side = () => txt('#scr-lang .side'), pick = async n => { locRow(n).click(); await w(() => txt('#scr-lang .side h2') === n); };
+      const side = () => txt('#scr-lang .side'), pick = async n => { locRow(n).click(); await w(() => txt('#scr-lang .side h2') === N(n)); };
       await locReady(); ok('列表里的说法', locCell('Demo HUD') === '部分中文' && /3 \/ 6/.test(txt(locRow('Demo HUD'))) && locCell('Demo Tasks') === '自带中文' && /—/.test(txt(locRow('Demo Tasks').children[2])));
       $('[data-act=lz-f][data-v=no]').click(); ok('部分中文算没汉化', await w(() => $$('.lzt .tn').some(x => x.textContent === 'Demo HUD') && !$$('.lzt .tn').some(x => x.textContent === 'Demo Tasks'))); $('[data-act=lz-f][data-v=all]').click(); await w(() => locRow('Demo Tasks'));
       await pick('Demo Tasks'); ok('说明依据', /自带中文模组目录里有中文语言文件.*ch\.json/.test(side()) && /不用再找/.test(side())); $('.side .lzc~[data-act=lz-view]').click(); ok('不让人误以为没中文', await w(() => /中文在模组自己的语言文件里/.test(txt('.dlg .dh')) && $('.dlg .lzg')) && !$('.dlg [data-act=lz-ed]')); closeDlg(); await sleep(250);
@@ -1131,22 +1259,22 @@
     }),
     /* ?ai&locmore */
     locimp: suite(async ok => {
-      const side = () => txt('#scr-lang .side'), pick = async n => { locRow(n).click(); await w(() => txt('#scr-lang .side h2') === n); }, imp = async (n, f, v = '') => { await pick(n); await w(() => !LZ.busy); $('.side [data-act=lz-imp]').click(); await w(() => LZ.M); window.__pick = 'E:\\Downloads\\' + f; $(`[data-act=lz-mpick]${v ? `[data-v=${v}]` : ':not([data-v])'}`, top()).click(); return w(() => LZ.M?.r && !LZ.M.ld); }, put = () => inTop('[data-act=lz-mput]');
+      const side = () => txt('#scr-lang .side'), pick = async n => { locRow(n).click(); await w(() => txt('#scr-lang .side h2') === N(n)); }, imp = async (n, f, v = '') => { await pick(n); await w(() => !LZ.busy); $('.side [data-act=lz-imp]').click(); await w(() => LZ.M); window.__pick = 'E:\\Downloads\\' + f; $(`[data-act=lz-mpick]${v ? `[data-v=${v}]` : ':not([data-v])'}`, top()).click(); return shown(() => LZ.M?.r && !LZ.M.ld); }, put = () => inTop('[data-act=lz-mput]');
       await locReady(); await pick('SAIN'); $('.side [data-act=lz-imp]').click(); await w(() => LZ.M); ok('先说能导入什么', /F12 译文.*独立的汉化插件.*汉化版模组/.test(txt(top())) && inTop('[data-act=lz-mgo]').disabled && !put()); closeDlg(); await sleep(250);
-      ok('认出插件', await imp('SAIN', 'SAIN.ZhCN-v3.zip') && /独立的汉化插件，给 SAIN 用.*SAIN 汉化补丁 3\.0\.0.*4\.1\.0 起，已安装的是 4\.1\.2/.test(txt(top()))); ok('联机提醒', /房主如果限定了模组名单/.test(txt(top()))); ok('会改哪些文件', /新增 SAIN\.ZhCN\.dll.*新增 zh-cn\.tsv/.test(txt(top())));
+      ok('认出插件', await imp('SAIN', 'SAIN.ZhCN-v3.zip') && /独立的汉化插件，给 SAIN .*用.*SAIN 汉化补丁 3\.0\.0.*4\.1\.0 起，已安装的是 4\.1\.2/.test(txt(top()))); ok('联机提醒', /房主如果限定了模组名单/.test(txt(top()))); ok('会改哪些文件', /新增 SAIN\.ZhCN\.dll.*新增 zh-cn\.tsv/.test(txt(top())));
       put().click(); ok('装好', await w(() => /已安装 SAIN 汉化补丁 3\.0\.0，重启游戏后生效/.test(txt('#toasts')) && !DLG.length)); ok('详情里能管理', await w(() => /SAIN 汉化补丁 3\.0\.0按 F6 打开的窗口已经是中文/.test(side()))); ok('不再提示还是英文', !/窗口还是英文/.test(side())); await w(() => !LZ.busy);
       const s = () => $('.side [data-act=lz-plug-sw]'); s().click(); ok('停用', await w(() => /已停用，显示英文/.test(side()) && !LZ.busy && !s().disabled) && calls('mod_loc_patch_toggle')[0].on === false && /窗口还是英文/.test(side())); s().click(); ok('启用', await w(() => /已经是中文/.test(side()) && !LZ.busy && !$('.side [data-act=lz-plug-x]').disabled));
       $('.side [data-act=lz-plug-x]').click(); await w(() => DLG.length); ok('先确认', /卸载 SAIN 汉化补丁.*F12 译文不受影响/.test(txt(top()))); inTop('[data-act=dlg-ok]').click(); ok('卸载', await w(() => /已卸载 SAIN 汉化补丁/.test(txt('#toasts')) && /窗口还是英文/.test(side()))); await w(() => !LZ.busy); $$('#toasts .ta').at(-1).click(); ok('撤销卸载', await w(() => /已经是中文/.test(side())));
       $('[data-act=lz-tab][data-v=his]').click(); ok('记进安装记录', await w(() => /SAIN 汉化补丁 3\.0\.0 独立的汉化插件/.test(txt('#scr-lang tbody')) && /卸载汉化插件/.test(txt('#scr-lang tbody')))); $$('[data-act=lt-undo]').at(-1).click(); ok('撤销前说明', await w(() => /删除这个汉化插件的文件/.test(txt(top())))); inTop('[data-act=dlg-ok]').click(); ok('撤销安装', await w(() => /重启游戏后生效/.test(txt('#toasts')) && $$('#scr-lang tbody tr').at(-1).textContent.includes('已撤销'))); $('[data-act=lz-tab][data-v=mods]').click(); await w(() => locRow('SAIN'));
-      ok('认出译文', await imp('SAIN', 'me.sol.sain_Manual.jsonc', 'language') && /对上 \d+ \/ \d+ 条，另外 2 条文件里没有/.test(txt(top())) && txt($('.lzt3 p', top()))); ok('先看内容', $$('.lzi', top()).length > 10 && /AI 译文会保留/.test(txt(top())) && /游戏开着也能装/.test(txt($('.df', top())))); put().click(); ok('用上社区的', await w(() => /已安装 SAIN 的 F12 译文，游戏里按 F12 查看/.test(txt('#toasts')) && /正在使用社区汉化/.test(side()))); await w(() => !LZ.busy); $$('#toasts .ta').at(-1).click(); ok('撤销', await w(() => !/正在使用社区汉化/.test(side())));
-      ok('替换本体', await imp('SAIN', 'SAIN-4.1.0-汉化版.7z') && /会替换模组本体.*版本对不上汉化版是 4\.1\.0，已安装的是 4\.1\.2/.test(txt(top())) && put().disabled); inTop('[data-change=lz-mok]').click(); ok('勾了才能点', await w(() => !put().disabled)); put().click(); ok('说明会失效', await w(() => /SAIN 更新后会失效/.test(side()) && !$('.side [data-act=lz-plug-sw]'))); await w(() => !LZ.busy);
+      ok('认出译文', await imp('SAIN', 'me.sol.sain_Manual.jsonc', 'language') && /对上 \d+ \/ \d+ 条，另外 2 条文件里没有/.test(txt(top())) && txt($('.lzt3 p', top()))); ok('先看内容', $$('.lzi', top()).length > 10 && /AI 译文会保留/.test(txt(top())) && /游戏开着也能装/.test(txt($('.df', top())))); put().click(); ok('用上社区的', await w(() => /已安装 SAIN .*的 F12 译文，游戏里按 F12 查看/.test(txt('#toasts')) && /正在使用社区汉化/.test(side()))); await w(() => !LZ.busy); $$('#toasts .ta').at(-1).click(); ok('撤销', await w(() => !/正在使用社区汉化/.test(side())));
+      ok('替换本体', await imp('SAIN', 'SAIN-4.1.0-汉化版.7z') && /会替换模组本体.*版本对不上汉化版是 4\.1\.0，已安装的是 4\.1\.2/.test(txt(top())) && put().disabled); inTop('[data-change=lz-mok]').click(); ok('勾了才能点', await w(() => !put().disabled)); put().click(); ok('说明会失效', await w(() => /SAIN .*更新后会失效/.test(side()) && !$('.side [data-act=lz-plug-sw]'))); await w(() => !LZ.busy);
       $('.side [data-act=lz-plug-x]').click(); await w(() => DLG.length); inTop('[data-act=dlg-ok]').click(); ok('换回原版', await w(() => /已换回原版 SAIN/.test(txt('#toasts')) && !/更新后会失效/.test(side()))); await w(() => !LZ.busy); $$('#toasts .ta').at(-1).click(); ok('撤销就是再换上', await w(() => /更新后会失效/.test(side()) && calls('community_redo').length === 1));
       ok('版本一致就不提版本', await imp('SAIN', 'SAIN-4.1.2-汉化版.7z') && !/版本/.test(txt($('.lzc2', top()))) && !$('.note.bad', top())); closeDlg(); await sleep(250);
-      ok('选错模组', await imp('SAIN', 'waypoints-zh.jsonc') && /这是给 Waypoints 的汉化，不是 SAIN 的/.test(txt(top()))); inTop('[data-act=lz-mto]').click(); ok('换到对的模组', await w(() => LZ.M.r.kind === 'text' && !LZ.M.ld && txt($('h2', top())) === '给 Waypoints 导入汉化') && calls('mod_loc_read').at(-1).token); closeDlg(); await sleep(250);
+      ok('选错模组', await imp('SAIN', 'waypoints-zh.jsonc') && /这是给 Waypoints 的汉化，不是 SAIN .*的/.test(txt(top()))); inTop('[data-act=lz-mto]').click(); ok('换到对的模组', await w(() => LZ.M.r.kind === 'text' && !LZ.M.ld && txt($('h2', top())) === '给 Waypoints 导入汉化') && calls('mod_loc_read').at(-1).token); closeDlg(); await sleep(250);
       ok('同一个模组的另一个插件不算选错', await imp('Looting Bots', 'looting-debug.jsonc', 'language') && LZ.M.r.kind === 'text' && LZ.M.r.guid === 'com.lootingbots.debug'); closeDlg(); await sleep(250);
-      ok('认不出', await imp('SAIN', 'readme.zip') && /没有认出汉化内容.*说明\.txt/.test(txt(top())) && !put()); set(inTop('[data-bind="LZ.M.url"]'), 'https://example.com/123.html'); await w(() => !LZ.M.r); inTop('[data-act=lz-mgo]').click(); ok('网页要先下载', await w(() => /这是网页，不是能直接下载的文件example\.com/.test(txt(top())) && inTop('[data-act=ext]')));
-      set(inTop('[data-bind="LZ.M.url"]'), 'E:\\坏的.zip'); await w(() => !LZ.M.r); inTop('[data-act=lz-mgo]').click(); ok('读不出来说明原因', await w(() => /没有读出来压缩包损坏/.test(txt(top())))); closeDlg(); await sleep(250);
-      $('[data-act=lz-tab][data-v=add]').click(); await w(() => $('[data-bind="LT.url"]')); set($('[data-bind="LT.url"]'), 'E:\\Downloads\\SAIN.ZhCN-v3.zip'); await w(() => !$('[data-act=lt-go]').disabled); $('[data-act=lt-go]').click(); ok('添加汉化页也认得', await w(() => /识别为 SAIN 的汉化里面有程序文件/.test(txt('#scr-lang')))); $('[data-act=lt-dll]').click(); ok('走同一个窗口', await w(() => /独立的汉化插件，给 SAIN 用/.test(txt(top())))); put().click(); ok('装好后清空', await w(() => !DLG.length && !LT.url && !/识别为/.test(txt('#scr-lang'))));
+      ok('认不出', await imp('SAIN', 'readme.zip') && /没有认出汉化内容.*说明\.txt/.test(txt(top())) && !put()); set(inTop('[data-bind="LZ.M.url"]'), 'https://example.com/123.html'); await shown(() => !LZ.M.r); inTop('[data-act=lz-mgo]').click(); ok('网页要先下载', await w(() => /这是网页，不是能直接下载的文件example\.com/.test(txt(top())) && inTop('[data-act=ext]')));
+      set(inTop('[data-bind="LZ.M.url"]'), 'E:\\坏的.zip'); await shown(() => !LZ.M.r); inTop('[data-act=lz-mgo]').click(); ok('读不出来说明原因', await w(() => /没有读出来压缩包损坏/.test(txt(top())))); closeDlg(); await sleep(250);
+      $('[data-act=lz-tab][data-v=add]').click(); await w(() => $('[data-bind="LT.url"]')); set($('[data-bind="LT.url"]'), 'E:\\Downloads\\SAIN.ZhCN-v3.zip'); await w(() => !$('[data-act=lt-go]').disabled); $('[data-act=lt-go]').click(); ok('添加汉化页也认得', await w(() => /识别为 SAIN 的汉化里面有程序文件/.test(txt('#scr-lang')))); $('[data-act=lt-dll]').click(); ok('走同一个窗口', await w(() => /独立的汉化插件，给 SAIN .*用/.test(txt(top())))); put().click(); ok('装好后清空', await w(() => !DLG.length && !LT.url && !/识别为/.test(txt('#scr-lang'))));
       ok('没有错误', !LOGS.some(l => l.c === 'err') || LOGS.filter(l => l.c === 'err').map(l => l.m).join());
     }),
     pages: suite(async ok => {
@@ -1174,13 +1302,13 @@
     }),
     /* ?running */
     locrun: suite(async ok => {
-      await locReady(); locRow('SAIN').click(); await sleep(200); const open = async f => { $('.side [data-act=lz-imp]').click(); await w(() => LZ.M); window.__pick = 'E:\\' + f; inTop('[data-act=lz-mpick]').click(); await w(() => LZ.M?.r && !LZ.M.ld); };
-      await open('SAIN.ZhCN-v3.zip'); ok('要先停止', inTop('[data-act=lz-mput]').disabled && /程序正在运行，先停止再装/.test(txt($('.df', top())))); closeDlg(); await sleep(250); await open('sain.jsonc'); ok('译文可以装', !inTop('[data-act=lz-mput]').disabled); inTop('[data-act=lz-mput]').click(); ok('装好', await w(() => /已安装 SAIN 的 F12 译文/.test(txt('#toasts'))));
+      await locReady(); locRow('SAIN').click(); await w(() => txt('#scr-lang .side h2') === N('SAIN')); const open = async f => { $('.side [data-act=lz-imp]').click(); await w(() => LZ.M); window.__pick = 'E:\\' + f; inTop('[data-act=lz-mpick]').click(); await shown(() => LZ.M?.r && !LZ.M.ld); };
+      await open('SAIN.ZhCN-v3.zip'); ok('要先停止', inTop('[data-act=lz-mput]').disabled && /程序正在运行，先停止再装/.test(txt($('.df', top())))); closeDlg(); await sleep(250); await open('sain.jsonc'); ok('译文可以装', !inTop('[data-act=lz-mput]').disabled); inTop('[data-act=lz-mput]').click(); ok('装好', await w(() => /已安装 SAIN .*的 F12 译文/.test(txt('#toasts'))));
     }),
     /* ?ai&locfresh */
     locai: suite(async ok => {
       await locReady(); const it = n => AIT.get(n), j = x => x.list.map(l => [].concat(l).join('=')).join('｜'), fail = async f => { try { await f(); return ''; } catch (e) { return e.message; } };
-      const a = await it('list_mod_translations').run({}); ok('汉化情况', /没装它/.test(a.d.f12_plugin) && a.d.mods.some(m => m.mod === 'SAIN') && a.s + '；' + a.d.f12_plugin);
+      const a = await it('list_mod_translations').run({}); ok('汉化情况', /没装它/.test(a.d.f12_plugin) && a.d.mods.some(m => m.mod === N('SAIN')) && a.s + '；' + a.d.f12_plugin);
       ok('没译文时不能安装', /还没有译文/.test(await fail(() => it('manage_mod_translations').plan({ action: 'install', mods: ['SAIN'] }))));
       const fd = await it('find_mod_chinese').run({ mods: ['Waypoints'] }); ok('查有没有中文', it('find_mod_chinese').level === 'read' && fd.s === '1.3.0 起自带中文' && fd.list.length === 4 && fd.d.searched_web === false && fd.list.join('｜')); const f2 = await it('find_mod_chinese').run({ mods: ['SAIN', 'Waypoints'] }); ok('一次查几个', /2 个模组，1 个有现成的中文/.test(f2.s) && /F6/.test(f2.d.mods[0].still_english) && !DLG.length && !txt('#toasts'));
       ok('没有设置界面的说清楚', await fail(() => it('read_mod_translation').run({ mod: D.unified.find(x => !lzMods('main').some(m => m.it === x)).name })));
@@ -1190,14 +1318,38 @@
       ok('条目写错时提示', /先用 read_mod_translation/.test(await fail(() => it('edit_mod_translation').plan({ mod: 'SAIN', items: [{ key: 'x|y', zh: '1' }] }))));
       const q = { mod: 'SAIN', items: [{ key: c.d.rows[0].key, zh: '手电致盲' }] }, p2 = await it('edit_mod_translation').plan(q); ok('修改前列出', j(p2)); await it('edit_mod_translation').run(q, p2);
       const s = calls('mod_loc_save').at(-1); ok('记成自己改的，说明不变', s.by === 'me' && s.items.length === 1 && s.items[0].z === '手电致盲' && s.items[0].dz === (c.d.rows[0].about_zh || '')); ok('读回来是新的', (await it('read_mod_translation').run({ mod: 'SAIN', query: '手电致盲' })).d.rows[0]?.source);
-      const i = { action: 'install', mods: ['SAIN'] }, p3 = await it('manage_mod_translations').plan(i); ok('安装要确认，说明一起装插件', it('manage_mod_translations').level === 'change' && /F12 中文插件.*github/.test(j(p3)) && j(p3)); const r3 = await it('manage_mod_translations').run(i, p3); ok('装好了', lzState(lzMods('main').find(m => m.name === 'SAIN')).at && r3.list.join());
+      const i = { action: 'install', mods: ['SAIN'] }, p3 = await it('manage_mod_translations').plan(i); ok('安装要确认，说明一起装插件', it('manage_mod_translations').level === 'change' && /F12 中文插件.*github/.test(j(p3)) && j(p3)); const r3 = await it('manage_mod_translations').run(i, p3); ok('装好了', lzState(lzMods('main').find(m => m.name === N('SAIN'))).at && r3.list.join());
       for (const [action, on] of [['disable', false], ['enable', true]]) { const b = { action, mods: ['SAIN'] }; await it('manage_mod_translations').run(b, await it('manage_mod_translations').plan(b)); ok(action, calls('mod_loc_toggle').at(-1).on === on); }
-      const u = { action: 'uninstall', mods: ['SAIN'] }; await it('manage_mod_translations').run(u, await it('manage_mod_translations').plan(u)); ok('卸载', !lzState(lzMods('main').find(m => m.name === 'SAIN')).at); ok('没有弹窗', !DLG.length);
+      const u = { action: 'uninstall', mods: ['SAIN'] }; await it('manage_mod_translations').run(u, await it('manage_mod_translations').plan(u)); ok('卸载', !lzState(lzMods('main').find(m => m.name === N('SAIN'))).at); ok('没有弹窗', !DLG.length);
       ok('再卸载就说没装', /没有装汉化/.test(await fail(() => it('manage_mod_translations').plan(u)))); ok('没有错误', !LOGS.some(l => l.c === 'err') || LOGS.filter(l => l.c === 'err').map(l => l.m).join());
     }),
     locnone: suite(async ok => {
       await w(() => D.state && D.unified.length); go('lang'); ok('空状态', await w(() => /还没有带设置界面的模组/.test(txt('.lzt~.empty'))) && /没有带设置界面的模组/.test(txt('.lzp')));
       $('[data-act=lz-tab][data-v=add]').click(); ok('添加汉化', await w(() => /SPT 官方中文语言库/.test(txt('#scr-lang')) && $('[data-bind="LT.url"]') && $('[data-act=lib-lang]') && $('#ltJsonFile'))); $('[data-act=lt-refs]').click(); ok('去哪里找', await w(() => $$('#scr-lang [data-act=ext]').length === 6)); $('[data-act=lz-tab][data-v=his]').click(); ok('没有记录', await w(() => /还没有安装过汉化/.test(txt('#scr-lang'))));
+    }),
+    core: suite(async ok => {
+      await ready(); go('mods'); await w(() => $$('#scr-mods tbody tr').length > 0);
+      const row = $$('#scr-mods tbody tr').find(r => r.textContent.includes('sptushonka-prepatch'));
+      ok('列表带强制核心标签与被顶替提示', !!row && !!row.querySelector('.utag.core') && /核心/.test(row.querySelector('.utag.core').textContent) && /已被 Chinese PrePatch Fix 替换/.test(row.textContent) && !row.querySelector('.sw'));
+      const helper = $$('#scr-mods tbody tr').find(r => r.textContent.includes('Chinese PrePatch Fix'));
+      ok('替换模组自身正常独立显示且可开关', !!helper && !helper.querySelector('.utag.core') && !!helper.querySelector('.sw'));
+      row.click(); await w(() => $('.side h2')?.textContent === 'sptushonka-prepatch');
+      ok('详情显示核心标签、不可卸载说明与替换卡片', !!$('.side .utag.core') && !$('.side [data-act=mod-rm]') && /SPT 核心组件，不能在这里关闭或卸载/.test(txt('.side')) && /已被「Chinese PrePatch Fix」替换/.test(txt('.side')) && !!$('.side [data-act=core-restore]'));
+      $('.side [data-act=tag-pick]').click(); await w(() => DLG.length);
+      ok('标签弹窗里核心标签锁定不可取消', !!top().querySelector('.pk.sys input[disabled][checked]') && /系统强制，不可更改/.test(txt(top())));
+      const inp = top().querySelector('input.fld'); inp.value = '核心'; inp.dispatchEvent(new Event('input', { bubbles: true })); await sleep(80);
+      ok('不能新建名为核心的自定义标签', !top().querySelector('[data-act=tp-new]'));
+      closeDlg(); await w(() => !DLG.length);
+      helper.click(); await w(() => $('.side h2')?.textContent === 'Chinese PrePatch Fix');
+      ok('替换模组详情列出替换的核心文件', /替换核心/.test(txt('.side')) && /sptushonka-prepatch\.dll/.test(txt('.side')) && !!$('.side [data-act=mod-rm]'));
+      row.click(); await w(() => $('.side h2')?.textContent === 'sptushonka-prepatch');
+      $('.side [data-act=core-restore]').click(); await w(() => DLG.length);
+      ok('恢复原版先确认', /恢复 sptushonka-prepatch 原版核心文件/.test(txt(top())));
+      inTop('[data-act=dlg-ok]').click();
+      ok('恢复后被顶替提示消失但核心标签与保护保留', await w(() => !$('.side [data-act=core-restore]') && !!$('.side .utag.core') && !$('.side [data-act=mod-rm]') && /已恢复 sptushonka-prepatch 原版核心文件/.test(txt('#toasts'))));
+      $('[data-act=mods-sub][data-v=tag]').click(); await w(() => $('.cats'));
+      ok('分类页置顶系统强制核心分类', /核心/.test(txt('.cats')) && /系统强制/.test(txt('#scr-mods .view')) && !$('[data-act=tag-edit]') && !$('[data-act=tag-del]'));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
     }),
   };
   return Object.keys(T).join(' ');

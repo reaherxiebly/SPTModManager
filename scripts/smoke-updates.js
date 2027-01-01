@@ -94,14 +94,21 @@ const MODS = {
   77: { name: 'Demo Mod', versions: [version('2.0.0', '~5.0.0', 9), version('1.1.0', '~4.1.0', 5), version('1.0.0', '~4.1.0', 1)] },
   6: { name: 'Helper Lib', versions: [version('2.0.0', '~4.1.0', 3)] },
   88: { name: 'Other Mod', versions: [version('1.2.0', '~4.1.0', 6), version('1.0.0', '~4.1.0', 2)] },
+  2326: { name: 'Project Fika', versions: [version('3.0.0', '~5.0.0', 9), version('2.4.7', '~4.1.7', 8), version('2.4.6', '~4.1.3', 7)] },
 };
+/** 前置。没有冲突写 false、没有适配的版本写 null，和真的 Forge 一样 */
+const dependency = (id, name, latest) => ({ id, name, latest_compatible_version: latest, conflict: false, dependencies: [] });
 /** GitHub 上的发布：1.1.0 写明适配 4.1，1.2.0 没写 */
 const release = (v, body, day) => ({
   tag_name: 'v' + v, name: '', body, draft: false, prerelease: false, published_at: `2026-10-${String(day).padStart(2, '0')}T00:00:00Z`,
   html_url: `https://github.com/somebody/GhMod/releases/tag/v${v}`,
   assets: [{ name: `GhMod-${v}.zip`, size: 200, digest: '', browser_download_url: `https://github.com/somebody/GhMod/releases/download/v${v}/GhMod-${v}.zip` }],
 });
+/** Fika 的组件：最新的发布只给 SPT 5.0 用。下载地址指向本机，会被管理器拦下，不会真的下载 */
+const part = (tag, file, body, day) => ({ ...release('0', body, day), tag_name: tag, assets: [{ name: file, size: 200, digest: '', browser_download_url: 'https://localhost/' + file }] });
 function github(p) {
+  if (/^\/repos\/project-fika\/fika-plugin\/releases$/i.test(p)) return ['3.0.0', '2.4.7', '2.4.6'].map((v, i) => part('v' + v, `Fika.Release.${v}.zip`, '', 9 - i));
+  if (/^\/repos\/project-fika\/fika-headless\/releases$/i.test(p)) return [part('v2.0.0', 'Fika.Headless.2.0.0.zip', '- Updated to SPT 5.0.0', 9)];
   if (/^\/repos\/somebody\/ghmod\/releases$/i.test(p)) return [release('1.2.0', '- 新功能', 20), release('1.1.0', 'For SPT 4.1', 9), release('1.0.0', 'For SPT 4.1', 1)];
   return /^\/repos\/somebody\/ghmod$/i.test(p) ? { description: '示例项目' } : null;
 }
@@ -112,7 +119,7 @@ function forge(url) {
   if (p.startsWith('/repos/')) return github(p);
   if ((m = /^\/mod\/(\d+)\/versions$/.exec(p))) return list(MODS[m[1]]?.versions || []);
   if ((m = /^\/mod\/(\d+)$/.exec(p))) return MODS[m[1]] ? { success: true, data: card(m[1]) } : null;
-  if (p === '/mods/dependencies') return { success: true, data: { [u.searchParams.get('mods')]: u.searchParams.get('mods') === '77:1.1.0' ? [{ id: 6, name: 'Helper Lib', latest_compatible_version: MODS[6].versions[0] }] : [] } };
+  if (p === '/mods/dependencies') return { success: true, data: { [u.searchParams.get('mods')]: u.searchParams.get('mods') === '77:1.1.0' ? [dependency(6, 'Helper Lib', MODS[6].versions[0]), dependency(9, 'Gone Lib', null)] : [] } };
   if (p === '/mods') {
     const ids = u.searchParams.get('filter[id]'), q = (u.searchParams.get('query') || '').toLowerCase().split(/\s+/)[0];
     return list(Object.keys(MODS).filter(id => ids ? ids.split(',').includes(id) : MODS[id].name.toLowerCase().includes(q)).map(card));
@@ -171,10 +178,23 @@ async function run(js) {
   // 更新，并一起装上缺的前置
   const asked = await js(`(await until(() => $('.ub [data-act=up-one]'))).click(); const b = await until(() => $('.dlg [data-v=with]')); const t = $('.dlg').textContent; b.click(); await until(() => UP.run); await until(() => !UP.run, 30000); return t;`);
   ok('更新前询问缺少的前置', /Helper Lib/.test(asked), asked);
+  ok('能装的前置没有标成冲突，没有适配版本的写明', /一起安装前置（1\/2）/.test(asked) && !/版本冲突/.test(asked) && /Gone Lib.*没有适配版本/.test(asked), asked);
   ok('模组文件换成新版', plugin('Demo.dll').includes('demo 1.1.0'), plugin('Demo.dll'));
   ok('前置已装上', plugin('HelperLib.dll').includes('helper 2.0.0'));
   ok('更新后有安装清单和来源', manifestOf(77)?.forgeVersion === '1.1.0', JSON.stringify(manifestOf(77)));
   ok('前置记着是谁需要的', String(manifestOf(6)?.depFor?.id) === '77', JSON.stringify(manifestOf(6)?.depFor));
+
+  // 兼容性检查拿能用的最新版来比：Demo Mod 最新的 2.0.0 只给 5.0，4.1 能用的是 1.1.0
+  const fit = await js(`const r = (await api('/api/forge/compat-check')).results.find(x => x.forge?.id === 77); return [r.forge.latestVersion, r.forge.constraint, r.forge.level].join();`);
+  ok('兼容性检查列的是能用的最新版，不误报跨系列', fit === '1.1.0,~4.1.0,exact', fit);
+  const by = await js(`await refreshMods(); return D.unified.find(x => /Demo/.test(x.name)).author;`);
+  ok('模组自己没写作者时，用来源上的', by === 'somebody', by);
+
+  // Fika 组件按 SPT 版本选：现在是 4.1.5，最新的发布给 5.0，次新的要 4.1.7
+  const component = id => js(`const j = await post('/api/prep/install-item', { id: '${id}', targets: ['main'], targetDir: '', launch: false, install: true }); let t = ''; const e = await watchJob(j.jobId, x => { t = x; }).then(() => '', e => e.message); return t + ' | ' + e;`);
+  const fitting = await component('fika-plugin'), none = await component('fika-headless');
+  ok('Fika 插件选了适配 4.1.5 的版本，不是最新的', /SPT 4\.1\.5 用的是「Fika 客户端插件」v2\.4\.6/.test(fitting), fitting);
+  ok('没有适配版本的组件不装，并写明原因', /「Fika Headless 插件」还没有适配 SPT 4\.1\.5 的版本/.test(none), none);
 
   // 更新 SPT 前的检查：只看，不动文件
   const before = plugin('Demo.dll') + plugin('HelperLib.dll') + plugin('GhMod.dll');
@@ -260,7 +280,9 @@ async function run(js) {
   ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
   // 存档归属：加上 Fika 端，那边有同一个编号、进度更多的存档，还有 Headless 客户端的
   prepareFika();
-  const who = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
+  const comps = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); const r = await api('/api/prep/catalog'); return { srv: r.items.find(x => x.id === 'fika-server').local, plug: r.items.find(x => x.id === 'fika-plugin').local, gh: r.github };`);
+  ok('联机组件分别说明装在哪一端', comps.srv.headless.on && !comps.srv.main.on && !comps.plug.main.on && !comps.plug.headless.on && comps.gh.checkedAt > 0, JSON.stringify(comps));
+  const who = await js(`await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
     const shown = rows().join('|'), all = await flip(3); await flip(1); return { active: SV.active, roles: SV.list.map(s => [s.end, s.id, s.role, s.summary?.level].join()).sort(), shown, all };`);
   ok('分清正在用的、没在用的和 Headless 的存档', who.active === 'headless' && who.roles.join(' ') === ['headless,' + SAVE + ',user,21', 'headless,' + BOT + ',bot,1', 'main,' + SAVE + ',idle,10', 'main,' + SAVE2 + ',idle,9'].sort().join(' '), JSON.stringify(who));
   ok('默认只列正在用的，展开后都能看到', /Kestrel.*21 级/.test(who.shown) && !/Marlow|只读/.test(who.shown) && /Marlow/.test(who.all) && /只读/.test(who.all), JSON.stringify(who));

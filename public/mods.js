@@ -28,11 +28,16 @@ async function runQueue() {
   } finally { MODQ.running = false; rerender('mods', 'launch'); }
 }
 on('q-cancel', () => { const out = MODQ.ops.filter(o => !o.started); MODQ.ops = MODQ.ops.filter(o => o.started); out.forEach(o => o.drop?.()); rerender('mods', 'launch'); log('已取消排队中的模组操作', 'info'); });
-const pendingOf = (itemId, end) => MODQ.ops.filter(o => o.item === itemId && (!end || o.end === end));
+/** parts 是一次改多个模组的操作（见 plans.js） */
+const pendingOf = (itemId, end) => MODQ.ops.filter(o => o.parts ? o.parts.some(p => p.item === itemId && (!end || p.end === end)) : o.item === itemId && (!end || o.end === end));
 /** 带上排队中的开关目标：界面先显示结果，执行完再以实际文件为准 */
 function partOn(itemId, end, mod) {
   let v = mod.enabled;
-  for (const o of MODQ.ops) if (o.item === itemId && o.end === end && o.to != null && o.keys.includes(mod.component + ':' + mod.key)) v = o.to;
+  const key = mod.component + ':' + mod.key;
+  for (const o of MODQ.ops) {
+    const p = o.parts?.find(x => x.item === itemId && x.end === end && x.key === key);
+    if (p) v = p.to; else if (!o.parts && o.item === itemId && o.end === end && o.to != null && o.keys.includes(key)) v = o.to;
+  }
   return v;
 }
 function endView(it, end) {
@@ -73,10 +78,11 @@ on('part-sw', el => {
 /** 列出冲突文件和所属模组：返回 'overwrite' | 'skip'，取消返回 null */
 function askConflicts(groups) {
   const MAX = 30, n = groups.reduce((s, g) => s + g.files.length, 0);
-  const html = `<p>这次安装会改掉其他模组的 <span class="num">${n}</span> 个文件。现在还没有改动任何文件。</p>
+  const hasCore = groups.some(g => g.isCore);
+  const html = `<p>这次安装会改掉${hasCore ? ' SPT 核心组件或其他模组的 ' : '其他模组的 '}<span class="num">${n}</span> 个文件。现在还没有改动任何文件。</p>
     <ul class="pan mini" style="max-height:min(340px,42vh)">${groups.map(g => `<li><div style="min-width:0"><b>${esc(g.modName)}</b> <span class="dim">装到${esc(g.projectName || sideLabel(g.project))}，和「${esc(g.owner)}」冲突，<span class="num">${g.files.length}</span> 个文件</span>${g.files.slice(0, MAX).map(f => `<div class="mono wrap" style="font-size:12px">${esc(f)}</div>`).join('')}${g.files.length > MAX ? `<div class="dim">还有 ${g.files.length - MAX} 个</div>` : ''}</div></li>`).join('')}</ul>
-    <p class="dim" style="font-size:12.5px">覆盖：换成这次安装的版本，原来的模组可能受影响。<br>跳过：保留原来的文件，只装其余部分，新模组可能不完整。</p>`;
-  return choose({ title: '和其他模组的文件冲突', html, cls: '', buttons: [{ v: 'skip', t: '跳过这些文件' }, { v: 'overwrite', t: '全部覆盖' }] });
+    <p class="dim" style="font-size:12.5px">${hasCore ? '覆盖（按模组替换处理）：自动备份原版核心文件后再替换；「核心」标签和防删除保护保持不变，列表会显示替换模组，卸载或点击「恢复原版」即可还原。' : '覆盖：换成这次安装的版本，原来的模组可能受影响。'}<br>跳过：保留原来的文件，只装其余部分，新模组可能不完整。</p>`;
+  return choose({ title: hasCore ? '将替换核心组件或冲突文件' : '和其他模组的文件冲突', html, cls: '', buttons: [{ v: 'skip', t: '跳过这些文件' }, { v: 'overwrite', t: hasCore ? '按模组替换覆盖' : '全部覆盖' }] });
 }
 /** 提交安装；有冲突时问用户，选好后带着选择再提交一次。用户取消时结果带 cancelled */
 async function installAsking(url, body) {
@@ -179,6 +185,7 @@ on('rm-go', async () => {
       else log(`已卸载 [${sideLabel(r.end)} · ${PART[r.mod.component] || r.mod.component}] ${r.mod.key}${res.removed ? `（删除 ${res.removed.length} 项）` : ''}`, 'ok');
       if (res.skippedShared?.length) log(`${res.skippedShared.length} 个文件在链接的共享目录里，为了不影响另一端已保留：${res.skippedShared.slice(0, 5).join('、')}${res.skippedShared.length > 5 ? ' 等' : ''}`, 'warn');
       if (res.keptForOthers?.length) log(`${res.keptForOthers.length} 个文件其他模组也在用，已保留：${res.keptForOthers.slice(0, 5).join('、')}${res.keptForOthers.length > 5 ? ' 等' : ''}`, 'info');
+      if (res.restoredCore?.length) log(`已自动恢复 ${res.restoredCore.length} 个被替换的 SPT 核心文件：${res.restoredCore.join('、')}`, 'ok');
     } catch (e) { log(`卸载 ${r.mod.key} 失败：${e.message}`, 'err'); }
   }
   R0.busy = false;
@@ -195,7 +202,7 @@ on('mod-rm', el => { const it = D.unified.find(x => x.id === el.dataset.id); if 
 // ---------------- 已安装 ----------------
 function modRows() {
   const q = MU.q.trim().toLowerCase();
-  const hit = it => !q || [it.name, it.rawName, it.author, it.archive?.name, ...tagsOf(it).map(x => x.name), ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.key, m.archive, m.name]))].some(x => x && String(x).toLowerCase().includes(q));
+  const hit = it => !q || [it.name, it.rawName, it.author, it.archive?.name, it.core ? '核心' : '', ...replacedInfo(it).names, ...tagsOf(it).map(x => x.name), ...SLOTS.flatMap(s => it.slots[s].installed.flatMap(m => [m.key, m.archive, m.name]))].some(x => x && String(x).toLowerCase().includes(q));
   const ins = D.unified.filter(it => it.anyInstalled && ENDS().some(e => endParts(it, e).length));
   const dl = D.unified.filter(it => !it.anyInstalled && it.archive && !it.archive.error && ENDS().some(e => ['server', 'client'].some(s => it.slots[`${e}-${s}`].installable)));
   const anyOn = it => ENDS().some(e => { const s = endState(it, e); return s === 'true' || s === 'mixed'; });
@@ -205,8 +212,18 @@ function modRows() {
   const pool = sets[MU.f].filter(hit), list = pool.filter(fits);
   return { list, hid: pool.length - list.length, n: Object.fromEntries(Object.entries(sets).map(([k, v]) => [k, v.filter(hit).filter(fits).length])) };
 }
-const compText = it => { const s = ['server', 'client'].filter(side => ENDS().some(e => it.slots[`${e}-${side}`].installed.length) || (it.archive?.analyzed && (side === 'server' ? it.archive.analysis.serverKeys.length : it.archive.analysis.clientKeys.length + it.archive.analysis.patcherKeys.length))); return s.length === 2 ? '服务端 + 客户端' : s.length ? PART[s[0]] : '—'; };
+const compText = it => {
+  const s = ['server', 'client'].filter(side => ENDS().some(e => it.slots[`${e}-${side}`].installed.length) || (it.archive?.analyzed && (side === 'server' ? it.archive.analysis.serverKeys.length : it.archive.analysis.clientKeys.length + it.archive.analysis.patcherKeys.length)));
+  if (s.length === 2) return '服务端 + 客户端';
+  if (!s.length) return '—';
+  if (s[0] === 'client') {
+    const installed = ENDS().flatMap(e => it.slots[`${e}-client`].installed);
+    if (installed.length && installed.every(m => m.component === 'patcher')) return PART.patcher;
+  }
+  return PART[s[0]];
+};
 function endCell(it, end) {
+  if (it.core && endParts(it, end).length) return `<span class="lk dim" title="SPT 核心组件，不能关闭或卸载">${ic('lock')}核心</span>`;
   if (it.protected && endParts(it, end).length) return `<span class="lk dim" title="联机必需，不能单独关闭">${ic('lock')}必需</span>`;
   const pend = pendingOf(it.id, end);
   const st = endView(it, end);
@@ -242,15 +259,15 @@ function renderInst() {
     const lv = itemLevel(it), c = modCompatOf(it);
     const nv = it.links.map(l => news.get(String(l.id))).find(Boolean);
     const cls = [it.id === MU.sel && 'cur', it.id === MU.gone && 'fx-gone', it.id === MU.fresh && 'fx-new'].filter(Boolean).join(' ');
-    return `<tr class="${cls}" data-key="${esc(it.id)}" data-act="mod-sel" data-id="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" title="${esc(it.name)}" data-act="mod-sel" data-id="${esc(it.id)}">${esc(it.name)}</button><span class="num">${esc(it.version)}</span>${nv ? `<span class="num upd" title="可更新到 ${esc(nv)}">→ ${esc(nv)}</span>` : ''}${tagChips(it)}</span></th><td class="dim w"${it.author ? ` title="${esc(it.author)}"` : ''}>${esc(it.author || '来源未知')}</td><td>${compText(it)}</td><td>${compatCell(c, lv, it.compatLabel || '未标注')}</td>${ENDS().map(e => `<td class="c${e === 'headless' ? ' fk' : ''}">${endCell(it, e)}</td>`).join('')}</tr>`;
+    return `<tr class="${cls}" data-key="${esc(it.id)}" data-act="mod-sel" data-id="${esc(it.id)}">${modTick(it)}<th scope="row"><span class="nm"><button type="button" class="tn" title="${esc(it.name)}" data-act="mod-sel" data-id="${esc(it.id)}">${esc(it.name)}</button>${it.core ? coreTagChip() : ''}<span class="num">${esc(it.version)}</span>${nv ? `<span class="num upd" title="可更新到 ${esc(nv)}">→ ${esc(nv)}</span>` : ''}${tagChips(it)}</span>${replaceSub(it)}</th><td class="dim w"${it.author ? ` title="${esc(it.author)}"` : ''}>${esc(it.author || '来源未知')}</td><td>${compText(it)}</td><td>${compatCell(c, lv, it.core && !c ? '随 SPT' : (it.compatLabel || '未标注'))}</td>${ENDS().map(e => `<td class="c${e === 'headless' ? ' fk' : ''}">${endCell(it, e)}</td>`).join('')}</tr>`;
   }).join('');
   const segF = seg([['all', '全部', n.all], ['on', '已启用', n.on], ['off', '已关闭', n.off], ['bad', '需处理', n.bad, `<span class="warn" style="display:inline-flex">${ic('warn', 'width:14px;height:14px')}</span>`], ['up', '可更新', n.up], ['no', '未安装', n.no]], MU.f, 'mf', '', D.unified.length);
   return `<div class="split"><div class="view">
   ${running ? `<div class="note" style="margin-bottom:14px">${ic('lock')}<div><b>游戏或服务端正在运行</b><p>改动要重启后才生效，正在使用的文件可能改不了。</p></div><button type="button" class="btn sm" data-act="stop-all">停止全部</button></div>` : ''}
   <div class="row mf" style="margin-bottom:14px">${srch('MU.q', '搜索模组、作者或标签', '搜索模组', MU.q)}${sel('MU.mc', [['cur', '适用于当前版本'], ['all', '全部版本'], ['near', '同系列其它补丁'], ['bad', '跨系列，不适配']], MU.mc, '按适配版本筛选')}${segF}</div>
-  <div class="pan tw" data-blend="list"><table class="t fx mods pick"><thead><tr><th scope="col" class="w-n">模组</th><th scope="col" class="w w-a">作者</th><th scope="col" class="w-k">组件</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(noneT)}</b>${canReset ? '<button type="button" class="btn sm" data-act="mod-reset">清除筛选</button>' : MU.f === 'all' && !hasMain() ? '<button type="button" class="btn sm pri" data-act="go" data-go="setup">先安装 SPT</button>' : '<button type="button" class="btn sm" data-act="mods-sub" data-v="arc">添加模组</button>'}</div>`}</div>
+  <div class="pan tw" data-blend="list"><table class="t fx mods pick mck"><thead><tr><th scope="col" class="w-ck">${modTickAll(list)}</th><th scope="col" class="w-n">模组</th><th scope="col" class="w w-a">作者</th><th scope="col" class="w-k">组件</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}</tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(noneT)}</b>${canReset ? '<button type="button" class="btn sm" data-act="mod-reset">清除筛选</button>' : MU.f === 'all' && !hasMain() ? '<button type="button" class="btn sm pri" data-act="go" data-go="setup">先安装 SPT</button>' : '<button type="button" class="btn sm" data-act="mods-sub" data-v="arc">添加模组</button>'}</div>`}</div>
   <div class="row" style="margin-top:12px;min-height:28px">${op ? `<span class="spin dim"></span><span>${esc(op.text)}</span>${MODQ.ops.length > 1 ? `<span class="dim">另有 ${MODQ.ops.length - 1} 项在排队</span><button type="button" class="btn gho sm" data-act="q-cancel">取消排队</button>` : ''}` : ''}${!op && MODS_UI.analyzing ? `<span class="spin dim"></span><span class="dim">正在分析 ${esc(MODS_UI.analyzing)}</span>` : ''}${hid ? `<span class="dim">有 <span class="num">${hid}</span> 个模组不适配当前版本，没有列出。</span><button type="button" class="lnk" data-act="mc-all">显示全部版本</button>` : ''}</div>
-  </div><aside class="side" data-blend="side" aria-label="模组详情">${detailPanel(D.unified.find(x => x.id === MU.sel))}</aside></div>`;
+  ${batchBar(list)}</div><aside class="side" data-blend="side" aria-label="模组详情">${detailPanel(D.unified.find(x => x.id === MU.sel))}</aside></div>`;
 }
 function detailPanel(it) {
   if (!it) return '<div class="side-in"><p class="dim">选中一个模组查看详情。</p></div>';
@@ -267,7 +284,7 @@ function detailPanel(it) {
   const cell = (r, end) => {
     const m = r.ends[end];
     if (!m) return '<span class="dim">—</span>';
-    if (m.protected) return `<span class="dim lk" title="联机必需">${ic('lock')}</span>`;
+    if (m.protected) return `<span class="dim lk" title="${m.core ? 'SPT 核心组件，不能关闭或卸载' : '联机必需'}">${ic('lock')}</span>`;
     const pend = pendingOf(it.id, end).length, on = partOn(it.id, end, m);
     return sw(String(on), 'part-sw', `${sideLabel(end)}启用 ${it.name} ${PART[m.component]}`, ` data-id="${esc(it.id)}" data-end="${end}" data-key="${esc(m.key)}" data-comp="${esc(m.component)}"`, { wait: pend, dis: pend, title: pend ? '正在处理，完成前不能再改' : `${F ? sideLabel(end) + '的' : ''}${PART[m.component]}${m.enabled ? '已启用，点一下关闭' : '已关闭，点一下开启'}` });
   };
@@ -275,28 +292,56 @@ function detailPanel(it) {
   const managed = parts.find(m => m.managed);
   const ed = MU.ed && MU.ed.id === it.id ? MU.ed : null;
   const verT = c ? compatShort(c).t : '';
-  const compatDd = !c ? `<span class="dim">${esc(it.compatLabel || '没有标注')}</span>`
+  const compatDd = !c ? `<span class="dim">${esc(it.core ? '随 SPT 版本' : (it.compatLabel || '没有标注'))}</span>`
     : lv === 'other' ? `<span class="warn">只适配 SPT <span class="num">${esc(verT)}</span></span>，和当前的 <span class="num">${esc(targetVer(ENDS().find(e => endParts(it, e).length) || 'main'))}</span> 不是同一系列`
     : lv === 'series' ? `SPT <span class="num">${esc(verT)}</span>，和当前的 <span class="num">${esc(targetVer('main'))}</span> 同系列，通常可用` : `SPT <span class="num">${esc(verT)}</span>`;
   const editor = ed ? `<div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:6px"><input type="text" class="fld num" style="width:72px" aria-label="最低版本" data-bind="MU.ed.min" value="${esc(ed.min)}" placeholder="4.1.0" data-af><span class="dim">到</span><input type="text" class="fld num" style="width:72px" aria-label="最高版本" data-bind="MU.ed.max" value="${esc(ed.max)}" placeholder="4.1.5" data-enter="ed-save"></div><div class="row" style="gap:4px;margin-top:8px"><button type="button" class="btn sm pri" data-act="ed-save"${attr('disabled', ed.busy)}>保存</button><button type="button" class="btn sm gho" data-act="ed-no">取消</button><span class="dim" style="font-size:12px">都留空就是清除</span></div>` : '';
   const keys = [...new Set(parts.map(m => (m.component === 'server' ? `${detected('main')?.serverBase || 'SPT_Runtime'}\\user\\mods\\` : m.component === 'patcher' ? 'BepInEx\\patchers\\' : 'BepInEx\\plugins\\') + m.key))];
   const canInst = ENDS().filter(e => !endParts(it, e).length && ['server', 'client'].some(s => it.slots[`${e}-${s}`].installable));
   const instEnds = canInst.filter(e => !(it.risky && (e === 'headless' || (srvOnly() && hasHl()))));
+  const rep = it.core ? replacedInfo(it) : { items: [], names: [], files: [], targets: [] };
+  const running = typeof anyRunning === 'function' && anyRunning();
+  const repCard = rep.names.length ? `<div class="ub q core-rep"><div><b>已被「${esc(rep.names.join('、'))}」替换</b><small>核心标签与防删除保护保持不变，原版文件已备份：<span class="mono wrap">${esc(rep.files.join('、'))}</span></small></div>${rep.targets.length ? `<div class="row" style="gap:8px"><button type="button" class="btn sm" data-act="core-restore" data-id="${esc(it.id)}"${attr('disabled', running)}${running ? ' title="请先停止游戏和服务端再恢复"' : ''}>恢复原版</button></div>` : ''}</div>` : '';
   return `<div class="side-in" data-key="${esc(it.id)}">
   <div><div class="nm"><h2>${esc(it.name)}</h2><span class="num" style="font-size:15px">${esc(it.version)}</span><button type="button" class="icb bare" data-act="nm-one" data-id="${esc(it.id)}" aria-label="改名" title="改名">${ic('pen')}</button></div><p class="dim">${esc(it.author || '作者未知')}</p>${it.name !== it.rawName ? `<p class="dim">原名 ${esc(it.rawName)}</p>` : ''}${tagLine(it)}</div>${introBlock(it)}
   ${it.risky && (F || (srvOnly() && hasHl())) ? `<div class="note">${ic('warn')}<div><p>画质或性能类模组，不建议装到运行 Headless 的${F ? ' Fika 端' : '服务器'}。</p></div></div>` : ''}
+  ${repCard}${lostBlock(it.forgeId)}
   ${updateBlock(it)}
   ${rows.length ? `<div><p class="dim" style="margin-bottom:8px">按组件开关</p><table class="t mx"><thead><tr><th scope="col" style="width:40%"><br></th><th scope="col" class="c" style="width:30%">${sideLabel('main')}</th>${F ? '<th scope="col" class="c" style="width:30%">Fika 端</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><th scope="row">${esc(PART[r.comp] || r.comp)}${multi ? `<small class="mono dim" style="display:block;font-weight:400">${esc(r.key)}</small>` : ''}</th><td class="c">${cell(r, 'main')}</td>${F ? `<td class="c">${cell(r, 'headless')}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
   <dl class="dl"><dt>适配</dt><dd>${ed ? editor : compatDd + (managed && !ed ? ` <button type="button" class="lnk" data-act="ed-open" data-id="${esc(it.id)}">修改</button>` : '')}</dd>
-  ${it.anyInstalled ? `<dt>安装</dt><dd class="num">${it.installedAt ? esc(fmtDate(it.installedAt)) : '<span class="dim">不是用管理器安装的</span>'}</dd>` : ''}
-  <dt>来源</dt><dd class="mono">${esc(it.archive?.name || parts.find(m => m.archive)?.archive || '压缩包已不在目录里')}</dd>
+  ${it.anyInstalled ? `<dt>安装</dt><dd class="num">${it.installedAt ? esc(fmtDate(it.installedAt)) : `<span class="dim">${it.core ? '随 SPT 安装' : '不是用管理器安装的'}</span>`}</dd>` : ''}
+  <dt>来源</dt><dd class="mono">${esc(it.archive?.name || parts.find(m => m.archive)?.archive || (it.core ? 'SPT 内置组件' : '压缩包已不在目录里'))}</dd>
   ${linkRows(it)}${lzRow(it)}
+  ${!it.core && it.replacesCore?.length ? `<dt>替换核心</dt><dd><div class="mono wrap">${it.replacesCore.map(x => `<div>${esc(x)}</div>`).join('')}</div><span class="dim">卸载本模组时会自动恢复原版核心文件</span></dd>` : ''}
   ${keys.length ? `<dt>位置</dt><dd class="mono">${keys.map(x => `<div>${esc(x)}</div>`).join('')}</dd>` : ''}</dl>
   <div class="row" style="gap:8px">${canInst.length ? `<button type="button" class="btn pri" data-act="mod-inst-both" data-id="${esc(it.id)}" data-ends="${(instEnds.length ? instEnds : canInst).join(',')}">${(instEnds.length ? instEnds : canInst).length === 2 ? '安装到两端' : toEnd((instEnds.length ? instEnds : canInst)[0])}</button>` : ''}${it.forgeId && it.anyInstalled && !it.protected ? `<button type="button" class="btn" data-act="mod-ver" data-id="${esc(it.id)}">更换版本</button>` : ''}${it.forgeId ? `<button type="button" class="btn" data-act="forge-web" data-fid="${esc(it.forgeId)}">Forge 页面${ic('ext', 'width:13px;height:13px')}</button>` : ''}${it.link && isGh(it.link.id) ? `${it.protected ? '' : `<button type="button" class="btn" data-act="mod-ver" data-id="${esc(it.id)}">更换版本</button>`}<button type="button" class="btn" data-act="gh-web" data-repo="${esc(it.link.name)}">GitHub 页面${ic('ext', 'width:13px;height:13px')}</button>` : ''}</div>
-  ${it.anyInstalled && !it.protected ? `<button type="button" class="btn del" style="margin:auto 0 0 -13px;align-self:flex-start" data-act="mod-rm" data-id="${esc(it.id)}">卸载…</button>` : it.protected ? '<p class="dim" style="margin-top:auto">联机必需的组件，在「联机」页更新。</p>' : ''}
+  ${it.anyInstalled && !it.protected ? `<button type="button" class="btn del" style="margin:auto 0 0 -13px;align-self:flex-start" data-act="mod-rm" data-id="${esc(it.id)}">卸载…</button>` : it.core ? '<p class="dim" style="margin-top:auto">SPT 核心组件，不能在这里关闭或卸载。</p>' : it.protected ? '<p class="dim" style="margin-top:auto">联机必需的组件，在「联机」页更新。</p>' : ''}
   </div>`;
 }
-on('mod-sel', (el, e) => { if (e.target.closest('.sw,.btn')) return; if (MU.sel !== el.dataset.id) { MU.sel = el.dataset.id; MU.ed = null; soft('side', 0, 'side'); rerender('mods'); } });
+on('core-restore', async el => {
+  const it = D.unified.find(x => x.id === el.dataset.id); if (!it || !it.core) return;
+  const rep = replacedInfo(it); if (!rep.targets.length) return;
+  const ok = await ask({
+    title: `恢复 ${it.name} 原版核心文件？`,
+    text: `将用安装替换前自动备份的原版核心文件还原，清除「${rep.names.join('、')}」对该核心文件的替换。`,
+    list: rep.items.map(r => `${r.rel}（${hasFika() ? sideLabel(r.end) + ' · ' : ''}原由 ${r.modName} 替换）`),
+    ok: '恢复原版',
+  });
+  if (!ok) return;
+  let done = 0;
+  for (const t of rep.targets) {
+    try {
+      const r = await post('/api/mods/restore-core', { project: t.end, component: t.component, key: t.key });
+      done++;
+      log(`已恢复 [${sideLabel(t.end)}] ${t.key} 原版核心文件（${(r.restored || []).join('、')}）`, 'ok');
+    } catch (e) {
+      log(`恢复 [${sideLabel(t.end)}] ${t.key} 失败：${e.message}`, 'err');
+    }
+  }
+  await refreshMods();
+  if (done) toast(`已恢复 ${it.name} 原版核心文件`, { k: 'ok' });
+});
+on('mod-sel', (el, e) => { if (e.target.closest('.sw,.btn,.w-ck')) return; if (MU.sel !== el.dataset.id) { MU.sel = el.dataset.id; MU.ed = null; soft('side', 0, 'side'); rerender('mods'); } });
 on('mf', el => { MU.f = el.dataset.v; soft('list'); rerender('mods'); });
 ACT['MU.mc'] = () => { soft('list'); rerender('mods'); };
 ACT['MU.q'] = () => rerender('mods');
@@ -337,7 +382,7 @@ on('mods-export', async () => {
   try { const r = await post('/api/mods/export', { project }); if (r.path) { log(`已导出 ${r.count} 个模组的清单：${r.path}`, 'ok'); toast(`已导出 ${r.count} 个模组的清单`); } }
   catch (e) { log('导出模组清单失败：' + e.message, 'err'); }
 });
-const SUBS = ['inst', 'tag', 'arc', 'his'];
+const SUBS = ['inst', 'tag', 'arc', 'his', 'plan'];
 on('mods-sub', el => { const v = el.dataset.v; if (v !== MU.sub) soft('tab', SUBS.indexOf(v) - SUBS.indexOf(MU.sub)); MU.sub = v; rerender('mods'); if (MU.sub === 'arc') autoAnalyzeAll(); if (el.dataset.focus) setTimeout(() => $('#arcUrl')?.focus(), 80); });
 
 // ---------------- 兼容性检查（对照 Forge） ----------------
@@ -354,9 +399,9 @@ on('mods-check', () => {
             const f = x.forge, lv = lvOf(x);
             const fit = !f ? '<span class="dim">没有匹配到</span>' : lv === 'exact' ? `<span class="good">${ic('chk')}适配</span>` : lv === 'series' ? '<span>同系列，通常可用</span>' : lv === 'other' ? `<span class="flag">${ic('warn')}跨系列</span>` : '<span class="dim">未知</span>';
             const fika = !f ? '' : f.latestFika === 'compatible' ? '<span class="ok">兼容</span>' : f.latestFika === 'incompatible' ? '<span class="bad">不兼容</span>' : '<span class="dim">未标注</span>';
-            return `<tr>${hasFika() ? `<td>${sideLabel(x.end)}</td>` : ''}<td><b>${esc(x.name)}</b><small class="mono dim" style="display:block">${esc(PART[x.component] || x.component)} · ${esc(x.key)}</small></td><td>${f ? `${esc(f.name)}${f.confidence === 'partial' ? ' <span class="tag warn">模糊匹配，请核对</span>' : ''}` : ''}</td><td class="num">${f ? 'v' + esc(f.latestVersion || '?') : ''}${f?.constraint ? `<small class="dim" style="display:block">SPT ${esc(f.constraint)}</small>` : ''}</td><td>${fit}</td><td>${fika}</td></tr>`;
+            return `<tr>${hasFika() ? `<td>${sideLabel(x.end)}</td>` : ''}<td class="wrap"><b>${esc(x.name)}</b><small class="mono dim" style="display:block">${esc(PART[x.component] || x.component)} · ${esc(x.key)}</small></td><td class="wrap">${f ? `${esc(f.name)}${f.confidence === 'partial' ? ' <span class="tag warn">模糊匹配，请核对</span>' : ''}` : ''}</td><td class="num">${f ? 'v' + esc(f.latestVersion || '?') : ''}${f?.constraint ? `<small class="dim" style="display:block">SPT ${esc(f.constraint)}</small>` : ''}</td><td>${fit}</td><td>${fika}</td></tr>`;
           }).join('') || '<tr><td colspan="6" class="dim">没有需要注意的模组</td></tr>'}</tbody></table></div>`;
-      return `${dlgHead('兼容性检查', '对照 Forge 上的最新版本，检查已安装的模组是否适配当前 SPT 和 Fika')}<div class="db">${C.res ? `<label class="lbl">${tick(!!C.only, 'chk-only', '', '只看需要注意的')}只看需要注意的</label>` : ''}${body}</div><footer class="df"><span class="end"><button type="button" class="btn" data-act="mods-check-again"${attr('disabled', C.busy)}>重新检查</button><button type="button" class="btn pri" data-act="dlg-x" data-af>关闭</button></span></footer>`;
+      return `${dlgHead('兼容性检查', '对照 Forge 上的版本，检查已安装的模组是否适配当前 SPT 和 Fika')}<div class="db">${C.res ? `<label class="lbl">${tick(!!C.only, 'chk-only', '', '只看需要注意的')}只看需要注意的</label>` : ''}${body}</div><footer class="df"><span class="end"><button type="button" class="btn" data-act="mods-check-again"${attr('disabled', C.busy)}>重新检查</button><button type="button" class="btn pri" data-act="dlg-x" data-af>关闭</button></span></footer>`;
     },
   });
   d.C = C;
@@ -367,7 +412,7 @@ on('mods-check', () => {
       C.res = r.results || [];
       const lv = x => x.forge.level || (x.forge.fits === true ? 'exact' : x.forge.fits === false ? 'other' : null);
       const matched = C.res.filter(x => x.forge).length, bad = C.res.filter(x => x.forge && lv(x) === 'other').length, near = C.res.filter(x => x.forge && lv(x) === 'series').length;
-      log(`兼容性检查完成：${C.res.length} 个模组，匹配到 Forge 的 ${matched} 个，其中 ${bad} 个最新版与当前 SPT 跨系列${near ? `、${near} 个为同系列其它补丁版本（通常可用）` : ''}`, bad ? 'warn' : 'ok');
+      log(`兼容性检查完成：${C.res.length} 个模组，匹配到 Forge 的 ${matched} 个，其中 ${bad} 个没有适配当前 SPT 系列的版本${near ? `、${near} 个为同系列其它补丁版本（通常可用）` : ''}`, bad ? 'warn' : 'ok');
     } catch (e) { C.err = e.message; log('兼容性检查失败：' + e.message, 'err', { quiet: true }); }
     C.busy = false; drawDlg(d);
   };
@@ -530,17 +575,17 @@ async function planArchiveDeps(names) {
   return plan;
 }
 async function installDepsSequential(items, targets) {
-  const failed = [];
+  const failed = [], lose = (dep, parent, error) => { failed.push(dep); noteLost(parent, [{ ...dep, error }], [], targets); };
   for (const { dep, parent } of items) {
-    if (!dep.downloadable || dep.conflict) { failed.push(dep); log(`前置 ${dep.name}：${dep.conflict ? '版本约束冲突' : '没有适配当前 SPT 版本的发布'}，请手动安装`, 'warn'); continue; }
+    if (!dep.downloadable || dep.conflict) { lose(dep, parent, dep.conflict ? '版本约束冲突' : '没有适配当前 SPT 版本的发布'); log(`前置 ${dep.name}：${dep.conflict ? '版本约束冲突' : '没有适配当前 SPT 版本的发布'}，请手动安装`, 'warn'); continue; }
     log(`正在安装前置 ${dep.name} v${dep.version}（${parent.name} 需要）…`);
     watchDownloads();
     try {
       const r = await installAsking('/api/forge/install', { id: dep.id, version: dep.version, targets, depFor: parent, confirmExisting: true });
-      if (r.cancelled) { failed.push(dep); log(`已取消安装前置 ${dep.name}`, 'warn'); }
-      else if (r.ok) log(`前置 ${dep.name} v${r.version} 安装完成 → ${installedText(r.installed)}`, 'ok');
-      else { failed.push(dep); log(`前置 ${dep.name}：${r.compatMismatch ? '版本不兼容（' + r.modCompat + '）' : (r.error || '安装失败')}`, 'warn'); }
-    } catch (e) { failed.push(dep); log(`前置 ${dep.name} 安装失败：${e.message}`, 'err'); }
+      if (r.cancelled) { lose(dep, parent, '安装时取消了'); log(`已取消安装前置 ${dep.name}`, 'warn'); }
+      else if (r.ok) { noteLost(parent, [], [dep], targets); log(`前置 ${dep.name} v${r.version} 安装完成 → ${installedText(r.installed)}`, 'ok'); }
+      else { const why = r.compatMismatch ? '版本不兼容（' + r.modCompat + '）' : (r.error || '安装失败'); lose(dep, parent, why); log(`前置 ${dep.name}：${why}`, 'warn'); }
+    } catch (e) { lose(dep, parent, e.message); log(`前置 ${dep.name} 安装失败：${e.message}`, 'err', { quiet: !!LOST.busy }); } // 点「重试」时，做完会统一提示一次
   }
   return failed;
 }
@@ -760,12 +805,12 @@ R.mods = function renderMods() {
   const end = MU.sub === 'inst' ? `<div class="end">${updateButton()}<button type="button" class="icb bare" data-act="mods-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button>${aiReady() && nIns ? `<button type="button" class="btn gho" data-act="nm-mod" aria-label="AI 命名模组" title="给已安装的模组起便于辨认的名称">${ic('spark')}<span>AI 命名…</span></button>` : ''}<button type="button" class="btn gho" data-act="mods-export">导出清单</button><button type="button" class="btn gho" data-act="mods-check">检查兼容性</button><button type="button" class="btn pri" data-act="mods-sub" data-v="arc" data-focus="1">${ic('plus')}添加模组</button></div>`
     : MU.sub === 'arc' ? `<div class="end">${aiReady() && D.archives.length ? `<button type="button" class="btn" data-act="nm-arc" aria-label="AI 命名压缩包" title="给压缩包起便于辨认的文件名">${ic('spark')}AI 命名…</button>` : ''}<button type="button" class="btn" data-act="go" data-go="lib">去模组库找</button></div>` : '';
   const body = !hasMain() && MU.sub !== 'arc' ? `<div class="view"><div class="empty" style="padding-top:110px"><b>还没有设置主端</b><p>设置好装有 SPT 的游戏目录后，这里会列出两端的模组。</p><button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button></div></div>`
-    : MU.sub === 'inst' ? renderInst() : MU.sub === 'tag' ? renderTags() : MU.sub === 'arc' ? renderArc() : renderHis();
+    : MU.sub === 'inst' ? renderInst() : MU.sub === 'tag' ? renderTags() : MU.sub === 'arc' ? renderArc() : MU.sub === 'plan' ? renderPlans() : renderHis();
   // 换页签时整块换新，不复用上一页的控件，否则选中条、搜索框会从上一页的位置「飞」过来；各页的滚动位置分别记住
   const was = el.dataset.sub, swap = was && was !== MU.sub;
   if (swap) { MU.top[was] = $('.view', el)?.scrollTop || 0; }
   el.dataset.sub = MU.sub;
-  morph(el, `<header class="head"><h1>模组</h1><nav class="tabs" data-ind aria-label="模组" style="${digits(Math.max(10, nIns, D.archives.length))}">${tab('inst', '已安装', nIns)}${tab('tag', '分类')}${tab('arc', '压缩包', D.archives.length)}${tab('his', '安装记录')}</nav>${end}</header><div class="body-${MU.sub}" data-key="sub-${MU.sub}" style="display:contents">${body}</div>`);
+  morph(el, `<header class="head"><h1>模组</h1><nav class="tabs" data-ind aria-label="模组" style="${digits(Math.max(10, nIns, D.archives.length))}">${tab('inst', '已安装', nIns)}${tab('tag', '分类')}${tab('arc', '压缩包', D.archives.length)}${tab('his', '安装记录')}${tab('plan', '方案')}</nav>${end}</header><div class="body-${MU.sub}" data-key="sub-${MU.sub}" style="display:contents">${body}</div>`);
   if (swap && MU.top[MU.sub]) $('.view', el)?.scrollTo(0, MU.top[MU.sub]);
   if (toastBox.childElementCount) placeToasts(); // 批量操作栏出现或收起时，提示跟着让位
 };

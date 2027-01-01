@@ -786,6 +786,15 @@ pub fn version_summary(version: Option<&Value>) -> Value {
     })
 }
 
+/// 前置之间的版本约束有没有冲突。没有冲突时 Forge 写的是 `false`，不是空值。
+fn in_conflict(node: &Value) -> bool {
+    match node.get("conflict") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(yes)) => *yes,
+        Some(_) => true,
+    }
+}
+
 fn walk_dependencies(nodes: &[Value], depth: u32, seen: &mut HashSet<String>, out: &mut Vec<Value>) {
     for node in nodes {
         let id = node.get("id").map(|v| v.to_string()).unwrap_or_default();
@@ -793,7 +802,8 @@ fn walk_dependencies(nodes: &[Value], depth: u32, seen: &mut HashSet<String>, ou
             continue;
         }
         seen.insert(id);
-        let latest = node.get("latest_compatible_version").cloned();
+        // 没有适配这个 SPT 的版本时是空值
+        let latest = node.get("latest_compatible_version").filter(|v| !v.is_null()).cloned();
         let version = latest.as_ref().and_then(|v| v.get("version"));
         out.push(json!({
             "id": node.get("id"),
@@ -801,7 +811,7 @@ fn walk_dependencies(nodes: &[Value], depth: u32, seen: &mut HashSet<String>, ou
             "name": node.get("name").cloned().unwrap_or(json!("")),
             "slug": node.get("slug").cloned().unwrap_or(json!("")),
             "depth": depth,
-            "conflict": node.get("conflict").map(|v| !v.is_null()).unwrap_or(false),
+            "conflict": in_conflict(node),
             "downloadable": latest.is_some(),
             "version": version.cloned().unwrap_or(json!("")),
             "size": latest.as_ref().and_then(|v| v.get("content_length")).cloned().unwrap_or(json!(0)),
@@ -880,6 +890,26 @@ mod tests {
         let titles: Vec<&str> = online.iter().filter_map(|c| c["title"].as_str()).collect();
         assert_eq!(titles, ["AI", "bots", "Weapons"]);
         assert_eq!(online[0]["id"], 11);
+    }
+
+    /// 按 Forge 的真实返回写：没有冲突是 `false`，没有适配的版本是 `null`
+    #[test]
+    fn dependencies_are_in_conflict_only_when_forge_says_so() {
+        let node = |id: u64, latest: Value, conflict: Value| {
+            json!({ "id": id, "name": format!("Dep {id}"), "latest_compatible_version": latest, "conflict": conflict, "dependencies": [] })
+        };
+        let ready = json!({ "id": 1, "version": "1.5.0", "content_length": 16790, "fika_compatibility": "unknown" });
+        let mut parent = node(1, ready.clone(), json!(false));
+        parent["dependencies"] = json!([node(2, ready.clone(), json!(true))]);
+        let mut bare = node(4, ready, Value::Null);
+        bare.as_object_mut().unwrap().remove("conflict");
+        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        walk_dependencies(&[parent, node(3, Value::Null, json!(false)), bare], 0, &mut seen, &mut out);
+        let rows: Vec<(u64, bool, bool, &str)> = out
+            .iter()
+            .map(|d| (d["id"].as_u64().unwrap(), d["conflict"] == json!(true), d["downloadable"] == json!(true), d["version"].as_str().unwrap()))
+            .collect();
+        assert_eq!(rows, [(1, false, true, "1.5.0"), (2, true, true, "1.5.0"), (3, false, false, ""), (4, false, true, "1.5.0")]);
     }
 
     #[test]

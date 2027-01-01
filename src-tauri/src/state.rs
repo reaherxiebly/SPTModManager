@@ -36,6 +36,7 @@ impl AppState {
     pub fn new(paths: Paths) -> Self {
         let library = Library::new(&paths);
         let net = Net::new();
+        crate::gh_token::load(&paths, &net.github);
         Self {
             forge: Forge::new(&paths, net.clone()),
             github: GitHub::new(&paths, net.clone()),

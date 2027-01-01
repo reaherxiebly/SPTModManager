@@ -12,7 +12,7 @@ const lzAi = () => aiReady() ? aiFind(AI.cfg.translate) || aiChatModel() : null;
 const lzMode = () => { const x = lzAi(); return !x ? 'key' : x.p.format === 'openai' ? 'ai' : 'web'; };
 /** 还没有中文，值得去查的 */
 const lzWant = x => /cfg|none|part|new/.test(x.st) || (!!x.key && !x.plug && x.st !== 'run');
-const lzWhen = v => { const t = fmtDate(v).split(' '); return !t[1] ? '' : new Date(v).toDateString() === new Date().toDateString() ? `今天 ${t[1]}` : `${fmtDay(v)} ${t[1]}`; };
+const lzWhen = dayClock;
 
 /** 查找的结果，整理成给人看的。没有查过时是 null */
 function lzHit(m, x = lzState(m)) {

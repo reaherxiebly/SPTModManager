@@ -8,11 +8,14 @@ use crate::archive::{
 use crate::community_loc::CommunityLocalization;
 use crate::compat::{compat_level, parse_spt_range, project_family, CompatLevel};
 use crate::config::{Config, Project};
-use crate::detect::{detect_project, scan_client_mods, scan_server_mods, server_base_name};
+use crate::detect::{
+    detect_project, find_fika_headless_dll, find_file_recursive, scan_client_mods, scan_server_mods, server_base_name, PLUGINS_REL,
+};
 use crate::download::{check_sha256, DownloadMode, DownloadRequest, Net};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
 use crate::forge_ops::{download_forge_version, perform_forge_install};
+use crate::github::{self, GitHub};
 use crate::library::Library;
 use crate::paths::Paths;
 use crate::server_probe::spawn_detached;
@@ -24,11 +27,22 @@ use crate::util::{
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const CATALOG_CACHE_TTL_MS: i64 = 30 * 60 * 1000;
+
+/// 组件的版本是不是跟着 SPT 走：装错了不能用，所以不能只取最新的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SptBound {
+    /// 和 SPT 版本无关，取最新的
+    No,
+    /// 适配哪些 SPT 以 Forge 上这个编号的模组为准
+    Forge(&'static str),
+    /// Forge 上没有，看发布说明
+    Notes,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogDef {
@@ -40,6 +54,7 @@ pub struct CatalogDef {
     pub default_target: &'static str, // "main" | "headless" | "tools"
     pub description: &'static str,
     pub fallback_url: Option<&'static str>,
+    pub spt: SptBound,
 }
 
 pub const CATALOG: &[CatalogDef] = &[
@@ -52,6 +67,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "tools",
         description: "从正版 EFT 自动复制游戏、处理降级补丁并安装匹配版本 SPT",
         fallback_url: Some("https://patcher.sp-tushonka.com/SPTInstaller.exe"),
+        spt: SptBound::No,
     },
     CatalogDef {
         id: "fika-server",
@@ -62,6 +78,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "headless",
         description: "Fika 联机服务端模组（按目录结构安装到服务端 user/mods）",
         fallback_url: None,
+        spt: SptBound::Forge("2357"),
     },
     CatalogDef {
         id: "fika-plugin",
@@ -72,6 +89,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "main",
         description: "Fika 联机客户端插件（按目录结构安装到 BepInEx/plugins）",
         fallback_url: None,
+        spt: SptBound::Forge("2326"),
     },
     CatalogDef {
         id: "fika-headless",
@@ -82,6 +100,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "headless",
         description: "无头客户端插件，用于分担 AI 与战局运算（安装到 Fika 端）",
         fallback_url: None,
+        spt: SptBound::Notes,
     },
     CatalogDef {
         id: "fika-headless-manager",
@@ -92,6 +111,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "headless",
         description: "FikaHeadlessManager.exe 守护进程（自动解压到 Fika 端根目录）",
         fallback_url: None,
+        spt: SptBound::No,
     },
     CatalogDef {
         id: "fika-installer",
@@ -102,6 +122,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "tools",
         description: "Fika 社区自动安装程序（下载到本地目录并可直接运行）",
         fallback_url: None,
+        spt: SptBound::No,
     },
     CatalogDef {
         id: "suntion-core",
@@ -112,6 +133,7 @@ pub const CATALOG: &[CatalogDef] = &[
         default_target: "main",
         description: "SPT 模组 I18N 与公共扩展库（部分社区与汉化模组的前置依赖）",
         fallback_url: None,
+        spt: SptBound::No,
     },
 ];
 
@@ -382,6 +404,20 @@ pub struct ResolvedAsset {
     pub html_url: String,
 }
 
+impl ResolvedAsset {
+    fn json(&self) -> Value {
+        json!({
+            "version": self.tag,
+            "fileName": self.name,
+            "url": self.url,
+            "size": self.size,
+            "sha256": self.sha256,
+            "publishedAt": self.published_at,
+            "htmlUrl": self.html_url,
+        })
+    }
+}
+
 pub fn pick_github_asset(release: &Value, mode: &str) -> Option<ResolvedAsset> {
     let tag = release.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let published_at = release
@@ -404,7 +440,8 @@ pub fn pick_github_asset(release: &Value, mode: &str) -> Option<ResolvedAsset> {
         }
         match mode {
             "exe" => {
-                if name.ends_with(".exe") { 100 } else { -100 }
+                // Fika 安装器从 2.0.0 起装在 zip 里
+                if name.ends_with(".exe") { 100 } else if name.ends_with(".zip") { 50 } else { -100 }
             }
             "language" => {
                 if name.ends_with(".zip") { 90 }
@@ -452,19 +489,126 @@ async fn fetch_repo_latest_asset(net: &Net, repo: &str, mode: &str) -> AppResult
         .ok_or_else(|| AppError::new(format!("仓库 {repo} 最新发布中未找到可下载的 Windows 文件")))
 }
 
+/// 这次有没有从 GitHub 查成。没查成时可能还有以前查到的。
+#[derive(Default)]
+struct Look {
+    /// 没查成的原因；查成了为空
+    failed: String,
+    /// 用的是什么时候查到的，毫秒；没有为 0
+    checked: i64,
+}
+
+/// 版本跟着 SPT 走的组件：挑 SPT `spt` 能用的发布。`spt` 认不出来时只能取最新的。
+async fn asset_for_spt(github: &GitHub, forge: &Forge, def: &CatalogDef, spt: &str, max_age_ms: i64) -> (AppResult<ResolvedAsset>, Look) {
+    let key = def.repo.to_lowercase();
+    let wanted = BTreeSet::from([key.clone()]);
+    // Forge 连不上时，靠发布说明也能判断个大概
+    let on_forge = async {
+        let SptBound::Forge(id) = def.spt else { return Vec::new() };
+        let text = |v: &Value, field: &str| v.get(field).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let list = forge.versions(id).await.unwrap_or_default();
+        list.iter().map(|v| (text(v, "version"), text(v, "spt_version_constraint"))).collect()
+    };
+    let (mut found, known) = tokio::join!(github.repos(&wanted, max_age_ms), on_forge);
+    let failed = match found.limited_until {
+        0 => found.warning,
+        until => github.limit_text(until),
+    };
+    let Some(repo) = found.repos.remove(&key).filter(|r| !r.releases.is_empty()) else {
+        let why = if failed.is_empty() { format!("GitHub 上的 {} 没有可以安装的文件", def.repo) } else { failed.clone() };
+        return (Err(AppError::new(why)), Look { failed, checked: 0 });
+    };
+    let look = Look { failed, checked: repo.time };
+    let asset = github::component_for(&repo, &known, project_family(spt).as_ref())
+        .map(|pick| ResolvedAsset {
+            tag: pick.tag,
+            name: pick.name,
+            url: pick.url,
+            size: pick.size,
+            sha256: Some(pick.sha256).filter(|s| !s.is_empty()),
+            published_at: pick.published.chars().take(10).collect(),
+            html_url: pick.page,
+        })
+        .ok_or_else(|| AppError::new(format!("「{}」还没有适配 SPT {spt} 的版本", def.name)));
+    (asset, look)
+}
+
+/// 装着的版本，写法和发布标签一样（2.4.8.0 → 2.4.8）。作者没填版本（1.0.0）时当作不知道。
+fn plain_version(raw: &str) -> String {
+    let text = if raw.matches('.').count() == 3 { raw.strip_suffix(".0").unwrap_or(raw) } else { raw };
+    if matches!(text, "1.0.0" | "0.0.0") { String::new() } else { text.to_string() }
+}
+
+fn dll_version(path: &Path) -> String {
+    plain_version(&crate::installer::file_version(path).unwrap_or_default())
+}
+
+/// 一端装着的 Fika 组件和版本：组件编号 → 版本，读不到版本时为空。没装的不在里面。
+async fn fika_here(root: &str, servers: &[crate::detect::ModRow], clients: &[crate::detect::ModRow], headless: bool) -> BTreeMap<&'static str, String> {
+    static CORE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^fika\.core\.dll$").unwrap());
+    let mut here = BTreeMap::new();
+    if root.is_empty() {
+        return here;
+    }
+    let root = Path::new(root);
+    let server = servers.iter().find(|m| m.is_fika_server || crate::util::norm_key(&m.key).starts_with("fikaserver"));
+    if let Some(row) = server {
+        let base = server_base_name(root).await;
+        let dir = root.join(crate::detect::server_mods_rel(&base)).join(&row.key);
+        let version = dll_version(&dir.join("FikaServer.dll"));
+        here.insert("fika-server", if version.is_empty() { plain_version(&row.version) } else { version });
+    }
+    let plugin = |m: &crate::detect::ModRow| {
+        let key = m.key.to_lowercase();
+        key.contains("fika.core") || (key.contains("fika") && !key.contains("headless"))
+    };
+    if clients.iter().any(plugin) {
+        let dll = find_file_recursive(&root.join(PLUGINS_REL), &CORE, 3).await;
+        here.insert("fika-plugin", dll.map(|p| dll_version(&p)).unwrap_or_default());
+    }
+    if headless {
+        let dll = find_fika_headless_dll(root).await;
+        here.insert("fika-headless", dll.map(|p| dll_version(&p)).unwrap_or_default());
+    }
+    for (id, file) in [("fika-headless-manager", "FikaHeadlessManager.exe"), ("fika-installer", "Fika-Installer.exe")] {
+        if root.join(file).is_file() {
+            here.insert(id, dll_version(&root.join(file)));
+        }
+    }
+    here
+}
+
+/// 还没说装到哪一端时，按平时装它的那一端看 SPT 版本。
+async fn usual_spt(config: &Config, def: &CatalogDef) -> String {
+    let (main, fika) = (&config.main_path, &config.headless_path);
+    let order = if def.default_target == "headless" { [fika, main] } else { [main, fika] };
+    for dir in order.into_iter().filter(|d| !d.is_empty()) {
+        let spt = detect_project(dir).await.spt_version;
+        if !spt.is_empty() {
+            return spt;
+        }
+    }
+    String::new()
+}
+
 /// 获取准备工作与社区工具目录的在线最新版本和本地安装状态。
 pub async fn catalog_status(
     paths: &Paths,
     config: &Config,
     net: &Arc<Net>,
+    github: &GitHub,
+    forge: &Forge,
     refresh: bool,
 ) -> AppResult<Value> {
     let cache_path = paths.data_dir.join("prep-catalog-cache.json");
     let now = chrono::Utc::now().timestamp_millis();
     let mut cached_map: HashMap<String, Value> = HashMap::new();
     let mut cache_fresh = false;
+    // 和 SPT 版本无关的几个：什么时候查到的
+    let mut latest_look = Look::default();
     if let Some(disk) = read_json_safe(&cache_path).await {
         let ts = disk.get("fetchedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        latest_look.checked = ts;
         if !refresh && now - ts < CATALOG_CACHE_TTL_MS {
             cache_fresh = true;
         }
@@ -475,9 +619,18 @@ pub async fn catalog_status(
         }
     }
 
-    if !cache_fresh {
+    // 换了 SPT 版本要重新挑，所以这几个不进上面的缓存；发布列表和 Forge 的约束各有自己的缓存
+    let max_age = if refresh { 0 } else { CATALOG_CACHE_TTL_MS };
+    let bound = CATALOG.iter().filter(|def| def.spt != SptBound::No).map(|def| async move {
+        let spt = usual_spt(config, def).await;
+        (def.id, asset_for_spt(github, forge, def, &spt, max_age).await, spt)
+    });
+    let latest = async {
+        if cache_fresh {
+            return;
+        }
         let mut handles = Vec::new();
-        for def in CATALOG {
+        for def in CATALOG.iter().filter(|def| def.spt == SptBound::No) {
             let net = Arc::clone(net);
             let id = def.id.to_string();
             let repo = def.repo.to_string();
@@ -490,26 +643,34 @@ pub async fn catalog_status(
         }
         let mut any_ok = false;
         for h in handles {
-            if let Ok((id, Ok(asset))) = h.await {
-                any_ok = true;
-                cached_map.insert(
-                    id,
-                    json!({
-                        "version": asset.tag,
-                        "fileName": asset.name,
-                        "url": asset.url,
-                        "size": asset.size,
-                        "sha256": asset.sha256,
-                        "publishedAt": asset.published_at,
-                        "htmlUrl": asset.html_url,
-                    }),
-                );
+            match h.await {
+                Ok((id, Ok(asset))) => {
+                    any_ok = true;
+                    cached_map.insert(id, asset.json());
+                }
+                Ok((_, Err(err))) => latest_look.failed = err.error,
+                Err(_) => {}
             }
         }
         if any_ok {
+            latest_look.checked = now;
             let _ = write_json(&cache_path, &json!({ "fetchedAt": now, "items": cached_map })).await;
         }
+    };
+    let (_, bound) = tokio::join!(latest, futures_util::future::join_all(bound));
+    let mut looks = vec![latest_look];
+    let mut asked_for: BTreeMap<&str, Option<crate::compat::Family>> = BTreeMap::new();
+    let mut remotes: BTreeMap<&str, Value> = BTreeMap::new();
+    for (id, (asset, look), spt) in bound {
+        looks.push(look);
+        asked_for.insert(id, project_family(&spt));
+        let asset = asset.map_err(|err| crate::applog::warn("prep", format!("没有读到组件 {id} 的版本：{}", err.error)));
+        remotes.insert(id, asset.map_or(Value::Null, |a| a.json()));
     }
+    let bound = remotes;
+    // 有一个没查成就说明原因；时间取最早的那个，不往新了说
+    let failed = looks.iter().map(|l| l.failed.clone()).find(|f| !f.is_empty()).unwrap_or_default();
+    let checked = looks.iter().map(|l| l.checked).filter(|t| *t > 0).min().unwrap_or(0);
 
     // 本地安装状态检测
     let main_det = if config.main_path.is_empty() {
@@ -545,10 +706,15 @@ pub async fn catalog_status(
         list.iter().any(|m| m.key.to_lowercase().contains(&n) || m.name.to_lowercase().contains(&n))
     };
 
+    let in_main = fika_here(&config.main_path, &main_srv, &main_cli, main_det.as_ref().is_some_and(|d| d.is_headless)).await;
+    let in_fika = fika_here(&config.headless_path, &head_srv, &head_cli, headless_det.as_ref().is_some_and(|d| d.is_headless)).await;
+    let family = |det: &Option<crate::detect::Detected>| det.as_ref().and_then(|d| project_family(&d.spt_version));
+    let (main_family, fika_family) = (family(&main_det), family(&headless_det));
+
     let items: Vec<Value> = CATALOG
         .iter()
         .map(|def| {
-            let remote = cached_map.get(def.id).cloned().unwrap_or(Value::Null);
+            let remote = bound.get(def.id).or_else(|| cached_map.get(def.id)).cloned().unwrap_or(Value::Null);
             let local_status = match def.id {
                 "spt-installer" => {
                     let p = tools_dir.join("SPTInstaller.exe");
@@ -597,6 +763,10 @@ pub async fn catalog_status(
                 "description": def.description,
                 "repoUrl": format!("https://github.com/{}", def.repo),
                 "remote": remote,
+                "local": {
+                    "main": local(def, &in_main, &main_family, &asked_for, &remote),
+                    "headless": local(def, &in_fika, &fika_family, &asked_for, &remote),
+                },
                 "localStatus": local_status,
             })
         })
@@ -605,7 +775,68 @@ pub async fn catalog_status(
     Ok(json!({
         "items": items,
         "runtimes": detect_runtimes("10.0"),
+        "github": {
+            "failed": failed,
+            "limitedUntil": if failed.is_empty() { 0 } else { net.github.limited_until() },
+            "checkedAt": checked,
+        },
     }))
+}
+
+/// 一端装着的版本，以及是不是比能用的旧。两端 SPT 版本不同时，查到的只适用于其中一端，另一端不比。
+fn local(
+    def: &CatalogDef,
+    here: &BTreeMap<&str, String>,
+    family: &Option<crate::compat::Family>,
+    asked_for: &BTreeMap<&str, Option<crate::compat::Family>>,
+    remote: &Value,
+) -> Value {
+    let Some(version) = here.get(def.id) else { return json!({ "on": false, "version": "", "newer": false }) };
+    let wanted = remote.get("version").and_then(Value::as_str).unwrap_or("");
+    let comparable = match asked_for.get(def.id) {
+        Some(asked) => asked == family,
+        None => true,
+    };
+    let newer = comparable
+        && !version.is_empty()
+        && !wanted.is_empty()
+        && crate::updates::cmp_mod_version(version, wanted) == std::cmp::Ordering::Less;
+    json!({ "on": true, "version": version, "newer": newer })
+}
+
+/// 装到这些端该用哪个发布，以及是按哪个 SPT 版本挑的。两端的 SPT 不同、要用的发布也不同时不能一起装。
+async fn asset_for_targets(
+    config: &Config,
+    github: &GitHub,
+    forge: &Forge,
+    def: &CatalogDef,
+    targets: &[Project],
+) -> AppResult<(ResolvedAsset, String)> {
+    let mut spts: Vec<String> = Vec::new();
+    for project in targets {
+        let spt = detect_project(&project.path).await.spt_version;
+        if !spts.contains(&spt) {
+            spts.push(spt);
+        }
+    }
+    if spts.is_empty() {
+        spts.push(usual_spt(config, def).await);
+    }
+    let mut picked: Option<(ResolvedAsset, String)> = None;
+    for spt in spts {
+        let asset = asset_for_spt(github, forge, def, &spt, CATALOG_CACHE_TTL_MS).await.0?;
+        match &picked {
+            Some((first, other)) if first.tag != asset.tag => {
+                return Err(AppError::new(format!(
+                    "两端的 SPT 版本不同，要用的「{}」也不同：SPT {other} 用 {}，SPT {spt} 用 {}。请一端一端地装",
+                    def.name, first.tag, asset.tag
+                )));
+            }
+            Some(_) => {}
+            None => picked = Some((asset, spt)),
+        }
+    }
+    picked.ok_or_else(|| AppError::new("没有选择要安装到哪一端"))
 }
 
 /// 一键下载并（可选）安装目录中的官方工具、Fika 组件或核心库。
@@ -614,6 +845,8 @@ pub async fn install_catalog_item(
     paths: &Paths,
     config: &Config,
     net: &Net,
+    github: &GitHub,
+    forge: &Forge,
     library: &Library,
     item_id: &str,
     targets: &[Project],
@@ -626,7 +859,16 @@ pub async fn install_catalog_item(
     let mode = if def.kind == "exe" { "exe" } else { "mod" };
     log(format!("正在从 GitHub（{}）获取「{}」最新版本信息…", def.repo, def.name));
 
-    let resolved = match fetch_repo_latest_asset(net, def.repo, mode).await {
+    let found = if def.spt == SptBound::No {
+        fetch_repo_latest_asset(net, def.repo, mode).await
+    } else {
+        let (asset, spt) = asset_for_targets(config, github, forge, def, targets).await?;
+        if !spt.is_empty() {
+            log(format!("SPT {spt} 用的是「{}」{}", def.name, asset.tag));
+        }
+        Ok(asset)
+    };
+    let resolved = match found {
         Ok(asset) => asset,
         Err(err) => {
             if let Some(fb) = def.fallback_url {
@@ -663,7 +905,11 @@ pub async fn install_catalog_item(
             }
         };
         let exact = sanitize_name(&resolved.name);
-        let dest = dest_dir.join(&exact);
+        // 装在 zip 里的：压缩包放到工具目录，只把里面的程序放到要运行的目录
+        let zipped = exact.to_lowercase().ends_with(".zip");
+        let save_dir = if zipped { normalize_path(&paths.data_dir.join("tools")) } else { dest_dir.clone() };
+        tokio::fs::create_dir_all(&save_dir).await?;
+        let dest = save_dir.join(&exact);
         let mut reused = false;
         if dest.is_file() {
             if let Some(expected) = resolved.sha256.as_deref() {
@@ -677,7 +923,7 @@ pub async fn install_catalog_item(
             dest
         } else {
             let mut urls = vec![resolved.url.clone()];
-            if let Some(fb) = def.fallback_url {
+            if let Some(fb) = def.fallback_url.filter(|_| !zipped) {
                 if fb != resolved.url {
                     urls.push(fb.to_string());
                 }
@@ -691,10 +937,10 @@ pub async fn install_catalog_item(
                         label: format!("{} {}", def.name, resolved.tag),
                         url,
                         page_url: resolved.html_url.clone(),
-                        dest_dir: dest_dir.clone(),
-                        fallback_name: exact.trim_end_matches(".exe").to_string(),
+                        dest_dir: save_dir.clone(),
+                        fallback_name: exact.trim_end_matches(".exe").trim_end_matches(".zip").to_string(),
                         exact_name: Some(exact.clone()),
-                        mode: DownloadMode::Executable,
+                        mode: if zipped { DownloadMode::ArchiveOrDll } else { DownloadMode::Executable },
                         log: Some(log_ref),
                     })
                     .await
@@ -721,6 +967,7 @@ pub async fn install_catalog_item(
             }
             path
         };
+        let saved = if zipped { unpack_program(paths, &saved, &dest_dir).await? } else { saved };
         if launch {
             log(format!("正在启动 {}…", saved.display()));
             spawn_detached(&saved.to_string_lossy(), saved.parent().unwrap_or(&dest_dir))?;
@@ -851,6 +1098,34 @@ pub async fn install_catalog_item(
     .await;
     rmrf(paths.temp_root.join(&tmp_id)).await;
     outcome
+}
+
+/// 把压缩包里的程序放到 `dest_dir`，返回放好的路径。已有同名的会换成新的。
+async fn unpack_program(paths: &Paths, archive: &Path, dest_dir: &Path) -> AppResult<PathBuf> {
+    let tmp = paths.temp_root.join(format!("tool-{}", uid()));
+    let result = async {
+        tar_extract(paths, archive, &tmp).await?;
+        let mut programs: Vec<PathBuf> = walkdir::WalkDir::new(&tmp)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+            .map(|e| e.into_path())
+            .collect();
+        let program = match programs.len() {
+            1 => programs.remove(0),
+            0 => return Err(AppError::new("压缩包里没有可以运行的程序")),
+            _ => return Err(AppError::new("压缩包里有好几个程序，分不清要运行哪个")),
+        };
+        let name = program.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let dest = dest_dir.join(&name);
+        tokio::fs::copy(&program, &dest).await.map_err(|e| {
+            AppError::new(format!("写不进 {}：{e}。如果它正在运行，先关掉再试", dest.display()))
+        })?;
+        Ok(dest)
+    }
+    .await;
+    rmrf(&tmp).await;
+    result
 }
 
 async fn extract_archive_to_root(
@@ -1374,6 +1649,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn installed_versions_read_like_release_tags() {
+        for (raw, want) in [("2.4.8.0", "2.4.8"), ("1.5.4.1", "1.5.4.1"), ("3.0.0.0", "3.0.0"), ("1.0.0.0", ""), ("1.0.0", ""), ("", ""), ("2.1.0", "2.1.0")] {
+            assert_eq!(plain_version(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_end_on_another_spt_is_not_told_to_update() {
+        let def = find_catalog("fika-plugin").unwrap();
+        let here = BTreeMap::from([("fika-plugin", "2.4.2".to_string())]);
+        let (four, five) = (project_family("4.0.13"), project_family("5.0.0"));
+        let asked = BTreeMap::from([("fika-plugin", four.clone())]);
+        let remote = json!({ "version": "v2.4.8" });
+        assert_eq!(local(def, &here, &four, &asked, &remote), json!({ "on": true, "version": "2.4.2", "newer": true }));
+        assert_eq!(local(def, &here, &five, &asked, &remote)["newer"], false);
+        assert_eq!(local(def, &here, &four, &asked, &Value::Null)["newer"], false);
+        assert_eq!(local(def, &BTreeMap::new(), &four, &asked, &remote)["on"], false);
+    }
+
+    #[test]
     fn classify_links() {
         assert_eq!(
             classify_link("https://github.com/project-fika/Fika-Server-CSharp").unwrap(),
@@ -1415,6 +1710,51 @@ mod tests {
         let picked = pick_github_asset(&rel, "mod").unwrap();
         assert_eq!(picked.name, "Fika.Headless.Manager.1.5.1.zip");
         assert_eq!(picked.sha256.as_deref(), Some("abcd"));
+    }
+
+    /// Fika 安装器 2.0.0 起只有 zip 和 Linux 包；还有 exe 时优先用 exe
+    #[test]
+    fn program_can_come_in_a_zip() {
+        let pick = |names: &[&str]| {
+            let assets: Vec<Value> = names.iter().map(|n| json!({ "name": n, "size": 1, "browser_download_url": "https://example.com/x" })).collect();
+            pick_github_asset(&json!({ "tag_name": "v2.0.0", "assets": assets }), "exe").map(|a| a.name)
+        };
+        let zip = "Fika-Installer-windows-x64.zip";
+        assert_eq!(pick(&["Fika-Installer-linux-x64.tar.gz", zip]).as_deref(), Some(zip));
+        assert_eq!(pick(&[zip, "Fika-Installer.exe"]).as_deref(), Some("Fika-Installer.exe"));
+        assert_eq!(pick(&["Fika-Installer-linux-x64.tar.gz"]), None);
+    }
+
+    #[tokio::test]
+    async fn program_is_taken_out_of_the_zip() {
+        use std::io::Write;
+        let home = std::env::temp_dir().join(format!("sptmm-prep-{}", uid()));
+        let paths = Paths::new(home.clone(), home.join("data"));
+        let game = home.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let pack = |name: &str, files: &[(&str, &str)]| {
+            let path = home.join(name);
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for (file, text) in files {
+                zip.start_file(*file, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        // 旧版的同名程序会换成新的，说明文件不放进游戏目录
+        std::fs::write(game.join("Fika-Installer.exe"), "old").unwrap();
+        let archive = pack("a.zip", &[("Fika-Installer.exe", "new"), ("README.md", "x")]);
+        let saved = unpack_program(&paths, &archive, &game).await.unwrap();
+        assert_eq!((saved.clone(), std::fs::read_to_string(&saved).unwrap()), (game.join("Fika-Installer.exe"), "new".to_string()));
+        assert_eq!(std::fs::read_dir(&game).unwrap().count(), 1);
+
+        let none = pack("b.zip", &[("README.md", "x")]);
+        assert!(unpack_program(&paths, &none, &game).await.unwrap_err().error.contains("没有可以运行的程序"));
+        let many = pack("c.zip", &[("a.exe", "x"), ("b.exe", "x")]);
+        assert!(unpack_program(&paths, &many, &game).await.unwrap_err().error.contains("好几个程序"));
+        assert_eq!(std::fs::read_dir(&paths.temp_root).map(|d| d.count()).unwrap_or(0), 0, "临时目录要清干净");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

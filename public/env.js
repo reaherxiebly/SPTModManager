@@ -2,21 +2,46 @@
 /* 环境相关页面：联机（Fika 端、组件、Headless、健康检查）、安装 SPT、设置，以及上报问题和创建 Fika 端两个弹窗 */
 
 // ---------------- 官方组件清单（安装 SPT 的可选组件、联机页的 Fika 组件共用） ----------------
-const PREP = { data: null, err: '', pick: new Set(), busy: '', prog: { core: '', fika: '' }, refreshing: '' };
+const PREP = { data: null, spt: '', err: '', pick: new Set(), busy: '', prog: { core: '', fika: '' }, refreshing: '', to: 'auto', touched: false };
+bindRoot('PREP', PREP);
 const PREP_HIDDEN = new Set(['spt-installer']);
 const HEADLESS_ONLY = new Set(['fika-headless', 'fika-headless-manager']);
+/** Fika 组件的版本是按 SPT 挑的，换了 SPT 要重新读 */
+const prepSpt = () => targetVer('main') + ' / ' + targetVer('headless');
+const prepOld = () => !PREP.data || PREP.spt !== prepSpt();
 async function loadPrepCatalog(refresh = false, card = '') {
   if (refresh) { PREP.refreshing = card; rerender('fika', 'setup'); }
-  const first = !PREP.data;
-  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; store.set('spt-mm.prepRows', JSON.stringify(PREP.data.items.map(({ id, name, description, category, kind, localStatus }) => ({ id, name, description, category, kind, localStatus })))); if (refresh) toast('已刷新组件的最新版本'); }
+  const first = !PREP.data, spt = prepSpt();
+  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; PREP.spt = spt; store.set('spt-mm.prepRows', JSON.stringify(PREP.data.items.map(({ id, name, description, category, kind, localStatus, local }) => ({ id, name, description, category, kind, localStatus, local })))); prepFresh(refresh); }
   catch (e) { PREP.err = e.message; log('读取官方组件清单失败：' + e.message, 'err', { quiet: true }); }
   if (first) { arrive('fika'); arrive('setup'); }
   PREP.refreshing = ''; rerender('fika', 'setup');
 }
+/** 读好以后：有新版的先勾上（用户自己勾过就不动），没查成的说明原因 */
+function prepFresh(refresh) {
+  const gh = PREP.data.github;
+  if (!PREP.touched && !PREP.busy) { const old = PREP.data.items.filter(x => x.category === 'fika' && ['main', 'headless'].some(e => x.local?.[e]?.newer)); PREP.pick = new Set([...[...PREP.pick].filter(id => !PREP.data.items.some(x => x.id === id && x.category === 'fika')), ...old.map(x => x.id)]); }
+  if (gh?.failed) { if (refresh) log('没有查到组件的最新版本：' + gh.failed, 'warn'); } else if (refresh) toast('已刷新组件的最新版本');
+}
 /** 上次读到的组件名和说明：这次还没读完时先把行占好 */
 const prepSeen = () => { try { return JSON.parse(store.get('spt-mm.prepRows', '[]')); } catch { return []; } };
 const prepItems = card => (PREP.data?.items || prepSeen()).filter(x => !PREP_HIDDEN.has(x.id) && (card === 'fika' ? x.category === 'fika' : x.category !== 'fika'));
-function prepTargetsFor(item) { return HEADLESS_ONLY.has(item.id) ? (srvOnly() || hasFika() ? [hlEnd()] : []) : selectedTargets(); }
+/** 组件的版本号，去掉开头的 v */
+const compVer = x => String(x.remote?.version || '').replace(/^v(?=\d)/i, '');
+/** 已经是能用的最新版。读不到本地版本时不算 */
+const compDone = (x, end) => !!x.local?.[end]?.on && !!x.local[end].version && !x.local[end].newer && !!compVer(x);
+/**
+ * Fika 组件装到哪一端。自动选择时：服务端模组装到负责启动服务端的那一端，客户端插件两端都要，Headless 的只装 Fika 端；
+ * 已经是最新的那一端不用再装，都是最新的才全部重装
+ */
+function compTargets(item) {
+  if (HEADLESS_ONLY.has(item.id)) return srvOnly() || hasFika() ? [hlEnd()] : [];
+  if (srvOnly() || !hasFika()) return hasMain() ? ['main'] : [];
+  if (PREP.to !== 'auto') return PREP.to === 'both' ? ['main', 'headless'] : [PREP.to];
+  const all = item.id === 'fika-server' ? [D.state.serverTarget?.which === 'main' ? 'main' : 'headless'] : ['main', 'headless'], need = all.filter(e => !compDone(item, e));
+  return need.length ? need : all;
+}
+const prepTargetsFor = (item, card) => card === 'fika' ? compTargets(item) : selectedTargets();
 /** 依次处理勾选的组件：install=true 下载并安装（安装器类下载后运行），false 只下载 */
 async function runPrep(card, install) {
   if (PREP.busy || !PREP.data) return;
@@ -28,7 +53,7 @@ async function runPrep(card, install) {
   try {
     for (const item of picks) {
       const isExe = item.kind === 'exe';
-      const targets = !isExe && install ? prepTargetsFor(item) : [];
+      const targets = !isExe && install ? prepTargetsFor(item, card) : [];
       if (!isExe && install && !targets.length) { summary.push(`✘ ${item.name}：${HEADLESS_ONLY.has(item.id) ? '要先设置 Fika 端目录' : '先勾选要安装到哪一端'}`); continue; }
       const exeDir = item.id === 'fika-installer' ? (D.state?.headlessPath || D.state?.mainPath || '') : '';
       if (item.id === 'fika-installer' && install && !exeDir) { summary.push(`✘ ${item.name}：要放在 SPT 目录里运行，先设置主端或 Fika 端`); continue; }
@@ -45,29 +70,48 @@ async function runPrep(card, install) {
   } finally {
     PREP.prog[card] = summary.join('\n');
     for (const id of done) PREP.pick.delete(id);
-    PREP.busy = '';
+    PREP.busy = ''; PREP.touched = false;
     if (done.length) toast(`已${install ? '安装' : '下载'} ${done.length} 个组件`);
     if (done.length && install) await loadState().catch(() => {}); // 装了 Fika / Headless 后两端的识别结果都会变
     await loadPrepCatalog(false);
   }
 }
-on('prep-pick', el => { el.checked ? PREP.pick.add(el.dataset.id) : PREP.pick.delete(el.dataset.id); rerender('fika', 'setup'); });
-on('prep-row', (el, e) => { if (e.target.closest('input,button,a') || PREP.busy || !PREP.data) return; const id = el.dataset.id; PREP.pick.has(id) ? PREP.pick.delete(id) : PREP.pick.add(id); rerender('fika', 'setup'); });
+on('prep-pick', el => { PREP.touched = true; el.checked ? PREP.pick.add(el.dataset.id) : PREP.pick.delete(el.dataset.id); rerender('fika', 'setup'); });
+on('prep-row', (el, e) => { if (e.target.closest('input,button,a') || PREP.busy || !PREP.data) return; PREP.touched = true; const id = el.dataset.id; PREP.pick.has(id) ? PREP.pick.delete(id) : PREP.pick.add(id); rerender('fika', 'setup'); });
 on('prep-run', el => runPrep(el.dataset.card, el.dataset.install === '1'));
 on('prep-refresh', el => loadPrepCatalog(true, el.dataset.card));
+ACT['PREP.to'] = () => rerender('fika');
+/** 一端的情况：装着哪个版本、会不会动它 */
+function compCell(x, end) {
+  if (HEADLESS_ONLY.has(x.id) && end === 'main' && !srvOnly()) return '<span class="dim">不需要</span>';
+  const L = x.local?.[end] || {}, will = PREP.pick.has(x.id) && !!PREP.data, v = compVer(x), num = t => t ? `<span class="num dim">${esc(t)}</span>` : '';
+  if (x.kind === 'exe') return L.on || (end === 'main' && /工具目录/.test(x.localStatus || '')) ? `<span class="good">${ic('chk')}已下载</span>` : '<span class="dim">未下载</span>';
+  const here = will && compTargets(x).includes(end);
+  if (!L.on) return here ? `<span class="upd">安装</span>${num(v)}` : '<span class="dim">未安装</span>';
+  if (L.newer) return `<span class="upd">${here ? '更新' : '可更新'}</span>${num(here ? L.version + ' → ' + v : L.version)}`;
+  return `<span class="good">${ic('chk')}已装</span>${num(L.version)}${here ? `<span class="dim">${L.version ? '会重装' : '会装成 ' + esc(v)}</span>` : ''}`;
+}
+/** 没查到最新版本时说明原因和办法 */
+function prepNote() {
+  const gh = PREP.data?.github; if (!gh?.failed) return '';
+  const limit = gh.limitedUntil > Date.now(), tk = D.state.githubToken, at = gh.checkedAt ? `下面显示的是<span class="num">${esc(sp(dayClock(gh.checkedAt)))}</span> 查到的版本。` : '';
+  return `<div class="note" role="status" style="margin-bottom:12px">${ic('warn')}<div><b>${limit ? `GitHub 的查询次数用完了，<span class="num">${esc(clockText(gh.limitedUntil))}</span> 恢复` : '没有查到组件的最新版本'}</b><p>${limit ? '' : esc(gh.failed.replace(/[。.]\s*$/, '')) + '。'}${at}${limit && !(tk?.saved && !tk.bad) ? '填一个访问令牌，就不容易再碰到。' : ''}</p></div>${!limit ? '<button type="button" class="btn sm" data-act="set-see" data-v="net">检查网络设置</button>' : tk?.saved && !tk.bad ? '' : '<button type="button" class="btn sm" data-act="tk-open">填写令牌…</button>'}</div>`;
+}
 function prepTable(card) {
   const ld = !PREP.data, seen = prepItems(card), items = seen.length || !ld ? seen : Array.from({ length: card === 'fika' ? 5 : 1 }, (_, i) => ({ id: 'ph' + i, name: '' }));
   if (ld && PREP.err) return `<div class="empty" role="alert"><b>读取组件清单失败</b><span>${esc(PREP.err)}</span><button type="button" class="btn sm" data-act="prep-refresh" data-card="${card}">重试</button></div>`;
   const ph = (w = 5) => `<i class="ph" role="img" aria-label="正在读取" style="width:${w}ch"></i>`;
   const n = items.filter(x => PREP.pick.has(x.id)).length, on = PREP.busy === card, busy = on || ld, off = attr('disabled', !n || !!PREP.busy || ld);
+  const fika = card === 'fika', two = fika && hasFika() && !srvOnly(), picks = items.filter(x => PREP.pick.has(x.id));
+  const pickEnd = two && picks.some(x => x.kind !== 'exe' && !HEADLESS_ONLY.has(x.id)), hint = !fika || !picks.length ? '' : picks.every(x => HEADLESS_ONLY.has(x.id)) ? (two ? '只会装到 Fika 端' : '') : picks.some(x => x.kind === 'exe') ? '安装器下载后会直接运行' : '';
   const rows = items.map(x => {
-    const local = x.localStatus || '未安装', done = local !== '未下载' && local !== '未安装';
+    const local = x.localStatus || '未安装', done = local !== '未下载' && local !== '未安装', cell = end => `<td${end === 'headless' ? ' class="fk"' : ''}><span class="fkv"${ld ? ' style="visibility:hidden" aria-hidden="true"' : ''}>${x.name ? compCell(x, end) : ''}</span></td>`;
     const where = HEADLESS_ONLY.has(x.id) ? (srvOnly() ? '' : '只装到 Fika 端') : x.id === 'fika-installer' ? (srvOnly() ? '下载到服务器目录后运行' : '下载到 Fika 端（没有时为主端）目录后运行') : x.kind === 'exe' ? '下载后直接运行' : '';
-    return `<tr data-key="${esc(x.id)}" data-act="prep-row" data-id="${esc(x.id)}" class="${PREP.pick.has(x.id) ? 'cur' : ''}"><td>${tick(PREP.pick.has(x.id), 'prep-pick', ` data-id="${esc(x.id)}"`, '选择 ' + x.name, { dis: busy })}</td><th scope="row" class="wr">${x.name ? `<b>${esc(x.name)}</b>` : ph(24)} <span class="dim">${esc(x.description || '')}${where ? '。' + esc(where) : ''}</span></th><td class="num">${ld ? ph() : esc(x.remote?.version || '—')}</td><td>${ld ? `<span style="visibility:hidden" aria-hidden="true">${done ? ic('chk') : ''}${esc(x.name ? local : '')}</span>` : done ? `<span class="good">${ic('chk')}${esc(local)}</span>` : `<span class="dim">${esc(local)}</span>`}</td><td class="r num">${x.remote?.size ? fmtSize(x.remote.size) : ''}</td></tr>`;
+    return `<tr data-key="${esc(x.id)}" data-act="prep-row" data-id="${esc(x.id)}" class="${PREP.pick.has(x.id) ? 'cur' : ''}"><td>${tick(PREP.pick.has(x.id), 'prep-pick', ` data-id="${esc(x.id)}"`, '选择 ' + x.name, { dis: busy })}</td><th scope="row" class="wr">${x.name ? `<b>${esc(x.name)}</b>` : ph(24)} <span class="dim">${esc(x.description || '')}${where ? '。' + esc(where) : ''}</span></th><td class="num">${ld ? ph() : esc((fika ? compVer(x) : x.remote?.version) || '—')}</td>${fika ? cell('main') + (two ? cell('headless') : '') : `<td>${ld ? `<span class="${done ? 'good' : 'dim'}" style="visibility:hidden" aria-hidden="true">${done ? ic('chk') : ''}${esc(x.name ? local : '')}</span>` : done ? `<span class="good">${ic('chk')}${esc(local)}</span>` : `<span class="dim">${esc(local)}</span>`}</td>`}<td class="r num">${x.remote?.size ? fmtSize(x.remote.size) : ''}</td></tr>`;
   }).join('');
-  return `<div class="tw"><table class="t pick"><thead><tr><th scope="col" style="width:4%"><br></th><th scope="col" style="width:52%">组件</th><th scope="col" style="width:13%">最新版本</th><th scope="col" style="width:20%">本地</th><th scope="col" class="r" style="width:11%">大小</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">暂时没有可用的组件</td></tr>'}</tbody></table></div>
+  return `<div class="tw"><table class="t pick"><thead><tr><th scope="col" style="width:4%"><br></th><th scope="col" style="width:${two ? 40 : 52}%">组件</th><th scope="col" style="width:${two ? 11 : 13}%">最新版本</th>${two ? '<th scope="col" style="width:17%">主端</th><th scope="col" class="fk" style="width:17%">Fika 端</th>' : `<th scope="col" style="width:20%">${fika ? sideLabel('main') : '本地'}</th>`}<th scope="col" class="r" style="width:11%">大小</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="dim">暂时没有可用的组件</td></tr>'}</tbody></table></div>
   ${card === 'fika' && !hasFika() && !srvOnly() ? '<p class="dim" style="padding:10px 16px 0;font-size:12.5px">还没有 Fika 端：Fika 服务端和客户端插件可以装到主端；Headless 插件和管理器要装在单独的 Fika 端目录里。</p>' : ''}
-  <div class="ftr">${n ? `<b>已选 <span class="num">${n}</span> 个</b>` : '<span class="dim">勾选需要的组件，然后一起下载安装</span>'}${targetChecks()}<span class="row push" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${off}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${off}>${on ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
+  <div class="ftr">${n ? `<b data-key="n">已选 <span class="num">${n}</span> 个</b>` : '<span class="dim" data-key="tip">勾选需要的组件，然后一起下载安装</span>'}${!fika ? targetChecks() : (hint ? `<span class="dim" data-key="hint">${hint}</span>` : '') + (pickEnd ? `<span class="row" data-key="to" style="gap:10px"><span class="dim">安装到</span>${sel('PREP.to', [['auto', '自动选择'], ['main', '只装主端'], ['headless', '只装 Fika 端'], ['both', '两端都装']], PREP.to, '安装到')}</span>` : '')}<span class="row push" data-key="go" style="gap:8px"><button type="button" class="btn" data-act="prep-run" data-card="${card}" data-install="0"${off}>仅下载</button><button type="button" class="btn pri" data-act="prep-run" data-card="${card}" data-install="1"${off}>${on ? '<span class="spin"></span>' : ''}下载并安装</button></span></div>
   ${PREP.prog[card] ? `<pre class="prog" style="margin:0 16px 14px">${esc(PREP.prog[card])}</pre>` : ''}`;
 }
 
@@ -123,7 +167,7 @@ R.fika = function renderFika() {
   ${S ? `<section class="pan ln" aria-label="服务器目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>这台电脑只当服务器</h2><span class="mono wrap">${esc(D.state.mainPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="srv-pick">更改目录…</button><button type="button" class="btn gho" data-act="srv-off">也在这台电脑上玩…</button></section>${addressPanel()}` : farPanel() + (hosting() ? addressPanel() : '')}
   ${S || far ? '' : F ? `<section class="pan ln" aria-label="Fika 端目录" style="margin-bottom:26px"><div style="flex:1 1 300px"><h2>Fika 端</h2><span class="mono wrap">${esc(D.state.headlessPath)}</span> <span class="dim">${d ? `· SPT <span class="num">${esc(d.sptVersion || '?')}</span>${d.isFika ? ' · Fika' : ''}${d.isHeadless ? ' · Headless' : ''}` : '· <span class="bad">目录无效</span>'}</span> ${buildTag(d)}</div><button type="button" class="btn" data-act="fk-browse">更改目录…</button><button type="button" class="btn" data-act="fk-create">从主端创建…</button><button type="button" class="btn gho" data-act="fk-off"${attr('disabled', FO.wait)}>${hold((FO.wait ? '<span class="spin on"></span>' : '') + '不再使用', ['不再使用'], true)}</button></section>`
     : `<section class="pan ln" aria-label="设置 Fika 端" style="margin-bottom:26px"><div style="flex:1 1 360px"><h2>还没有 Fika 端</h2><p class="dim">自己开服务器，或者用 Headless 分担运算时，才需要第二个游戏目录。只是加入朋友的服务器，装好下面的客户端插件就行。</p></div><button type="button" class="btn" data-act="fk-browse">选择现有目录…</button><button type="button" class="btn" data-act="fk-create"${attr('disabled', !hasMain())}>从主端创建…</button></section>`}
-  <section aria-labelledby="h-comp"><div class="sec"><h2 id="h-comp">组件</h2><span class="dim">Project Fika 联机与 Headless 套件</span><button type="button" class="btn sm gho end" data-act="prep-refresh" data-card="fika"${attr('disabled', !!PREP.refreshing)}>${PREP.refreshing === 'fika' ? '<span class="spin"></span>' : ''}检查最新版本</button></div><div class="pan">${prepTable('fika')}</div></section>
+  <section aria-labelledby="h-comp"><div class="sec"><h2 id="h-comp">组件</h2><span class="dim">Project Fika 联机与 Headless 套件</span><button type="button" class="btn sm gho end" data-act="prep-refresh" data-card="fika"${attr('disabled', !!PREP.refreshing)}>${PREP.refreshing === 'fika' ? '<span class="spin"></span>' : ''}检查最新版本</button></div>${prepNote()}<div class="pan" data-blend="list">${prepTable('fika')}</div></section>
   ${hl ? `<div class="two" style="margin-top:26px">
   <section aria-labelledby="h-run"><div class="sec"><h2 id="h-run">Headless 运行</h2></div><div class="pan">
   <div class="opt"><div><b>${S ? '随服务端一起启动' : '随游戏一起启动'}</b><small>${hlInst || D.state.headlessEnabled ? '服务端就绪后自动启动，和「启动」页的开关是同一个' : 'Fika 端没有检测到 Headless，先在上面安装'}</small></div>${sw(String(!!D.state.headlessEnabled), 'hl-toggle', S ? '随服务端一起启动 Headless' : '随游戏一起启动 Headless', '', { dis: !hlInst && !D.state.headlessEnabled })}</div>
@@ -131,7 +175,7 @@ R.fika = function renderFika() {
   <section aria-labelledby="h-chk"><div class="sec"><h2 id="h-chk">健康检查</h2>${hn}<button type="button" class="btn sm gho end" data-act="hc-run"${attr('disabled', FK.hb)}>${FK.hb ? '<span class="spin"></span>' : ''}${h ? '重新检查' : '检查'}</button></div><div class="pan">${hc}</div></section></div>` : ''}
   </div></div>`);
 };
-ENTER.fika = () => { if (!PREP.data) loadPrepCatalog(); if (!farOn()) loadAddresses(); };
+ENTER.fika = () => { if (prepOld()) loadPrepCatalog(); if (!farOn()) loadAddresses(); };
 
 // ---------------- 从主端创建 Fika 端 ----------------
 on('fk-create', () => {
@@ -180,8 +224,8 @@ const RUNTIME_MIN = { '10.0': '10.0.9', '9.0': '9.0.10' };
 const runtimeChannelOf = v => /^4\.0\./.test(v || '') ? '9.0' : '10.0';
 const versionLess = (a, b) => { const x = String(a || '').split('.').map(n => parseInt(n, 10) || 0), y = String(b || '').split('.').map(n => parseInt(n, 10) || 0); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
 const SPT_REQUIREMENTS = [
-  ['5.0.x', '当前正式服客户端（不降级；每个测试包对应一个正式服构建号）', '.NET 10（以发布说明为准）', '暂无官方版本', '只在官方 Discord 的 #be-testing 频道分发，没有安装器；客户端改用 BepInEx 6'],
-  ['4.1.x', '0.16.9.5.40743（4.1.6）', '.NET 10 Desktop 与 ASP.NET Core，10.0.9 或更高', 'Fika 2.4.x，Headless 1.5.x', '当前正式版，服务端在 SPT_Runtime'],
+  ['5.0.x', '1.3.5.1.48982（5.0.1）', '.NET 10 Desktop 与 ASP.NET Core，10.0.9 或更高', 'Fika 3.0.x，Headless 2.0.x', '当前正式版，服务端在 SPT_Runtime；客户端改用 BepInEx 6'],
+  ['4.1.x', '0.16.9.5.40743（4.1.7）', '.NET 10 Desktop 与 ASP.NET Core，10.0.9 或更高', 'Fika 2.4.x，Headless 1.5.x', '上一个系列，服务端在 SPT_Runtime'],
   ['4.0.x', '0.16.9.0.40087（4.0.14）', '.NET 9 Desktop 与 ASP.NET Core，9.0.10 或更高', 'Fika 2.0 – 2.3.x', '服务端在 SPT 文件夹'],
   ['3.11.x', '0.16.1.3.35392（3.11.5）', '.NET 8 Runtime', 'Fika 插件 1.2.x', '旧版，本管理器面向 SPT 4.x'],
 ];
@@ -238,7 +282,7 @@ on('su-file', async el => { try { const r = await post('/api/pick-archive', {});
 on('su-refresh', () => loadReleases(true));
 on('su-notes', () => { SU.notes = !SU.notes; rerender('setup'); });
 on('su-tips', () => { SU.tips = !SU.tips; rerender('setup'); });
-on('su-reqs', () => openDlg({ cls: 'w', render: () => `${dlgHead('各版本需要什么', 'EFT 客户端版本必须和 SPT 完全一致；运行库要同一大版本、不低于表中版本')}<div class="db"><div class="pan tw"><table class="t"><thead><tr><th scope="col">SPT</th><th scope="col">EFT 客户端（该系列最新补丁）</th><th scope="col">运行库（x64）</th><th scope="col">Fika</th><th scope="col">说明</th></tr></thead><tbody>${SPT_REQUIREMENTS.map(r => `<tr${seriesOf(detected('main')?.sptVersion) === r[0] ? ' class="cur"' : ''}><th scope="row"><b>SPT ${r[0]}</b>${r[0] === '5.0.x' ? ' <span class="tag warn">测试版</span>' : ''}</th>${r.slice(1).map(x => `<td class="wr">${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="dim" style="font-size:12.5px">资料来自官方安装器的版本清单和官方 wiki。跨大版本升级（如 4.0 → 4.1）需要全新安装。</p></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x" data-af>知道了</button></span></footer>` }));
+on('su-reqs', () => openDlg({ cls: 'w', render: () => `${dlgHead('各版本需要什么', 'EFT 客户端版本必须和 SPT 完全一致；运行库要同一大版本、不低于表中版本')}<div class="db"><div class="pan tw"><table class="t"><thead><tr><th scope="col">SPT</th><th scope="col">EFT 客户端（该系列最新补丁）</th><th scope="col">运行库（x64）</th><th scope="col">Fika</th><th scope="col">说明</th></tr></thead><tbody>${SPT_REQUIREMENTS.map(r => `<tr${seriesOf(detected('main')?.sptVersion) === r[0] ? ' class="cur"' : ''}><th scope="row"><b>SPT ${r[0]}</b></th>${r.slice(1).map(x => `<td class="wr">${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="dim" style="font-size:12.5px">资料来自官方安装器的版本清单和官方 wiki。跨大版本升级（如 4.0 → 4.1）需要全新安装。</p></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x" data-af>知道了</button></span></footer>` }));
 on('su-runtime', async el => {
   if (SU.busy) return;
   SU.busy = 'rt'; SU.rtProg = '正在获取 Microsoft 官方运行库直链…'; rerender('setup', 'spt');
@@ -364,7 +408,7 @@ R.setup = function renderSetup() {
     <div class="fl"><span>SPT 发布包</span><div class="row" style="gap:8px">${seg([['online', '在线下载'], ['local', '用本地的包']], SU.pk, 'su-pk')}
     ${SU.pk === 'online' ? `${sel('SUX.rs', [['all', `全部来源（${SU.rels.length}）`], ['official', '官方安装器清单'], ['github', 'GitHub 发布页'], ['test', '测试版']], SU.rs, '版本来源')}${sel('SUX.rv', relList().length ? relList().map(r => [r.version, `SPT ${r.version}${r.gameVersion ? '（EFT ' + r.gameVersion + '）' : ''}${r.channel === 'test' ? ' 测试版' : ''}`]) : [['', SU.relLoad ? '正在读取…' : '没有可下载的版本']], SU.rv, 'SPT 版本')}<button type="button" class="icb bare" data-act="su-refresh" aria-label="刷新版本列表" title="刷新版本列表">${SU.relLoad ? '<span class="spin"></span>' : ic('refresh')}</button>`
       : `<input type="text" class="fld mono" style="flex:1 1 260px;width:auto" aria-label="本地 SPT 发布包" placeholder="和游戏版本匹配的发布包；游戏来源里已有 SPT 时留空" data-bind="SUX.lp" data-input="su-txt" data-k="lp" value="${esc(SU.lp)}"><button type="button" class="btn" data-act="su-file" data-k="lp">选择压缩包…</button>`}</div>
-    ${SU.pk === 'online' ? `<div class="row" style="gap:4px 12px"><span class="dim num">${esc(relInfo)}</span>${rel?.notes ? `<button type="button" class="more" data-act="su-notes" aria-expanded="${SU.notes}">版本说明${ic('chev')}</button>` : ''}</div>${rel?.notes ? fold(SU.notes, `<div class="desc" style="white-space:pre-wrap">${esc(rel.notes)}</div>`) : ''}${SU.rs === 'test' && !relList().length ? '<p class="dim">SPT 5.0 目前只有 Bleeding Edge 测试构建，只在官方 Discord 的 #be-testing 频道分发；按测试版说明装好后，在「已经装好了」里指定目录。</p>' : ''}${SU.warn ? `<p class="warn">${esc(SU.warn)}</p>` : ''}` : ''}</div>
+    ${SU.pk === 'online' ? `<div class="row" style="gap:4px 12px"><span class="dim num">${esc(relInfo)}</span>${rel?.notes ? `<button type="button" class="more" data-act="su-notes" aria-expanded="${SU.notes}">版本说明${ic('chev')}</button>` : ''}</div>${rel?.notes ? fold(SU.notes, `<div class="desc" style="white-space:pre-wrap">${esc(rel.notes)}</div>`) : ''}${SU.rs === 'test' && !relList().length ? '<p class="dim">现在没有公开发布的测试版。Bleeding Edge 测试构建只在官方 Discord 的 #be-testing 频道分发；按测试版说明装好后，在「已经装好了」里指定目录。</p>' : ''}${SU.warn ? `<p class="warn">${esc(SU.warn)}</p>` : ''}` : ''}</div>
     ${SU.plan ? `<div class="note info">${ic('info')}<div><b>检查通过，可以安装</b><p>装到 ${esc(SU.plan.target)}，${SU.plan.files} 个文件、${fmtSize(SU.plan.bytes)}，SPT ${esc(SU.plan.sptVersion)}${SU.plan.freeBytes == null ? '，没能读取剩余空间，请自己确认' : '，目标磁盘可用 ' + fmtSize(SU.plan.freeBytes)}。</p>${(SU.plan.notes || []).map(n => `<p>${esc(n)}</p>`).join('')}</div></div>` : ''}
     ${SU.pk === 'online' ? `<div class="row" style="gap:8px"><button type="button" class="btn pri" data-act="su-auto" data-install="1"${attr('disabled', need || !SU.rv || !!SU.busy)}>${SU.busy === 'auto' ? '<span class="spin"></span>' : ''}下载 SPT 并安装</button><button type="button" class="btn gho" data-act="su-auto" data-install="0"${attr('disabled', !SU.rv || !!SU.busy)}>${SU.busy === 'dl' ? '<span class="spin"></span>' : ''}仅下载发布包</button>${need ? `<span class="dim">${has ? '换一个空文件夹才能安装' : '先选好游戏来源和安装位置'}</span>` : ''}</div>`
       : `<div class="row" style="gap:8px"><button type="button" class="btn${SU.plan ? '' : ' pri'}" data-act="su-check"${attr('disabled', need || !!SU.busy)}>${SU.busy === 'chk' ? '<span class="spin"></span>' : ''}检查并预览</button>${SU.plan ? `<button type="button" class="btn pri" data-act="su-install"${attr('disabled', !!SU.busy)}>${SU.busy === 'install' ? '<span class="spin"></span>' : ''}确认安装</button><button type="button" class="btn gho" data-act="su-discard"${attr('disabled', !!SU.busy)}>取消</button>` : ''}</div>`}`)}
@@ -386,6 +430,8 @@ const SE = { px: null, mi: null, net: null, nb: false, nerr: '', sb: false, toc:
 const tocNow = () => TOC.filter(([k]) => k !== 'gfx' || !srvOnly());
 const TOC = [['dir', '目录'], ['env', 'SPT 环境'], ['upd', '模组更新'], ['bak', '档案备份'], ['gfx', '画面'], ['net', '网络与下载'], ['ai', 'AI'], ['log', '日志与上报'], ['look', '外观']];
 on('set-toc', el => { const s = $('#set-' + el.dataset.v); if (s) { SE.toc = el.dataset.v; SE.lock = Date.now(); s.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' }); rerender('set'); } });
+/** 从别的页面跳到设置里的某一节 */
+on('set-see', el => { const v = el.dataset.v; go('set'); setTimeout(() => ACT['set-toc']({ dataset: { v } }), 60); });
 on('set-dir', async el => {
   const k = el.dataset.k, title = { mainPath: '选择主端（装有 SPT 的游戏目录）', headlessPath: '选择 Fika 端目录' }[k];
   const p = await pickGameDir({ title, start: D.state?.[k] || '' });
@@ -492,9 +538,10 @@ R.set = function renderSet() {
   <section id="set-net" aria-labelledby="h-net"><h2 id="h-net">网络与下载</h2><div class="pan">
   <div class="opt"><div><b>下载代理</b><small>留空跟随系统；direct 为直连。填加速器的 HTTP 端口，例如 127.0.0.1:7890，不支持 SOCKS</small></div><input type="text" class="fld mono" style="width:320px" placeholder="127.0.0.1:7890" aria-label="下载代理" spellcheck="false" data-bind="SEX.px" data-input="net-in" data-k="px" value="${esc(SE.px ?? s.downloadProxy ?? '')}"></div>
   <div class="opt"><div><b>GitHub 镜像</b><small>第三方提供，只在直连 GitHub 失败后使用。不确定时留空</small></div><input type="text" class="fld mono" style="width:320px" placeholder="https://镜像域名/" aria-label="GitHub 镜像" spellcheck="false" data-bind="SEX.mi" data-input="net-in" data-k="mi" value="${esc(SE.mi ?? s.githubMirror ?? '')}"></div>
+  ${tokenRow()}
   <div class="opt"><div><b>连接测试</b>${netT}</div><button type="button" class="btn sm" data-act="net-test"${attr('disabled', SE.nb)}>${SE.nb ? '<span class="spin"></span>' : ''}${net ? '重新测试' : '测试连接'}</button><button type="button" class="btn sm pri" data-act="net-save">保存</button></div></div></section>
   ${aiSettings()}
-  <section id="set-log" aria-labelledby="h-log"><h2 id="h-log">日志与上报</h2><div class="pan"><div class="opt"><div><b>日志文件</b><small>按天保存在本机，平时不会上传</small></div><button type="button" class="btn sm" data-act="log-dir">打开目录</button></div><div class="opt"><div><b>上报问题</b><small>只有点提交时才会发送，会自动去掉用户名、密码和令牌</small></div><button type="button" class="btn sm" data-act="report">填写…</button></div></div></section>
+  <section id="set-log" aria-labelledby="h-log"><h2 id="h-log">日志与上报</h2><div class="pan"><div class="opt"><div><b>日志文件</b><small>按天保存在本机，平时不会上传</small></div><button type="button" class="btn sm" data-act="log-see">查看</button><button type="button" class="btn sm gho" data-act="log-dir">打开目录</button></div><div class="opt"><div><b>上报问题</b><small>只有点提交时才会发送，会自动去掉用户名、密码和令牌</small></div><button type="button" class="btn sm" data-act="report">填写…</button></div>${receiptRow()}</div></section>
   <section id="set-look" aria-labelledby="h-look"><h2 id="h-look">外观</h2><div class="pan">
   <div class="opt"><div><b>主题</b><small>跟随系统时随 Windows 的深色 / 浅色设置切换</small></div>${lookSeg('theme', [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])}</div>
   <div class="opt"><div><b>主题色</b></div><div class="sd" role="group" aria-label="主题色">${[['pine', '松绿', '#2b5c49'], ['cobalt', '钴蓝', '#2f559c'], ['amber', '琥珀', '#7a4d1c'], ['violet', '紫', '#5b4596'], ['graphite', '石墨', '#3f4549']].map(([v, n, h]) => `<button type="button" data-act="look" data-k="accent" data-v="${v}" aria-pressed="${Look.accent === v}" aria-label="${n}" title="${n}"><i style="background:${h}"></i></button>`).join('')}</div></div>
@@ -514,7 +561,54 @@ R.set = function renderSet() {
     });
   }
 };
-ENTER.set = () => { loadReleasesForTip(); if (!SU.rt) loadRuntimes(); loadBackups(); };
+ENTER.set = () => { loadReleasesForTip(); if (!SU.rt) loadRuntimes(); loadBackups(); loadReceipts(); tokenState(); };
+
+// ---------------- GitHub 访问令牌 ----------------
+const TK_URL = 'https://github.com/settings/personal-access-tokens/new';
+async function tokenState() { try { D.state.githubToken = await post('/api/github/token', { op: 'state' }); rerender('set'); } catch { /* 沿用上次读到的 */ } }
+function tokenRow() {
+  const t = D.state.githubToken || {}, num = n => `<span class="num">${Number(n).toLocaleString()}</span>`;
+  const d = t.bad ? '<span class="warn">GitHub 不认这个令牌了，可能已经过期。现在按没有填来查，每小时最多 <span class="num">60</span> 次</span>' : !t.saved ? `可选。不填也能用，每小时最多查 ${num(60)} 次；填了是 ${num(5000)} 次` : `每小时最多可以查 ${num(t.limit || 5000)} 次${t.limit ? `，这一小时还剩 ${num(t.remaining)} 次` : ''}`;
+  return `<div class="opt"><div><b>GitHub 访问令牌</b><small>${d}</small></div>${t.saved ? `<span class="${t.bad ? 'flag' : 'good'}">${ic(t.bad ? 'warn' : 'chk')}<span>${t.bad ? '已失效' : '已保存'} <span class="mono">…${esc(t.tail)}</span></span></span><button type="button" class="btn sm gho" data-act="tk-x">清除</button>` : ''}<button type="button" class="btn sm" data-act="tk-open">${t.saved ? '更换…' : '填写…'}</button></div>`;
+}
+/** 令牌换了：次数重新算，刚才没查成的再查一遍 */
+function tokenChanged(t) { D.state.githubToken = t; rerender('set', 'fika', 'updates'); if (UP.gh) { UP.gh.limitedUntil = 0; } if (PREP.data?.github?.failed) loadPrepCatalog(true, 'fika'); }
+on('tk-open', () => {
+  const K = { v: '', err: '', busy: false };
+  const d = openDlg({
+    cls: 'n', busy: () => K.busy,
+    render: () => `${dlgHead('GitHub 访问令牌', '只用来查询公开项目，不需要勾选任何权限')}<div class="db" style="gap:14px"><ol class="tkn"><li><i>1</i><span>登录 GitHub，新建一个令牌，权限留空</span><button type="button" class="btn sm" data-act="ext" data-url="${TK_URL}">打开网页${ic('ext', 'width:13px;height:13px')}</button></li><li><i>2</i><label for="tk-v">复制后粘贴到这里</label></li></ol>
+      <div class="fl"><input type="password" class="fld mono${K.err ? ' no' : ''}" id="tk-v" data-af autocomplete="off" spellcheck="false" placeholder="github_pat_…" data-bind="TKX.v" data-input="tk-in" data-enter="tk-go" value="${esc(K.v)}"${attr('disabled', K.busy)}><span class="${K.err ? 'bad' : 'dim'}" style="font-size:12.5px"${K.err ? ' role="alert"' : ''}>${esc(K.err || '加密后只保存在这台电脑，不会写进日志，也不会随上报发出去。')}</span></div></div>
+      <footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x"${attr('disabled', K.busy)}>取消</button><button type="button" class="btn pri" data-act="tk-go"${attr('disabled', !K.v.trim() || K.busy)}>${hold(`${K.busy ? '<span class="spin"></span>' : ''}验证并保存`, ['验证并保存'], true)}</button></span></footer>`,
+    onClose: () => { ROOTS.TKX.v = ''; },
+  });
+  d.K = K;
+});
+bindRoot('TKX', { v: '' });
+on('tk-in', el => { const d = topDlg(); d.K.v = el.value; d.K.err = ''; drawDlg(d); });
+on('tk-go', async () => {
+  const d = topDlg(), K = d.K; if (!K?.v.trim() || K.busy) return;
+  K.busy = true; K.err = ''; drawDlg(d);
+  try { const t = await post('/api/github/token', { op: 'save', token: K.v.trim() }); K.busy = false; closeDlg(d); log('已保存 GitHub 访问令牌', 'ok'); toast(`已保存，每小时最多可以查 ${Number(t.limit || 5000).toLocaleString()} 次`); tokenChanged(t); }
+  catch (e) { K.busy = false; K.err = e.message; drawDlg(d); $('#tk-v')?.focus(); }
+});
+on('tk-x', async () => {
+  try { tokenChanged(await post('/api/github/token', { op: 'clear' })); } catch (e) { log(e.message, 'err'); return; }
+  log('已清除 GitHub 访问令牌', 'ok');
+  toast('已清除令牌', { act: '撤销', run: async () => { try { tokenChanged(await post('/api/github/token', { op: 'undo' })); log('已放回 GitHub 访问令牌', 'ok'); } catch (e) { log(e.message, 'err'); } } });
+});
+
+// ---------------- 以前的日志、上报过的问题 ----------------
+/** 直接看最近的一份旧日志；没有旧的就看这次的 */
+on('log-see', async () => { setLogOpen(true); await loadLogDays(); LG.q = ''; if (LG.f !== 'all') setLogFilter('all'); setLogDay(LG.days[0] || ''); });
+const RCP = { items: [], ok: '' };
+async function loadReceipts() { try { RCP.items = (await api('/api/diagnostics/receipts')).items || []; rerender('set'); } catch (e) { log('读取上报记录失败：' + e.message, 'warn'); } }
+const receiptRow = () => `<div class="opt"><div><b>上报过的问题</b><small>${RCP.items.length ? `报过 <span class="num">${RCP.items.length}</span> 次，最近一次是${esc(sp(dayClock(RCP.items[0].at)))}` : '还没有上报过'}</small></div><button type="button" class="btn sm" data-act="rc-open"${attr('disabled', !RCP.items.length)}>查看…</button></div>`;
+on('rc-open', () => openDlg({
+  cls: '',
+  render: () => `${dlgHead('上报过的问题', '追问或补充时，提供编号就能找到对应的日志')}<div class="db"><ul class="pan rcl">${RCP.items.map(x => `<li data-key="${esc(x.id)}"><div><b class="wrap">${esc(x.title || '没有写标题')}</b><small><span class="num">${esc(dayClock(x.at))}</span> · <span class="num">${Number(x.files) || 0}</span> 个文件</small><small class="mono">${esc(x.id)}</small></div><button type="button" class="btn sm" data-act="rc-copy" data-id="${esc(x.id)}" aria-label="复制编号 ${esc(x.id)}">${hold(RCP.ok === x.id ? ic('chk') + '已复制' : '复制', ['已复制'], true)}</button></li>`).join('')}</ul></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x" data-af>关闭</button></span></footer>`,
+}));
+on('rc-copy', async el => { const id = el.dataset.id; try { await navigator.clipboard.writeText(id); } catch { toast('没有复制成，可以手动选中编号', { k: 'warn' }); return; } RCP.ok = id; redrawDlgs(); setTimeout(() => { if (RCP.ok === id) { RCP.ok = ''; redrawDlgs(); } }, 1400); });
 
 // ---------------- 上报问题 ----------------
 const RP_CATS = [['startup', '启动或闪退'], ['mods', '模组'], ['install', '安装 SPT'], ['fika', '联机'], ['download', '下载或网络'], ['localization', '汉化'], ['ui', '其他']];
@@ -536,7 +630,7 @@ on('report', async el => {
 const rpIds = () => [...[...RP.sel].filter(id => RP.items?.some(x => x.id === id)), ...RP.extra.map(x => x.id)];
 const rpSize = () => { const ids = new Set(rpIds()); return [...(RP.items || []), ...RP.extra].filter(x => ids.has(x.id)).reduce((s, x) => s + Number(x.cappedSize || x.size || 0), 0); };
 function reportHtml() {
-  if (RP.view === 'done') return `<div class="done"><span class="big">${ic('chk')}</span><h2>已经收到</h2><p>${esc(RP.meta)}<br>之后要追问或补充，提供下面的编号就行。</p><div class="code"><code>${esc(RP.code)}</code><button type="button" class="btn sm" data-act="rp-copy">${RP.copied ? ic('chk') + '已复制' : '复制'}</button></div><div class="row" style="gap:8px"><button type="button" class="btn gho" data-act="rp-again">再报一个</button><button type="button" class="btn pri" data-act="dlg-x" data-af>完成</button></div></div>`;
+  if (RP.view === 'done') return `<div class="done"><span class="big">${ic('chk')}</span><h2>已经收到</h2><p>${esc(RP.meta)}<br>之后要追问或补充，提供下面的编号就行。编号也会留在「设置」的「日志与上报」里。</p><div class="code"><code>${esc(RP.code)}</code><button type="button" class="btn sm" data-act="rp-copy">${RP.copied ? ic('chk') + '已复制' : '复制'}</button></div><div class="row" style="gap:8px"><button type="button" class="btn gho" data-act="rp-again">再报一个</button><button type="button" class="btn pri" data-act="dlg-x" data-af>完成</button></div></div>`;
   const groups = {};
   for (const x of RP.items || []) (groups[x.group] ||= []).push(x);
   const n = rpIds().length, total = (RP.items || []).length + RP.extra.length;
@@ -598,7 +692,7 @@ on('rp-send', async () => {
   try {
     const r = await post('/api/diagnostics/upload', p);
     RP.code = r.reportId || ''; RP.meta = `上传了 ${r.fileCount} 个文件（${fmtSize(r.size)}），已经去掉个人信息。`; RP.view = 'done'; RP.copied = false;
-    log('问题日志已上报，回执编号：' + RP.code, 'ok');
+    log('问题日志已上报，回执编号：' + RP.code, 'ok'); loadReceipts();
   } catch (e) { RP.err = e.message; log('上传问题日志失败：' + e.message, 'err', { quiet: true }); }
   finally { RP.busy = false; rpDraw(); }
 });

@@ -90,6 +90,7 @@ $env:Q = 'srv=1'; node scripts/ui-preview/layout.js
    - `node scripts/smoke-ai.js`
    - `node scripts/smoke-names.js`
    - `node scripts/smoke-loc.js`
+   - `node scripts/smoke-plans.js`
    - `node scripts/smoke-role.js`
 
 ## 5. 收尾、版本与 PR 检查

@@ -147,7 +147,7 @@ pub struct Release {
 }
 
 impl Release {
-    fn of(value: &Value) -> Self {
+    pub fn of(value: &Value) -> Self {
         let text = |field: &str| value.get(field).and_then(Value::as_str).unwrap_or("").to_string();
         Self {
             version: text("version"),
@@ -219,6 +219,18 @@ pub fn judge<'a>(releases: &'a [Release], current: &str, family: Option<&Family>
         Status::Latest
     };
     Verdict { status, target: target.filter(|_| better), newest }
+}
+
+/// 没说装着哪个版本时，这一端该对照哪个发布：能用的里最新的；都不能用就是全部里最新的。
+/// 和检查更新用同一套判断，免得一边说能更新到它，一边说它不适配。
+pub fn best_for<'a>(releases: &'a [Release], family: Option<&Family>) -> Option<&'a Release> {
+    let verdict = judge(releases, UNKNOWN_VERSION, family);
+    verdict.target.or(verdict.newest)
+}
+
+/// 已经查过的模组的作者。只读缓存，不联网。
+pub async fn known_authors(paths: &Paths) -> HashMap<u64, String> {
+    load_cache(paths).await.into_iter().filter(|(_, k)| !k.author.is_empty()).map(|(id, k)| (id, k.author)).collect()
 }
 
 // ---------------------------------------------------------------- 版本列表缓存
@@ -872,6 +884,17 @@ mod tests {
         assert_eq!(verdict(&list, "5.0.0", "5.0.0"), (Status::Latest, String::new(), "5.0.0".into()));
         assert_eq!(verdict(&list, "?", "4.1.5"), (Status::Update, "4.5.1".into(), "5.0.0".into()));
         assert_eq!(verdict(&list, "4.5.0", "").0, Status::Unknown);
+    }
+
+    /// 兼容性检查用：BigBrain 1.6.0 给 5.0 出了以后，4.1 上要对照的仍是 1.5.0
+    #[test]
+    fn the_release_to_compare_with_is_the_one_that_fits() {
+        let list = [release("1.6.0", "~5.0.0", 9), release("1.5.0", "~4.1.0", 8), release("1.3.1", "~4.0.0", 1)];
+        let best = |spt: &str| best_for(&list, project_family(spt).as_ref()).map(|r| r.version.as_str());
+        assert_eq!((best("4.1.5"), best("5.0.1"), best("4.0.13")), (Some("1.5.0"), Some("1.6.0"), Some("1.3.1")));
+        // 都不适配，或认不出 SPT 版本：看最新的
+        assert_eq!((best("3.11.4"), best("")), (Some("1.6.0"), Some("1.6.0")));
+        assert!(best_for(&[], project_family("4.1.5").as_ref()).is_none());
     }
 
     #[test]

@@ -18,11 +18,63 @@ pub const PATCHERS_DISABLED_REL: &str = "BepInEx\\patchers_disabled";
 pub fn protected_plugins() -> &'static [&'static str] {
     &["spt", "sptushonka"]
 }
+/// SPT 自带的预加载补丁：4.x 为 `spt-prepatch.dll`，5.0 起改名为 `sptushonka-prepatch.dll`。
 pub fn protected_patchers() -> &'static [&'static str] {
-    &["spt-prepatch.dll"]
+    &["spt-prepatch.dll", "sptushonka-prepatch.dll"]
 }
 pub fn protected_server() -> &'static [&'static str] {
     &[]
+}
+
+/// 名称是否属于 SPT 自带的客户端核心插件（兼容 `.dll` / `.disabled` 后缀）。
+pub fn is_protected_plugin(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    let stem = strip_suffix_ci(&lower, &[".disabled", ".dll"]);
+    protected_plugins().iter().any(|p| *p == lower || *p == stem)
+}
+
+/// 名称是否属于 SPT 自带的预加载核心补丁（兼容 4.x `spt-prepatch`、5.0 `sptushonka-prepatch` 及文件夹/停用后缀）。
+pub fn is_protected_patcher(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    let stem = strip_suffix_ci(&lower, &[".disabled", ".dll"]);
+    protected_patchers().iter().any(|p| {
+        *p == lower || *p == stem || strip_suffix_ci(p, &[".dll"]) == stem
+    })
+}
+
+/// 判断某个扫描出的组件是否属于 SPT 核心组件（强制「核心」标签、不可关闭或删除）。
+pub fn is_core_component(component: &str, key: &str) -> bool {
+    match component {
+        "patcher" => is_protected_patcher(key),
+        "client" => is_protected_plugin(key),
+        "server" => protected_server().iter().any(|p| *p == key.to_lowercase()),
+        _ => false,
+    }
+}
+
+/// 给定游戏目录相对路径，若该路径指向或位于 SPT 核心组件下，返回 `(component, core_key)`。
+pub fn core_owner_of_rel(rel: &str) -> Option<(String, String)> {
+    let normalized = rel.replace('/', "\\");
+    let trimmed = normalized.trim_start_matches('\\');
+    let lower = trimmed.to_lowercase();
+    for (prefix, component) in [
+        ("bepinex\\patchers\\", "patcher"),
+        ("bepinex\\patchers_disabled\\", "patcher"),
+        ("bepinex\\plugins\\", "client"),
+        ("bepinex\\plugins_disabled\\", "client"),
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let orig_rest = &trimmed[prefix.len()..];
+            let first = orig_rest.split('\\').next().unwrap_or("");
+            if first.is_empty() || rest.is_empty() {
+                return None;
+            }
+            if is_core_component(component, first) {
+                return Some((component.to_string(), first.to_string()));
+            }
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -92,8 +144,13 @@ pub struct ModRow {
     #[serde(rename = "logTarget")]
     pub log_target: String,
     pub protected: bool,
+    pub core: bool,
     #[serde(rename = "isFikaServer")]
     pub is_fika_server: bool,
+    #[serde(rename = "replacedBy", skip_serializing_if = "Vec::is_empty")]
+    pub replaced_by: Vec<crate::core_replace::CoreReplacement>,
+    #[serde(rename = "replacesCore", skip_serializing_if = "Vec::is_empty")]
+    pub replaces_core: Vec<String>,
     pub files: u64,
     pub size: u64,
 }
@@ -614,10 +671,11 @@ pub async fn scan_server_mods(root: &str) -> Vec<ModRow> {
                     }
                 },
                 log_target: log_info.as_ref().map(|i| i.target.clone()).unwrap_or_default(),
-                protected: protected_server()
-                    .iter()
-                    .any(|p| *p == name.to_lowercase()),
+                protected: is_core_component("server", &name),
+                core: is_core_component("server", &name),
                 is_fika_server: name.to_lowercase() == "fika-server",
+                replaced_by: Vec::new(),
+                replaces_core: Vec::new(),
                 files,
                 size,
             });
@@ -659,10 +717,10 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let Some(file_type) = crate::util::entry_type(&entry).await else { continue };
             let name = entry.file_name().to_string_lossy().to_string();
-            let lower = name.to_lowercase();
             let path = entry.path();
             if kind == "plugins" {
-                if enabled && protected_plugins().iter().any(|p| *p == lower) {
+                let is_core = is_protected_plugin(&name);
+                if enabled && is_core {
                     continue;
                 }
                 if file_type.is_dir() {
@@ -675,10 +733,13 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                         name: name.clone(),
                         name_source: "folder".to_string(),
                         version: String::new(),
-                        author: String::new(),
+                        author: if is_core { "SPT 核心".to_string() } else { String::new() },
                         log_target: String::new(),
-                        protected: protected_plugins().iter().any(|p| *p == lower),
+                        protected: is_core,
+                        core: is_core,
                         is_fika_server: false,
+                        replaced_by: Vec::new(),
+                        replaces_core: Vec::new(),
                         files,
                         size,
                     });
@@ -693,18 +754,20 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                         name: stripped.clone(),
                         name_source: "file".to_string(),
                         version: String::new(),
-                        author: String::new(),
+                        author: if is_core { "SPT 核心".to_string() } else { String::new() },
                         log_target: String::new(),
-                        protected: protected_plugins()
-                            .iter()
-                            .any(|p| *p == strip_suffix_ci(&lower, &[".dll"])),
+                        protected: is_core,
+                        core: is_core,
                         is_fika_server: false,
+                        replaced_by: Vec::new(),
+                        replaces_core: Vec::new(),
                         files: 1,
                         size,
                     });
                 }
             } else {
                 // 补丁可以是单个 DLL，也可以是文件夹（如 WTT-ContentBackportPatcher\），两种都列出
+                let is_core = is_protected_patcher(&name);
                 let (kind_name, display, size, files) = if file_type.is_dir() {
                     let (size, files) = dir_size_and_count(&path).await;
                     ("folder", name.clone(), size, files)
@@ -722,10 +785,13 @@ pub async fn scan_client_mods(root: &str) -> Vec<ModRow> {
                     name: display,
                     name_source: if kind_name == "folder" { "folder" } else { "file" }.to_string(),
                     version: String::new(),
-                    author: String::new(),
+                    author: if is_core { "SPT 核心".to_string() } else { String::new() },
                     log_target: String::new(),
-                    protected: protected_patchers().iter().any(|p| *p == lower),
+                    protected: is_core,
+                    core: is_core,
                     is_fika_server: false,
+                    replaced_by: Vec::new(),
+                    replaces_core: Vec::new(),
                     files,
                     size,
                 });
@@ -1021,7 +1087,31 @@ mod tests {
         assert_eq!((wtt.component.as_str(), wtt.kind.as_deref(), wtt.enabled, wtt.files), ("patcher", Some("folder"), true, 1));
         let old = rows.iter().find(|r| r.key == "Old.Patcher").expect("禁用的补丁文件夹应列出");
         assert!(!old.enabled);
-        assert!(rows.iter().any(|r| r.key == "spt-prepatch.dll" && r.protected));
+        assert!(rows.iter().any(|r| r.key == "spt-prepatch.dll" && r.protected && r.core));
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sptushonka_prepatch_is_protected_core_and_rel_mapping_works() {
+        let root = temp_project(&[
+            ("BepInEx/patchers/sptushonka-prepatch.dll", "core"),
+            ("BepInEx/plugins/sptushonka/SPTushonka.Core.dll", "core"),
+        ])
+        .await;
+        let rows = scan_client_mods(&root.to_string_lossy()).await;
+        let prepatch = rows.iter().find(|r| r.key == "sptushonka-prepatch.dll").expect("5.0 预补丁应列出");
+        assert!(prepatch.protected && prepatch.core);
+        assert_eq!(prepatch.author, "SPT 核心");
+        assert!(!rows.iter().any(|r| r.key == "sptushonka"), "正常启用的核心插件目录默认隐藏");
+        assert_eq!(
+            core_owner_of_rel(r"BepInEx\patchers\sptushonka-prepatch.dll"),
+            Some(("patcher".into(), "sptushonka-prepatch.dll".into()))
+        );
+        assert_eq!(
+            core_owner_of_rel("BepInEx/plugins/sptushonka/SPTushonka.Core.dll"),
+            Some(("client".into(), "sptushonka".into()))
+        );
+        assert_eq!(core_owner_of_rel(r"BepInEx\patchers\WTT-ContentBackportPatcher\a.dll"), None);
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }

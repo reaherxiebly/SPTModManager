@@ -53,8 +53,8 @@ async function setRole(role, path) {
   // 两边的内容完全不同，读完之前不沿用原来的显示
   Object.assign(FAR, { conn: '', live: false, st: '' }); ADR.list = null; LN.fail = ''; LN.farBad = false; LN.addr = '';
   D.lastMods = null; RC.list = []; RC.st = 'load'; FK.health = null; LT.to = 'main'; LZ.data = {}; LZ.ck.clear();
-  // 读目录要一会儿，这期间的定时刷新会用掉一次过渡，读完再要一次
-  soft('page'); await loadState(); soft('page');
+  // 读目录要一会儿，这期间的定时刷新会用掉一次过渡。读完再要一次，等前一次放完，不把它打断
+  soft('page'); await loadState(); arrive(U.page, 'page');
   loadRecords(); loadPrepCatalog(); loadBackups(); if (!farOn()) loadAddresses();
   if (SV.st) loadSaves(true, U.page !== 'save'); // 换了目录，存档要重新认
   return true;

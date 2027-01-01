@@ -4,7 +4,7 @@
 //! Releases 是自由填写的，没有 Forge 那样的「适配版本」字段。能从标签、标题、文件名、说明里认出来的
 //! 就按它判断；认不出来的不猜，交给用户确认（`Status::Ask`），自动更新也不会装。
 //!
-//! 匿名访问每小时只能查 60 次，所以每个项目只发一个请求，结果缓存在
+//! 匿名访问每小时只能查 60 次（填了访问令牌是 5,000 次，见 gh_token.rs），所以每个项目只发一个请求，结果缓存在
 //! `<数据目录>\library\github-cache.json`，被限制时记下恢复时间，到点之前不再请求。
 
 use crate::archive::Analysis;
@@ -14,6 +14,7 @@ use crate::download::{check_sha256, describe_error, DownloadMode, DownloadReques
 use crate::error::{AppError, AppResult};
 use crate::conflicts::{OnConflict, Scan};
 use crate::forge_ops::{Fetched, Package};
+use crate::gh_token::limited_by;
 use crate::library::Library;
 use crate::links::UNKNOWN_VERSION;
 use crate::paths::Paths;
@@ -708,6 +709,76 @@ pub fn supports(repo: &Repo, family: &Family) -> Option<Option<String>> {
     repo.releases.first()?.mains().all(|f| !f.constraint.is_empty()).then_some(None)
 }
 
+/// 给某个 SPT 版本挑出来的发布，以及要下载的文件。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Component {
+    pub tag: String,
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+    pub published: String,
+    pub page: String,
+}
+
+/// 版本跟着 SPT 走的组件（Fika）：挑这个 SPT 能用的发布里最新的。GitHub 上「最新」的那个可能是给别的系列的，
+/// 例如 5.0 用的 3.0.0 出来以后，又给 4.1 出了 2.4.8。`known` 是 Forge 上写明的（版本号，适配的 SPT），比发布说明可靠。
+///
+/// 都没写的，先沿用同一个大版本里前一个写明的；前面也没有写明的，就按「SPT 版本只会越来越新」推断。
+/// 确定没有能用的返回 `None`。
+pub fn component_for(repo: &Repo, known: &[(String, String)], family: Option<&Family>) -> Option<Component> {
+    let mut list: Vec<(&Release, &Asset)> =
+        repo.releases.iter().filter_map(|r| Some((r, r.best(family, Asset::main)?))).collect();
+    if list.iter().any(|(r, _)| !r.prerelease && !is_prerelease(&r.version)) {
+        list.retain(|(r, _)| !r.prerelease && !is_prerelease(&r.version));
+    }
+    list.sort_by(|(a, _), (b, _)| cmp_mod_version(&b.version, &a.version));
+    let pick = |i: usize| {
+        let (release, file): (&Release, &Asset) = *list.get(i)?;
+        Some(Component {
+            tag: release.tag.clone(),
+            name: file.name.clone(),
+            url: file.url.clone(),
+            size: file.size,
+            sha256: file.sha256.clone(),
+            published: release.published.clone(),
+            page: release.url.clone(),
+        })
+    };
+    let Some((family, target)) = family.and_then(|f| Some((f, f.version.or(f.min)?))) else { return pick(0) };
+
+    let written = |(release, file): &(&Release, &Asset)| -> Option<String> {
+        let on_forge = known.iter().find(|(v, _)| cmp_mod_version(v, &release.version).is_eq()).map(|(_, c)| c);
+        on_forge.into_iter().chain([&file.constraint]).find(|c| !c.is_empty()).cloned()
+    };
+    let major = |r: &Release| r.version.split(['.', '-']).next().unwrap_or("").to_string();
+    let constraints: Vec<Option<String>> = (0..list.len())
+        .map(|i| list[i..].iter().take_while(|(r, _)| major(r) == major(list[i].0)).find_map(written))
+        .collect();
+
+    // 只写了同系列别的补丁时，选离得最近的：4.1.0 上用写 4.1.1 的，不用写 4.1.7 的
+    let fits = constraints.iter().enumerate().filter_map(|(i, constraint)| {
+        let range = parse_spt_range(constraint.as_deref()?)?;
+        let gap = range.min.filter(|m| m[..2] == target[..2]).map_or(u32::MAX, |m| m[2].abs_diff(target[2]));
+        match compat_level(Some(&range), Some(family))? {
+            CompatLevel::Exact => Some((0, 0, i)),
+            CompatLevel::Series => Some((1, gap, i)),
+            CompatLevel::Other => None,
+        }
+    });
+    if let Some((_, _, i)) = fits.min() {
+        return pick(i);
+    }
+    let line = (target[0], target[1]);
+    let about: Vec<Option<(u32, u32)>> = constraints.iter().map(|c| series(c.as_deref()?)).collect();
+    let open = (0..list.len()).find(|&i| {
+        constraints[i].is_none()
+            && about[..i].iter().flatten().all(|s| *s > line)
+            && about[i + 1..].iter().flatten().all(|s| *s < line)
+    });
+    pick(open?)
+}
+
 /// 检查结果里 `target` 一项。
 pub fn target_json(repo: &Repo, pick: &Pick, family: Option<&Family>) -> Value {
     json!({
@@ -792,18 +863,27 @@ impl GitHub {
         cache.filter(|c| c.schema == SCHEMA).unwrap_or(Cache { schema: SCHEMA, ..Default::default() })
     }
 
-    async fn get(&self, path: &str) -> Answer {
-        let request = self
-            .net
+    fn request(&self, path: &str) -> reqwest::RequestBuilder {
+        self.net
             .api_client()
             .get(format!("{}{path}", self.base))
             .header("User-Agent", APP_UA)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .timeout(std::time::Duration::from_secs(20));
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(err) => return Answer::Failed(describe_error(&err, "api.github.com")),
+            .timeout(std::time::Duration::from_secs(20))
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        let response = loop {
+            let (request, used) = self.net.github.attach(self.request(path));
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(err) => return Answer::Failed(describe_error(&err, "api.github.com")),
+            };
+            // 令牌失效了：不带令牌再查一次
+            if !self.net.github.note(response.status().as_u16(), response.headers(), &used) {
+                break response;
+            }
         };
         let status = response.status().as_u16();
         if response.status().is_success() {
@@ -812,17 +892,46 @@ impl GitHub {
                 Err(err) => Answer::Failed(format!("GitHub 返回的内容不完整: {err}")),
             };
         }
-        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-        let now = chrono::Utc::now().timestamp_millis();
-        match status {
-            404 | 451 => Answer::Missing,
-            403 | 429 => match (header("retry-after"), header("x-ratelimit-remaining"), header("x-ratelimit-reset")) {
-                (Some(seconds), _, _) => Answer::Limited(now + seconds.clamp(1, 86_400) * 1000),
-                (_, Some(0), Some(reset)) => Answer::Limited((reset * 1000).clamp(now + 1000, now + 86_400_000)),
-                _ if status == 429 => Answer::Limited(now + 60_000),
-                _ => Answer::Failed("GitHub 拒绝了访问（HTTP 403）".into()),
-            },
+        match (status, limited_by(status, response.headers())) {
+            (404 | 451, _) => Answer::Missing,
+            (_, Some(until)) => Answer::Limited(until),
+            (403, _) => Answer::Failed("GitHub 拒绝了访问（HTTP 403）".into()),
             _ => Answer::Failed(format!("GitHub 返回 HTTP {status}")),
+        }
+    }
+
+    /// 问 GitHub 认不认这个令牌。认的话返回（每小时次数，还剩，恢复时间毫秒）。这一问不占次数。
+    pub async fn check_token(&self, token: &str) -> AppResult<(i64, i64, i64)> {
+        let response = self
+            .request("/rate_limit")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| AppError::new(format!("没能连上 GitHub，令牌没有保存：{}", describe_error(&err, "api.github.com"))))?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(AppError::new(crate::gh_token::REJECTED)),
+            code => return Err(AppError::new(format!("GitHub 返回 HTTP {code}，令牌没有保存，请稍后再试"))),
+        }
+        let value: Value = response.json().await.map_err(|err| AppError::new(format!("GitHub 返回的内容不完整: {err}")))?;
+        let core = |name: &str| value["resources"]["core"][name].as_i64().unwrap_or(0);
+        Ok((core("limit"), core("remaining"), core("reset").saturating_mul(1000)))
+    }
+
+    pub fn limit_text(&self, until: i64) -> String {
+        self.net.github.limit_text(until)
+    }
+
+    /// 换了令牌后次数重新算，之前记下的限制作废。
+    pub async fn forget_limit(&self) {
+        let _guard = self.lock.lock().await;
+        let mut cache = self.load().await;
+        if cache.limited_until == 0 {
+            return;
+        }
+        cache.limited_until = 0;
+        if let Ok(value) = serde_json::to_value(&cache) {
+            let _ = write_json_atomic(&self.file, &value).await;
         }
     }
 
@@ -1338,6 +1447,54 @@ mod tests {
         let v = judge(repo, kind, current, project_family(spt).as_ref());
         let target = v.target.map(|p| p.file.map_or(format!("{}?", p.version()), |f| f.name.clone())).unwrap_or_default();
         (v.status, target, v.newest.map(|(version, spt)| format!("{version} {spt}")).unwrap_or_default())
+    }
+
+    /// 2026-12-31 的真实情况：5.0 用的 3.0.0 出来以后，又给 4.1 出了 2.4.8，「最新」的并不适合 5.0
+    #[test]
+    fn components_follow_the_spt_version() {
+        let plugin = repo("project-fika/Fika-Plugin", &[
+            ("v2.4.8", "# Compatible with EFT 0.16.9.40743", "2026-12-31", &["Fika.Release.2.4.8.zip"]),
+            ("v3.0.0", "- Updated to SPT 5.0.0", "2026-12-22", &["Fika.Release.3.0.0.zip"]),
+            ("v2.4.7", "# Compatible with EFT 0.16.9.40743", "2026-12-19", &["Fika.Release.2.4.7.zip"]),
+            ("v2.4.6", "", "2026-10-15", &["Fika.Release.2.4.6.zip"]),
+            ("v2.4.0", "- Updated to SPT 4.1.X", "2026-08-03", &["Fika.Release.2.4.0.zip"]),
+            ("v2.3.9", "", "2026-07-28", &["Fika.Release.2.3.9.zip"]),
+        ]);
+        let known: Vec<(String, String)> = [("2.4.8", "~4.1.0"), ("3.0.0", "~5.0.0"), ("2.4.7", "~4.1.7"), ("2.4.6", "~4.1.3"), ("2.4.0", "~4.1.1"), ("2.3.9", "~4.0.13")]
+            .map(|(v, c)| (v.to_string(), c.to_string()))
+            .to_vec();
+        let pick = |repo: &Repo, known: &[(String, String)], spt: &str| {
+            component_for(repo, known, project_family(spt).as_ref()).map(|c| c.tag).unwrap_or_default()
+        };
+        for (spt, tag) in [("4.1.5", "v2.4.8"), ("4.1.0", "v2.4.8"), ("5.0.1", "v3.0.0"), ("4.0.13", "v2.3.9"), ("5.1.0", ""), ("", "v3.0.0")] {
+            assert_eq!(pick(&plugin, &known, spt), tag, "SPT {spt}");
+        }
+        // 2.4.8 还没登记到 Forge 时，沿用 2.4.7 的约束：4.1.5 用 2.4.6，4.1.7 才用它
+        assert_eq!((pick(&plugin, &known[1..], "4.1.5"), pick(&plugin, &known[1..], "4.1.7")), ("v2.4.6".into(), "v2.4.8".into()));
+        // 只写了同系列别的补丁：选离得最近的
+        assert_eq!(pick(&plugin, &known[1..], "4.1.0"), "v2.4.0");
+        // 连不上 Forge 时靠发布说明
+        for (spt, tag) in [("4.1.5", "v2.4.8"), ("5.0.1", "v3.0.0"), ("4.0.13", "v2.3.9"), ("5.1.0", "")] {
+            assert_eq!(pick(&plugin, &[], spt), tag, "没有 Forge，SPT {spt}");
+        }
+
+        // Headless 不在 Forge 上，4.0 时的发布从没写过 SPT
+        let headless = repo("project-fika/Fika-Headless", &[
+            ("v2.0.0", "- Updated to SPT 5.0.0\r\n- Requires Fika 3.0.0", "2026-12-22", &["Fika.Headless.2.0.0.zip"]),
+            ("v1.5.4", "- Cleaned up references", "2026-12-19", &["Fika.Headless.1.5.4.zip"]),
+            ("v1.5.0", "- Updated to SPT 4.1.X", "2026-08-03", &["Fika.Headless.1.5.0.zip"]),
+            ("v1.4.15", "- less CPU usage", "2026-07-15", &["Fika.Headless.1.4.15.zip"]),
+            ("v1.4.14", "", "2026-07-05", &["Fika.Headless.1.4.14.zip"]),
+        ]);
+        for (spt, tag) in [("5.0.1", "v2.0.0"), ("4.1.7", "v1.5.4"), ("4.0.13", "v1.4.15"), ("5.1.0", "")] {
+            assert_eq!(pick(&headless, &[], spt), tag, "Headless，SPT {spt}");
+        }
+        // 换了大版本却没写适配哪个：不沿用旧大版本的，按先后推断是给更新的 SPT 的
+        let silent = repo("a/b", &[("v2.0.0", "", "2026-12-22", &["b-2.0.0.zip"]), ("v1.5.0", "SPT 4.1", "2026-08-03", &["b-1.5.0.zip"])]);
+        assert_eq!((pick(&silent, &[], "5.0.0"), pick(&silent, &[], "4.1.5")), ("v2.0.0".into(), "v1.5.0".into()));
+        // 有正式版时不选预发布版
+        let beta = repo("a/c", &[("v2.0.0-beta1", "SPT 4.1", "2026-12-22", &["c-2.0.0.zip"]), ("v1.5.0", "SPT 4.1", "2026-08-03", &["c-1.5.0.zip"])]);
+        assert_eq!(pick(&beta, &[], "4.1.5"), "v1.5.0");
     }
 
     /// 都取自真实项目的标签
