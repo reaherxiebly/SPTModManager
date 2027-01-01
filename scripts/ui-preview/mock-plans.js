@@ -19,7 +19,7 @@
   let tok = has('tok') ? { tail: 'x7Qa', bad: Q.get('tok') === 'bad' } : null, gone = null;
   const tokState = () => tok ? { saved: true, tail: tok.tail, bad: !!tok.bad, limit: tok.bad ? 60 : 5000, remaining: tok.bad ? 41 : 4968, reset: Date.now() + 1800e3 } : { saved: false, tail: '', bad: false, limit: 0, remaining: 0, reset: 0 };
   const LINES = {
-    [ymd(0)]: [['08:02:11', 'info', '启动 SPT 模组管理器 v2.27.0 (便携模式=true)'], ['08:02:12', 'ok', '就绪。'], ['08:06:40', 'ok', '已关闭 1 个模组：Raid Timer']],
+    [ymd(0)]: [['08:02:11', 'info', '启动 SPT 模组管理器 v2.28.0 (便携模式=true)'], ['08:02:12', 'ok', '就绪。'], ['08:06:40', 'ok', '已关闭 1 个模组：Raid Timer']],
     [ymd(1)]: [['21:40:02', 'ok', '就绪。'], ['21:40:36', 'ok', '服务器加载完成 (127.0.0.1:6969)'], ['21:58:20', 'warn', '主端游戏异常退出，退出码 -1073741819'], ['21:58:21', 'err', 'BepInEx 日志里有 1 个错误：SAIN 加载失败，缺少 BigBrain 1.4.0'], ['22:01:47', 'ok', 'BigBrain v1.4.0 安装完成 → 主端 3 个文件、Fika 端 3 个文件']],
     [ymd(3)]: Array.from({ length: 60 }, (_, i) => [`11:${String(i).padStart(2, '0')}:08`, i % 9 ? 'info' : 'warn', `正在检查第 ${i + 1} 个文件`]),
   };
