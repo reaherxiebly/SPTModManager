@@ -30,7 +30,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # 解码未声明 UTF-8 的 ZIP 文件名（国内打包工具常用 GBK）。
 encoding_rs = "0.8"
-walkdir = "2"
+walkdir = "3"
 
 sha2 = "0.11"
 md-5 = "0.11"
