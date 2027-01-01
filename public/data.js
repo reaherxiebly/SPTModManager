@@ -39,6 +39,21 @@ const installedText = list => (list || []).map(i => `${i.projectName || sideLabe
 const HEADLESS_BAD = [/ram\s*cleaner/i, /vram\s*cleaner/i, /de-?clutter/i, /performance/i, /graphics/i, /reshade/i, /filmlook/i, /画质/i, /滤镜/i];
 const hasFika = () => !!D.state?.headlessPath;
 const hasMain = () => !!D.state?.mainPath;
+const hasArchiveDir = () => !!D.state?.archiveDir;
+const archiveDirInvalid = () => hasArchiveDir() && D.state?.archiveDirExists === false;
+const hasValidArchiveDir = () => hasArchiveDir() && D.state?.archiveDirExists !== false;
+/** 需要读写压缩包目录前确认已设置且存在；未设置或失效时弹窗引导用户选择 */
+async function ensureArchiveDir(hint = '下载的模组压缩包会保存在这里，不会移动原目录里的文件') {
+  if (hasValidArchiveDir()) return true;
+  const bad = archiveDirInvalid();
+  const p = await pickFolder({
+    title: '选择模组压缩包目录',
+    start: D.state?.archiveDir || '',
+    hint: bad ? '原目录已不存在，请重新选择一个文件夹存放模组压缩包' : hint,
+  });
+  if (!p) return false;
+  return saveConfig({ archiveDir: p }, (hasArchiveDir() ? '压缩包目录已改为 ' : '压缩包目录已设为 ') + p);
+}
 /** 这台电脑只当服务器：一个目录，没有启动器和游戏 */
 const srvOnly = () => !!D.state?.serverOnly;
 /** 服务端在别的电脑上 */
@@ -200,6 +215,7 @@ async function refreshMods() {
 async function loadArchives() {
   try {
     const r = await api('/api/archives');
+    if (D.state && typeof r.exists === 'boolean') D.state.archiveDirExists = r.exists;
     for (const old of D.archives) {
       const next = r.files.find(f => f.name === old.name);
       if (!next || next.size !== old.size || next.mtime !== old.mtime) delete D.analysis[old.name];

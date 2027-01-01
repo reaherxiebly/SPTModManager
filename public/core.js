@@ -576,33 +576,46 @@ function choose({ title, text = '', html = '', buttons, cls = 'n' }) {
 // ---------------- 文件夹选择 ----------------
 function pickFolder({ title = '选择文件夹', start = '', hint = '' } = {}) {
   return new Promise(res => {
-    const F = { cur: '', pick: '', list: null, err: '', parent: '', req: 0 };
-    const load = async p => {
+    const parentOf = p => {
+      const clean = String(p || '').replace(/[\\/]+$/, '');
+      if (!clean || /^[A-Za-z]:$/.test(clean)) return '';
+      const i = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'));
+      if (i < 0) return '';
+      const up = clean.slice(0, i);
+      return /^[A-Za-z]:$/.test(up) ? up + '\\' : up;
+    };
+    const F = { cur: '', pick: '', list: null, err: '', parent: '', note: '', req: 0 };
+    const load = async (p, { fallback = false, note = '' } = {}) => {
       // 读得快就直接换上新目录；超过 0.2 秒才换成加载提示，列表不会每进一层都空一下
       const req = ++F.req, slow = setTimeout(() => { if (req === F.req) { F.list = null; F.err = ''; F.pick = ''; drawDlg(d); } }, 200);
       try {
-        const r = await api('/api/browse?path=' + encodeURIComponent(p || ''));
+        const r = await api('/api/browse?path=' + encodeURIComponent(p || '') + (fallback ? '&fallback=1' : ''));
         if (req !== F.req) return;
         F.err = ''; F.cur = r.current || ''; F.parent = r.parent || ''; F.list = r.entries || [];
+        F.note = note || (fallback && r.fallback && p ? (F.cur ? '原目录不存在，已定位到附近目录。' : '原目录不存在，请从下方重新选择。') : '');
       } catch (e) {
         if (req !== F.req) return;
-        F.err = e.message; F.list = []; F.parent = '';
+        if (fallback && p) {
+          clearTimeout(slow);
+          return load('', { fallback: false, note: '原目录不存在，请从下方重新选择。' });
+        }
+        F.cur = p || ''; F.parent = parentOf(p); F.err = e.message; F.list = []; F.note = '';
         log('读取目录失败：' + e.message, 'err', { quiet: true });
       } finally { clearTimeout(slow); }
       F.pick = ''; drawDlg(d);
       d.box.querySelector('.fdl')?.scrollTo(0, 0);
     };
-    const chosen = () => F.pick || F.cur;
+    const chosen = () => F.err ? '' : (F.pick || F.cur);
     const d = openDlg({
       cls: '',
       render: () => {
         const crumbs = F.cur ? F.cur.split(/[\\/]/).filter(Boolean) : [];
         const crumbHtml = `<button type="button" class="cb" data-act="fd-go" data-p="">此电脑</button>` + crumbs.map((c, i) => `<span class="dim">\\</span><button type="button" class="cb" data-act="fd-go" data-p="${esc(crumbs.slice(0, i + 1).join('\\') + (i === 0 ? '\\' : ''))}">${esc(c)}</button>`).join('');
         const rows = F.list === null ? `<li><div class="empty" style="padding:30px"><span class="spin"></span>正在读取目录…</div></li>`
-          : F.err ? `<li><div class="empty" role="alert" style="padding:30px"><b>无法读取这个目录</b><span>${esc(F.err)}</span></div></li>`
+          : F.err ? `<li><div class="empty" role="alert" style="padding:30px"><b>无法读取这个目录</b><span>${esc(F.err)}</span><button type="button" class="btn sm" data-act="fd-go" data-p="">回到此电脑</button></div></li>`
           : F.list.length ? F.list.map(e => `<li data-key="${esc(e.path)}"><button type="button" data-act="fd-pick" data-p="${esc(e.path)}" aria-pressed="${F.pick === e.path}">${ic('folder')}<span class="grow wrap">${esc(e.name)}</span></button><button type="button" class="icb bare" data-act="fd-go" data-p="${esc(e.path)}" aria-label="进入 ${esc(e.name)}" title="进入">${ic('chev', 'transform:rotate(-90deg)')}</button></li>`).join('')
           : `<li><div class="empty" style="padding:30px">这个文件夹是空的</div></li>`;
-        return `${dlgHead(title, hint)}<div class="db"><div class="cr">${crumbHtml}</div><ul class="pan fdl">${rows}</ul><p class="dim" style="font-size:12.5px">单击选中，双击或点右侧箭头进入。</p></div>
+        return `${dlgHead(title, hint)}<div class="db"><div class="cr">${crumbHtml}</div><ul class="pan fdl">${rows}</ul><p class="dim" style="font-size:12.5px">${esc(F.note)}单击选中，双击或点右侧箭头进入。</p></div>
           <footer class="df"><button type="button" class="btn gho" data-act="fd-go" data-p="${esc(F.parent)}"${attr('disabled', !F.cur)}>${ic('chev', 'transform:rotate(90deg)')}上一级</button><span class="end"><button type="button" class="btn" data-act="dlg-x">取消</button><button type="button" class="btn pri" data-act="fd-ok"${attr('disabled', !chosen())}>选择${chosen() ? '「' + esc(chosen().split(/[\\/]/).filter(Boolean).pop() || chosen()) + '」' : '此文件夹'}</button></span></footer>`;
       },
       onClose: r => { F.req++; res(typeof r === 'string' ? r : null); },
@@ -610,7 +623,7 @@ function pickFolder({ title = '选择文件夹', start = '', hint = '' } = {}) {
     d.F = F; d.load = load;
     d.box.addEventListener('dblclick', e => { const b = e.target.closest('[data-act="fd-pick"]'); if (b) load(b.dataset.p); });
     d.box.addEventListener('keydown', e => { const b = e.target.closest('[data-act="fd-pick"]'); if (b && e.key === 'Enter') { e.preventDefault(); load(b.dataset.p); } });
-    load(start);
+    load(start, { fallback: true });
   });
 }
 on('fd-go', el => topDlg()?.load?.(el.dataset.p));
@@ -704,6 +717,7 @@ on('dl-retry', async el => {
   if (again) { again(); return; }
   const m = /^forge-(\d+)-(.+)$/.exec(key);
   if (!m) { log('请回到原来的页面重新开始这个下载', 'warn'); return; }
+  if (!await ensureArchiveDir()) return;
   log(`重新下载 Forge 模组 #${m[1]} v${m[2]}（从已下载的部分继续）…`);
   watchDownloads();
   try { const r = await post('/api/forge/download', { id: m[1], version: m[2] }); log('下载完成：' + r.file + '，在「模组 → 压缩包」里安装', 'ok'); toast('下载完成：' + r.file); await loadArchives(); }

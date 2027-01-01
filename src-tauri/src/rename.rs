@@ -127,10 +127,13 @@ async fn rename_one(paths: &Paths, library: &Library, dir: &Path, item: &Rename)
 
 /// 批量改名。逐个处理，某一个失败不影响其他的。
 pub async fn rename_archives(paths: &Paths, library: &Library, archive_dir: &str, items: &[Rename]) -> AppResult<Value> {
-    if archive_dir.is_empty() {
-        return Err(AppError::new("未设置压缩包目录"));
+    if archive_dir.trim().is_empty() {
+        return Err(AppError::new("尚未设置模组压缩包目录，请先在「模组 → 压缩包」选择一个文件夹"));
     }
-    let dir: PathBuf = normalize_path(Path::new(archive_dir));
+    let dir: PathBuf = normalize_path(Path::new(archive_dir.trim()));
+    if !dir.is_dir() {
+        return Err(AppError::new(format!("模组压缩包目录不存在: {}，请重新选择目录", dir.display())));
+    }
     let _guard = crate::install_tx::lock().await;
     let (mut renamed, mut failed) = (Vec::new(), Vec::new());
     for item in items.iter().take(1000) {

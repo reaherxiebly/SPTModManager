@@ -1147,8 +1147,7 @@ impl GitHub {
         if let Some(record) = library.downloaded_file(&config.archive_dir, &link.id, &link.version, &file.name).await {
             return Ok((PathBuf::from(text(&record, "path")), true));
         }
-        let dest_dir = PathBuf::from(&config.archive_dir);
-        tokio::fs::create_dir_all(&dest_dir).await?;
+        let dest_dir = crate::config::require_archive_dir(config)?;
         let saved = self
             .net
             .download(DownloadRequest {

@@ -3,9 +3,10 @@
 //! 这台电脑只当服务器时（`server_only`）只有一个目录，放在 `main_path` 里：服务端和 Headless 都从那里运行，
 //! 界面上叫「服务器」，没有启动器和游戏。
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::paths::Paths;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 pub const DISPLAY_MODES: [(&str, u32); 3] =
     [("fullscreen", 0), ("borderless", 1), ("windowed", 3)];
@@ -132,8 +133,17 @@ pub async fn load_config(paths: &Paths) -> Config {
     if !["stop", "pause", "none"].contains(&config.headless_on_game_exit.as_str()) {
         config.headless_on_game_exit = default_headless_policy();
     }
-    if config.archive_dir.is_empty() {
-        config.archive_dir = paths.default_archive_dir().to_string_lossy().to_string();
+    config.archive_dir = config.archive_dir.trim().to_string();
+    // 旧版本会自动把不存在的 <app_dir>\downloads 写进配置；若目录从未创建则自动清空，已存在则保留。
+    if !config.archive_dir.is_empty() {
+        let configured = crate::util::normalize_path(Path::new(&config.archive_dir));
+        let legacy_default = crate::util::normalize_path(&paths.app_dir.join("downloads"));
+        if crate::util::win_key(&configured.to_string_lossy())
+            == crate::util::win_key(&legacy_default.to_string_lossy())
+            && !configured.is_dir()
+        {
+            config.archive_dir.clear();
+        }
     }
     if !DISPLAY_MODES.iter().any(|(name, _)| *name == config.display_mode) {
         config.display_mode = String::new();
@@ -143,6 +153,28 @@ pub async fn load_config(paths: &Paths) -> Config {
     config.remote_address = crate::remote::parse_address(&config.remote_address).unwrap_or_default();
     settle_role(&mut config);
     config
+}
+
+/// 压缩包目录是否已设置且在磁盘上实际存在。
+pub fn archive_dir_exists(config: &Config) -> bool {
+    let trimmed = config.archive_dir.trim();
+    !trimmed.is_empty() && Path::new(trimmed).is_dir()
+}
+
+/// 校验并取出可用的模组压缩包目录（未设置或失效时返回明确中文错误）。
+pub fn require_archive_dir(config: &Config) -> AppResult<PathBuf> {
+    let trimmed = config.archive_dir.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::new("尚未设置模组压缩包目录，请先在「模组 → 压缩包」选择一个文件夹"));
+    }
+    let dir = crate::util::normalize_path(Path::new(trimmed));
+    if dir.is_file() {
+        return Err(AppError::new(format!("模组压缩包路径不是文件夹: {}", dir.display())));
+    }
+    if !dir.is_dir() {
+        return Err(AppError::new(format!("模组压缩包目录不存在: {}，请重新选择目录", dir.display())));
+    }
+    Ok(dir)
 }
 
 /// 几个互斥的设置只留一个：只当服务器时没有 Fika 端，也不会去连别的服务端
@@ -242,5 +274,42 @@ mod tests {
         settle_role(&mut config);
         assert!(!config.server_only);
         assert!(headless_host(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn archive_dir_has_no_preset_and_clears_missing_legacy_default() {
+        let root = std::env::temp_dir().join(format!("spt-config-{}", crate::util::uid()));
+        let paths = Paths::new(root.join("app"), root.join("data"));
+
+        // 无配置文件时为空
+        let fresh = load_config(&paths).await;
+        assert_eq!(fresh.archive_dir, "");
+        assert!(!archive_dir_exists(&fresh));
+        assert!(require_archive_dir(&fresh).unwrap_err().error.contains("尚未设置"));
+
+        // 旧配置写入了不存在的 <app_dir>\downloads：读取时自动清空
+        let legacy = paths.app_dir.join("downloads");
+        save_config(&paths, &Config { archive_dir: legacy.to_string_lossy().to_string(), ..Default::default() }).await.unwrap();
+        let cleaned = load_config(&paths).await;
+        assert_eq!(cleaned.archive_dir, "");
+        assert!(!archive_dir_exists(&cleaned));
+
+        // 若 <app_dir>\downloads 实际存在：完整保留
+        std::fs::create_dir_all(&legacy).unwrap();
+        save_config(&paths, &Config { archive_dir: legacy.to_string_lossy().to_string(), ..Default::default() }).await.unwrap();
+        let kept = load_config(&paths).await;
+        assert_eq!(kept.archive_dir, legacy.to_string_lossy());
+        assert!(archive_dir_exists(&kept));
+        assert!(require_archive_dir(&kept).is_ok());
+
+        // 用户自选但已被删除的目录：保留原字符串以提示重选，且 require_archive_dir 明确报错
+        let custom_missing = root.join("custom-missing");
+        save_config(&paths, &Config { archive_dir: custom_missing.to_string_lossy().to_string(), ..Default::default() }).await.unwrap();
+        let missing = load_config(&paths).await;
+        assert_eq!(missing.archive_dir, custom_missing.to_string_lossy());
+        assert!(!archive_dir_exists(&missing));
+        assert!(require_archive_dir(&missing).unwrap_err().error.contains("不存在"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

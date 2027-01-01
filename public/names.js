@@ -437,6 +437,7 @@ on('td-in', el => { const T = topDlg().T; T.to = el.value; T.err = ''; nmDraw();
 on('td-again', () => tdRun(topDlg().T));
 on('td-go', async () => {
   const d = topDlg(), T = d.T; if (T.st !== 'fix') return;
+  if (!await ensureArchiveDir('整理后的压缩包会保存在这里，原文件不动')) return;
   T.st = 'work'; T.err = ''; nmDraw();
   let r; try { r = await post('/api/tidy/apply', { path: T.path, id: T.id, to: T.to.trim() + '.zip' }); }
   catch (e) { T.st = 'fix'; T.err = e.message; log(`整理目录失败（${T.name}）：${e.message}`, 'err', { quiet: true }); nmDraw(); return; }

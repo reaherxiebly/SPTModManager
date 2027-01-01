@@ -99,7 +99,7 @@ let aiDropQueued = () => {};
       const q = String(a.query || '').toLowerCase();
       const rows = D.archives.map(f => { const r = D.analysis[f.name], an = r && r !== 'error' ? r.analysis : null, fg = r && r !== 'error' ? r.forge : null; return { archive: f.name, name: fg?.name || an?.name, version: an?.version, spt: an?.compat?.label, contains: an ? [an.serverKeys.length && '服务端', (an.clientKeys.length || an.patcherKeys.length) && '客户端'].filter(Boolean).join('+') || '根目录文件' : r === 'error' ? '无法识别' : '还没有分析', installed: Object.fromEntries(ENDS().map(e => [e === 'main' ? 'main' : 'fika', endInstallText(r, e).t])), forge_id: fg?.id }; })
         .filter(x => (!q || `${x.archive} ${x.name}`.toLowerCase().includes(q)) && (!a.not_installed || Object.values(x.installed).every(t => t === '未安装' || t === '—')));
-      return { s: `${rows.length} 个压缩包`, d: { dir: D.state?.archiveDir, archives: rows.slice(0, 200) }, list: rows.slice(0, 60).map(x => x.archive) };
+      return { s: `${rows.length} 个压缩包`, d: { dir: D.state?.archiveDir || '', exists: hasValidArchiveDir(), note: !hasArchiveDir() ? '尚未设置模组压缩包目录，请用户先在「模组 → 压缩包」中选择一个文件夹。' : archiveDirInvalid() ? '模组压缩包目录不存在，请用户重新选择目录。' : undefined, archives: rows.slice(0, 200) }, list: rows.slice(0, 60).map(x => x.archive) };
     },
   });
   tool('search_library', 'read', '搜索模组库', '在 SPT 官方模组库 Forge 里搜索。搜索词用英文效果最好，按名称、简介匹配；想按用途找时可以换几个关键词多搜几次。默认只列适配当前 SPT 系列的。', { query: str('英文关键词，例如 SAIN、bots、loot、quest'), category: str('分类名，必须是 list_categories 返回的'), sort: str('排序', { enum: ['downloads', 'updated', 'published', 'name'] }), fika_only: yes('只看标注兼容 Fika 的'), any_version: yes('不限 SPT 版本'), page: num('第几页，从 1 开始') }, [], {
@@ -431,6 +431,7 @@ let aiDropQueued = () => {};
   tool('install_from_library', 'change', '安装模组', '从模组库下载并安装模组，默认选适配当前 SPT 的最新版本，并一起安装前置。', { id: num('模组库编号'), version: str('指定版本，不填选适配的最新版本'), end: END, with_dependencies: yes('是否一起安装前置，默认是'), force: yes('跨系列也强制安装，只有用户明确要求时才用') }, ['id'], {
     plan: a => planForge(a, true), label: (a, p) => p?.title || `安装模组库 #${a.id}`,
     run: async (a, p, chat) => {
+      if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录');
       watchDownloads();
       const r = await inQueue(chat, `正在安装 ${p.m.name} ${p.v.version}`, () => installAsking('/api/forge/install', { id: String(p.m.id), version: p.v.version, targets: p.ends, force: !!a.force, confirmExisting: true, withDependencies: p.deps.length > 0 }));
       notCancelled(r);
@@ -443,7 +444,7 @@ let aiDropQueued = () => {};
   });
   tool('download_from_library', 'change', '下载模组', '从模组库下载到压缩包目录，不安装。', { id: num('模组库编号'), version: str('指定版本，不填选适配的最新版本') }, ['id'], {
     plan: a => planForge(a, false), label: (a, p) => p?.title || `下载模组库 #${a.id}`,
-    run: async (a, p) => { watchDownloads(); const r = await post('/api/forge/download', { id: String(p.m.id), version: p.v.version }); log((r.reused ? '已复用本地文件：' : '下载完成：') + r.file, 'ok'); await loadArchives(); return { s: r.reused ? '本来就下载好了' : '已下载', d: { ok: true, archive: r.file } }; },
+    run: async (a, p) => { if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录'); watchDownloads(); const r = await post('/api/forge/download', { id: String(p.m.id), version: p.v.version }); log((r.reused ? '已复用本地文件：' : '下载完成：') + r.file, 'ok'); await loadArchives(); return { s: r.reused ? '本来就下载好了' : '已下载', d: { ok: true, archive: r.file } }; },
   });
   const pickArc = n => { const s = String(n || '').toLowerCase(), hits = D.archives.filter(f => f.name.toLowerCase() === s), more = hits.length ? hits : D.archives.filter(f => f.name.toLowerCase().includes(s)); if (more.length !== 1 || !s) throw new Error(more.length > 1 ? `对得上 ${more.length} 个压缩包：${more.slice(0, 8).map(f => f.name).join('、')}` : `压缩包目录里没有「${n}」`); return more[0].name; };
   tool('install_archive', 'change', '安装压缩包', '安装压缩包目录里已经下载好的模组。', { archive: str('压缩包文件名'), end: END, force: yes('跨系列也强制安装，只有用户明确要求时才用') }, ['archive'], {
@@ -527,6 +528,7 @@ let aiDropQueued = () => {};
     run: async (a, p) => {
       if (upLocked()) throw new Error('程序正在运行，要先停止才能更新模组');
       if (UP.run || UP.prep) throw new Error('正在更新模组，等它做完');
+      if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录');
       startRun(p.rows, p.deps, false, p.sure);
       const run = UP.run, st = r => run.s[r.id]; // 停下来的那些会从 run.s 里去掉
       await until(() => p.rows.every(r => !st(r) || ['done', 'err'].includes(st(r).s)), 3600000); await until(() => UP.run !== run, 15000).catch(() => {});
@@ -674,7 +676,7 @@ let aiDropQueued = () => {};
   tool('install_component', 'change', '安装官方组件', '下载并安装 Fika 服务端、Fika 客户端插件、Headless 等官方组件。', { id: str('组件 id，来自 list_components'), end: END }, ['id'], {
     plan: async a => { if (prepOld()) await loadPrepCatalog(); const x = PREP.data?.items.find(i => i.id === a.id); if (!x) throw new Error('没有这个组件，先用 list_components 查看'); if (x.kind === 'exe') throw new Error('这是安装程序，要用户自己在「安装 SPT」或「联机」页运行'); const ends = HEADLESS_ONLY.has(x.id) ? endsOf('fika') : endsOf(a.end, x.defaultTarget === 'headless' && hasFika() ? ['headless'] : ['main']); return { x, ends, title: `安装 ${x.name}`, ok: '安装', list: [['版本', x.remote?.version || '最新'], ['安装到', endsText(ends)], ['本地', x.localStatus]] }; },
     label: a => `安装组件 ${PREP.data?.items.find(i => i.id === a.id)?.name || a.id}`,
-    run: async (a, p, chat) => { watchDownloads(); const r = notCancelled(await inQueue(chat, `正在安装 ${p.x.name}`, async () => { const job = await post('/api/prep/install-item', { id: p.x.id, targets: p.ends, targetDir: '', launch: false, install: true }); return resumeInstall(await watchJob(job.jobId), p.ends); })); mustWrite(r.installed); log(`已安装 ${r.name}（${r.version}）→ ${installedText(r.installed)}`, 'ok'); await loadState(); return { s: `${r.version} 已装到${endsText(p.ends)}`, d: { ok: true, version: r.version } }; },
+    run: async (a, p, chat) => { if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录'); watchDownloads(); const r = notCancelled(await inQueue(chat, `正在安装 ${p.x.name}`, async () => { const job = await post('/api/prep/install-item', { id: p.x.id, targets: p.ends, targetDir: '', launch: false, install: true }); return resumeInstall(await watchJob(job.jobId), p.ends); })); mustWrite(r.installed); log(`已安装 ${r.name}（${r.version}）→ ${installedText(r.installed)}`, 'ok'); await loadState(); return { s: `${r.version} 已装到${endsText(p.ends)}`, d: { ok: true, version: r.version } }; },
   });
   tool('disable_headless_plugins', 'change', '禁用 Headless 插件', '只在 Headless 端禁用让它起不来的客户端插件，主端不受影响。先用 check_game 找出是哪些。', { keys: list('插件名，来自 check_game 的 headless.issues') }, ['keys'], {
     plan: async a => { const h = await api('/api/headless/issues'), keys = (a.keys || []).filter(k => h.issues.some(i => i.key === k)); if (!keys.length) throw new Error('这些插件不在 Headless 的报错里'); return { h, keys, title: `禁用 ${keys.length} 个 Headless 插件`, ok: '禁用', list: [['插件', keys.join('、')], ['说明', '主端和服务端不受影响，文件会保留']] }; },

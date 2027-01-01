@@ -420,11 +420,13 @@ pub async fn apply(paths: &Paths, library: &Library, archive_dir: &str, id: &str
     let root = root_of(paths, id)?;
     let ready = crate::util::read_json_safe(root.join("ready.json")).await.and_then(|v| serde_json::from_value::<Ready>(v).ok());
     let ready = ready.ok_or_else(|| AppError::new("还没有排好目录，请重新开始"))?;
-    if archive_dir.is_empty() {
-        return Err(AppError::new("未设置压缩包目录"));
+    if archive_dir.trim().is_empty() {
+        return Err(AppError::new("尚未设置模组压缩包目录，请先在「模组 → 压缩包」选择一个文件夹"));
     }
-    let dir = normalize_path(Path::new(archive_dir));
-    tokio::fs::create_dir_all(&dir).await?;
+    let dir = normalize_path(Path::new(archive_dir.trim()));
+    if !dir.is_dir() {
+        return Err(AppError::new(format!("模组压缩包目录不存在: {}，请重新选择目录", dir.display())));
+    }
     let name = check_name("a.zip", to)?;
     let (source, target) = (normalize_path(source), assert_inside(&dir, &dir.join(&name))?);
     let inside = source.parent().is_some_and(|p| win_key(&p.to_string_lossy()) == win_key(&dir.to_string_lossy()));
@@ -480,7 +482,13 @@ pub async fn apply(paths: &Paths, library: &Library, archive_dir: &str, id: &str
 
 /// 撤销整理：删掉新打包的，把原来的压缩包放回去。`name` 是整理后的文件名，`old` 是原来的文件名。
 pub async fn undo(paths: &Paths, library: &Library, archive_dir: &str, name: &str, kept: &str, old: &str) -> AppResult<PathBuf> {
-    let dir = normalize_path(Path::new(archive_dir));
+    if archive_dir.trim().is_empty() {
+        return Err(AppError::new("尚未设置模组压缩包目录，请先在「模组 → 压缩包」选择一个文件夹"));
+    }
+    let dir = normalize_path(Path::new(archive_dir.trim()));
+    if !dir.is_dir() {
+        return Err(AppError::new(format!("模组压缩包目录不存在: {}，请重新选择目录", dir.display())));
+    }
     let kept_dir = dir.join(KEPT_DIR);
     let kept = assert_inside(&kept_dir, &dir.join(kept))?;
     let (new, old_name) = (assert_inside(&dir, &dir.join(check_name("a.zip", name)?))?, check_name(old, old)?);

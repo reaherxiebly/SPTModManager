@@ -28,4 +28,4 @@ Compress-Archive -Path $src -DestinationPath (Join-Path $root 'SmokeMod-spt4.1.5
 Write-Output "夹具已生成: $root"
 Write-Output "游戏目录: $game"
 Write-Output "压缩包:   $(Join-Path $root 'SmokeMod-spt4.1.5.zip')"
-Write-Output "运行测试前把压缩包复制到应用数据目录的 downloads 下（默认与可执行文件同级）。"
+Write-Output "运行测试前请先在应用「模组 → 压缩包」中选择一个目录，并把压缩包放入该目录。"

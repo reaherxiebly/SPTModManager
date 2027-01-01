@@ -133,6 +133,9 @@ impl Library {
     }
 
     pub async fn downloaded(&self, archive_dir: &str, id: &str, version: &str) -> Option<Value> {
+        if archive_dir.trim().is_empty() {
+            return None;
+        }
         let record = read_json_safe(self.record_file(archive_dir, id, version)).await;
         self.valid(record).await
     }
@@ -154,6 +157,9 @@ impl Library {
 
     pub async fn downloads(&self, archive_dir: &str) -> Vec<Value> {
         let mut out = Vec::new();
+        if archive_dir.trim().is_empty() {
+            return out;
+        }
         let Ok(mut entries) = tokio::fs::read_dir(&self.dir).await else { return out };
         let target = crate::util::normalize_path(Path::new(archive_dir));
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -185,6 +191,9 @@ impl Library {
         version: &str,
         file: &Path,
     ) -> AppResult<Value> {
+        if archive_dir.trim().is_empty() {
+            return Err(crate::error::AppError::new("尚未设置模组压缩包目录"));
+        }
         let meta = tokio::fs::metadata(file).await?;
         let record = json!({
             "id": id,

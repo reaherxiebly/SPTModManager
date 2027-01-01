@@ -4,6 +4,8 @@
 //   T.update   /?dep=1&fail=1      批量更新、缺前置、更新失败
 //   T.link     /                   关联、撤销、自动更新、版本不明
 //   T.archive  /                   压缩包关联、安装确认
+//   T.arcempty /?noarc=1           压缩包目录未设置：空状态与下载前引导选择
+//   T.arcbad   /?badarc=1          压缩包目录失效：自动回退与不可读目录容错
 //   T.settings /                   设置里的「模组更新」
 //   T.running  /?running=1         程序正在运行
 //   T.offline  /?offline=1         连不上 Forge
@@ -1350,6 +1352,43 @@
       $('[data-act=mods-sub][data-v=tag]').click(); await w(() => $('.cats'));
       ok('分类页置顶系统强制核心分类', /核心/.test(txt('.cats')) && /系统强制/.test(txt('#scr-mods .view')) && !$('[data-act=tag-edit]') && !$('[data-act=tag-del]'));
       ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?noarc=1 */
+    arcempty: suite(async ok => {
+      await ready();
+      $('[data-act=mods-sub][data-v=arc]').click();
+      await w(() => /还没有设置模组压缩包目录/.test(txt('#scr-mods')));
+      ok('未设置提示与按钮', /未设置压缩包目录/.test(txt('.pth')) && /选择目录…/.test(txt('[data-act=arc-dir]')) && $('[data-act=arc-refresh]').disabled && /选择压缩包目录…/.test(txt('.empty')));
+      $('[data-act=arc-dir]').click();
+      await w(() => DLG.length && $$('.fdl [data-act=fd-pick]').length >= 2);
+      ok('初始弹出此电脑磁盘列表', /选择模组压缩包目录/.test(txt('.dlg h2')) && /此电脑/.test(txt('.cr')) && !$('[data-act=fd-ok]').disabled === false);
+      inTop('[data-act=dlg-x]').click(); await w(() => !DLG.length);
+      go('lib'); await w(() => $$('.li button').length > 0);
+      $$('.li button')[0].click(); await w(() => $('[data-act=lib-dl]:not([disabled])'));
+      $('[data-act=lib-dl]').click();
+      await w(() => DLG.length && /选择模组压缩包目录/.test(txt('.dlg h2')));
+      ok('模组库下载前引导选择目录', /选择模组压缩包目录/.test(txt('.dlg h2')));
+      $$('.fdl [data-act=fd-pick]')[1].click(); await sleep(60); inTop('[data-act=fd-ok]').click();
+      ok('选好目录后自动保存并继续', await w(() => D.state.archiveDir === 'E:\\' && D.state.archiveDirExists === true));
+      ok('没有错误', !LOGS.some(l => l.c === 'err'));
+    }),
+    /* ?badarc=1 */
+    arcbad: suite(async ok => {
+      await ready();
+      $('[data-act=mods-sub][data-v=arc]').click();
+      await w(() => /压缩包目录不存在/.test(txt('#scr-mods')));
+      ok('失效目录提示与重选按钮', /E:\\Missing\\downloads/.test(txt('.pth')) && /重新选择目录…/.test(txt('.empty')));
+      $('[data-act=arc-dir]').click();
+      await w(() => DLG.length && $$('.fdl [data-act=fd-pick]').length > 0);
+      ok('自动回退且无读取报错', !/无法读取这个目录/.test(txt('.dlg')) && /原目录不存在/.test(txt('.dlg')) && /E:/.test(txt('.cr')));
+      inTop('[data-act=fd-go][data-p=""]').click(); await w(() => $$('.fdl [data-act=fd-pick]').some(b => b.dataset.p === 'D:\\\\'));
+      inTop('[data-act=fd-go][data-p="D:\\\\"]').click(); await w(() => $$('.fdl [data-act=fd-pick]').some(b => b.dataset.p === 'D:\\\\Denied'));
+      inTop('[data-act=fd-go][data-p="D:\\\\Denied"]').click(); await w(() => /无法读取这个目录/.test(txt('.dlg')));
+      ok('报错时保留上一级并禁用确认', !inTop('.df [data-act=fd-go]').disabled && inTop('[data-act=fd-ok]').disabled && /回到此电脑/.test(txt('.fdl')));
+      inTop('.fdl [data-act=fd-go][data-p=""]').click(); await w(() => $$('.fdl [data-act=fd-pick]').some(b => b.dataset.p === 'E:\\\\'));
+      $$('.fdl [data-act=fd-pick]').find(b => b.dataset.p === 'E:\\').click(); await sleep(60); inTop('[data-act=fd-ok]').click();
+      ok('回到此电脑并重新选定目录', await w(() => D.state.archiveDir === 'E:\\' && D.state.archiveDirExists === true && !/压缩包目录不存在/.test(txt('#scr-mods'))));
+      ok('只产生预期的 Denied 读取错误', LOGS.filter(l => l.c === 'err').length === 1 && /拒绝访问/.test(LOGS.find(l => l.c === 'err').m));
     }),
   };
   return Object.keys(T).join(' ');

@@ -240,7 +240,7 @@ async function retryDeps(id) {
   if (LOST.busy) return;
   if (!byForge(id).length) await refreshMods(); // 刚装完就点时，列表里可能还没有这个模组
   const parent = { id: String(id), name: LOST.map[String(id)]?.name || '' }, list = lostOf(id).filter(d => d.can);
-  if (!list.length || LOST.busy) return;
+  if (!list.length || LOST.busy || !await ensureArchiveDir() || LOST.busy) return;
   LOST.busy = String(id); rerender('mods', 'lib');
   let bad = [];
   try { for (const d of list) bad.push(...await installDepsSequential([{ dep: { ...d, downloadable: true }, parent }], d.targets)); await refreshMods(); }

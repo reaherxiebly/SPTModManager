@@ -341,6 +341,7 @@ function saveRows(r, big) {
 const verRows = () => { const r = curRun(); return r?.on === VP.on ? runRows(r) : sgDone(VP.on) ? sgRows(VP.on) : []; };
 /** 从来源装某个版本。GitHub 上的先找到这个版本的文件 */
 async function vInstall(src, version, targets, force) {
+  if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录');
   if (!isGh(src.id)) return installAsking('/api/forge/install', { id: src.id, version, targets, force, confirmExisting: true, withDependencies: true });
   const p = await api('/api/github/project?url=' + encodeURIComponent(src.name));
   if (p.status !== 'ok') throw new Error(p.status === 'limited' ? 'GitHub 暂时不让查了，过一会儿再试' : p.error || '没有读到这个 GitHub 项目');
@@ -360,6 +361,7 @@ async function doRow(row, r) {
   let res;
   if (!swap && !r.big && it?.link && row.to) {
     const at = ends.filter(e => endParts(it, e).length);
+    if (!await ensureArchiveDir()) throw new Error('已取消：尚未设置模组压缩包目录');
     res = await installAsking('/api/updates/install', { id: it.link.id, ends: at.map(project => ({ project, version: row.to })) });
   } else if (arc) res = await installAsking('/api/archives/install', { names: [arc], targets: ends, force, forge: forgeHints([arc]) }).then(y => y.cancelled ? y : y.results?.[0]);
   else if (src && ver) res = await vInstall(src, ver, ends, force);

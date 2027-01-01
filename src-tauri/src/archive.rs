@@ -2902,7 +2902,7 @@ mod upgrade_tests {
         /// 在压缩包目录里放一个包，并像列表页那样缓存分析结果
         async fn archive(&self, name: &str, files: &[(&str, &[u8])]) -> Analysis {
             let analysis = self.package(files).await;
-            let file = put(&self.paths.default_archive_dir(), name, name.as_bytes());
+            let file = put(&self.paths.app_dir.join("downloads"), name, name.as_bytes());
             let cache = json!({ "name": name, "analysis": analysis_summary(&analysis) });
             Library::new(&self.paths).analysis(&file, Some(cache)).await.unwrap();
             analysis
@@ -2910,14 +2910,16 @@ mod upgrade_tests {
 
         /// 记下这个包来自 Forge（从 Forge 下载或手动关联时都会写）
         async fn record(&self, name: &str, id: &str, version: &str) {
-            let dir = self.paths.default_archive_dir();
+            let dir = self.paths.app_dir.join("downloads");
             let text = dir.to_string_lossy().to_string();
             Library::new(&self.paths).remember(&text, id, version, &dir.join(name)).await.unwrap();
+            let config = crate::config::Config { archive_dir: text, ..Default::default() };
+            let _ = crate::config::save_config(&self.paths, &config).await;
         }
 
         /// 与压缩包列表的安装命令相同：来源只看下载记录
         async fn install_listed(&self, name: &str, analysis: &Analysis, hint: Value) -> AppResult<InstallResult> {
-            let dir = self.paths.default_archive_dir().to_string_lossy().to_string();
+            let dir = self.paths.app_dir.join("downloads").to_string_lossy().to_string();
             let extra = archive_source(&Library::new(&self.paths).downloads(&dir).await, name, Some(&hint));
             install_to_project(&self.paths, analysis, &self.main, "Demo", name, &extra).await
         }
@@ -2951,8 +2953,8 @@ mod upgrade_tests {
         assert!(manifests.iter().any(|m| m["archive"] == "Demo-3.zip" && m["forgeId"].is_null()));
 
         // 下载后文件被换过：记录失效
-        put(&env.paths.default_archive_dir(), "Demo-2.zip", b"replaced by another file");
-        let dir = env.paths.default_archive_dir().to_string_lossy().to_string();
+        put(&env.paths.app_dir.join("downloads"), "Demo-2.zip", b"replaced by another file");
+        let dir = env.paths.app_dir.join("downloads").to_string_lossy().to_string();
         assert_eq!(archive_source(&Library::new(&env.paths).downloads(&dir).await, "Demo-2.zip", None), json!({}));
     }
 
@@ -2973,7 +2975,7 @@ mod upgrade_tests {
                     env.record("Demo-1.zip", "77", "1.0.0").await;
                 }
                 "file changed" => {
-                    put(&env.paths.default_archive_dir(), "Demo-1.zip", b"replaced by another file");
+                    put(&env.paths.app_dir.join("downloads"), "Demo-1.zip", b"replaced by another file");
                 }
                 // 另一个同名的包：里面的模组项和清单对不上
                 "other mod" => {

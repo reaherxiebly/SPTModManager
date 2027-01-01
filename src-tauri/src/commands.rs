@@ -7,9 +7,8 @@ use crate::archive::{
 };
 use crate::compat::{compat_label, compat_level, norm_ver, project_family, CompatLevel};
 use crate::config::{
-    list_projects, load_config, other_which, project_from_config, require_project, save_config,
-    Config,
-    Project,
+    archive_dir_exists, list_projects, load_config, other_which, project_from_config,
+    require_archive_dir, require_project, save_config, Config, Project,
 };
 use crate::conflicts::{OnConflict, Scan};
 use crate::detect::{detect_project, scan_client_mods, scan_server_mods};
@@ -72,6 +71,7 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "headlessEnabled": config.headless_enabled,
         "headlessPath": config.headless_path,
         "archiveDir": config.archive_dir,
+        "archiveDirExists": archive_dir_exists(&config),
         "headlessOnGameExit": config.headless_on_game_exit,
         "serverTarget": server_target,
         "prefsSnapshot": snapshot.map(|s| json!({
@@ -151,15 +151,17 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         config.display_mode = value.to_string();
     }
     if let Some(value) = body.get("archiveDir").and_then(|v| v.as_str()) {
-        let path = crate::util::normalize_path(Path::new(value));
-        if !value.is_empty() {
-            tokio::fs::create_dir_all(&path).await?;
-        }
-        config.archive_dir = if value.is_empty() {
-            state.paths.default_archive_dir().to_string_lossy().to_string()
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            config.archive_dir = String::new();
         } else {
-            path.to_string_lossy().to_string()
-        };
+            let path = crate::util::normalize_path(Path::new(trimmed));
+            if path.is_file() {
+                return Err(AppError::new(format!("选择的路径不是文件夹: {}", path.display())));
+            }
+            tokio::fs::create_dir_all(&path).await?;
+            config.archive_dir = path.to_string_lossy().to_string();
+        }
     }
     if let Some(value) = body.get("downloadProxy").and_then(|v| v.as_str()) {
         config.download_proxy = crate::download::normalize_proxy(value)?;
@@ -345,19 +347,71 @@ pub async fn prefs_snapshot(state: tauri::State<'_, AppState>) -> AppResult<Valu
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn browse_directory(path: String) -> AppResult<Value> {
-    if path.is_empty() {
-        let mut drives = Vec::new();
-        for letter in b'C'..=b'Z' {
-            let root = format!("{}:\\", letter as char);
-            if Path::new(&root).exists() {
-                drives.push(json!({ "name": root, "path": root }));
-            }
-        }
-        return Ok(json!({ "current": "", "parent": "", "entries": drives }));
+#[derive(Debug, PartialEq, Eq)]
+enum BrowseTarget {
+    Drives { fell_back: bool },
+    Dir { path: PathBuf, fell_back: bool },
+}
+
+/// 根据目标路径决定打开哪一层；开启 `fallback` 时，失效或不可读的起始路径会逐级向上回退，直至「此电脑」。
+fn resolve_browse_target(
+    raw: &str,
+    fallback: bool,
+    mut is_readable: impl FnMut(&Path) -> bool,
+) -> BrowseTarget {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return BrowseTarget::Drives { fell_back: false };
     }
-    let resolved = crate::util::normalize_path(Path::new(&path));
+    let resolved = crate::util::normalize_path(Path::new(trimmed));
+    if !fallback {
+        return BrowseTarget::Dir { path: resolved, fell_back: false };
+    }
+    let mut cur = resolved.as_path();
+    loop {
+        if is_readable(cur) {
+            return BrowseTarget::Dir {
+                path: cur.to_path_buf(),
+                fell_back: cur != resolved.as_path(),
+            };
+        }
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent,
+            _ => return BrowseTarget::Drives { fell_back: true },
+        }
+    }
+}
+
+fn list_drives_json() -> Vec<Value> {
+    let mut drives = Vec::new();
+    for letter in b'C'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        if Path::new(&root).exists() {
+            drives.push(json!({ "name": root, "path": root }));
+        }
+    }
+    drives
+}
+
+#[tauri::command]
+pub async fn browse_directory(path: String, fallback: Option<bool>) -> AppResult<Value> {
+    let allow_fallback = fallback.unwrap_or(false);
+    let target = tokio::task::spawn_blocking(move || {
+        resolve_browse_target(&path, allow_fallback, |p| p.is_dir() && std::fs::read_dir(p).is_ok())
+    })
+    .await
+    .map_err(|e| AppError::new(e.to_string()))?;
+    let (resolved, fell_back) = match target {
+        BrowseTarget::Drives { fell_back } => {
+            return Ok(json!({
+                "current": "",
+                "parent": "",
+                "fallback": fell_back,
+                "entries": list_drives_json(),
+            }));
+        }
+        BrowseTarget::Dir { path, fell_back } => (path, fell_back),
+    };
     let mut entries = Vec::new();
     let mut read = tokio::fs::read_dir(&resolved).await?;
     while let Ok(Some(entry)) = read.next_entry().await {
@@ -384,6 +438,7 @@ pub async fn browse_directory(path: String) -> AppResult<Value> {
     Ok(json!({
         "current": resolved.to_string_lossy(),
         "parent": parent,
+        "fallback": fell_back,
         "entries": entries,
     }))
 }
@@ -883,8 +938,8 @@ pub async fn copy_mod_to_project(state: tauri::State<'_, AppState>, body: Value)
 pub async fn list_archives(state: tauri::State<'_, AppState>) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
     let dir = config.archive_dir.clone();
-    if dir.is_empty() || !Path::new(&dir).exists() {
-        return Ok(json!({ "dir": dir, "files": [] }));
+    if dir.trim().is_empty() || !Path::new(&dir).is_dir() {
+        return Ok(json!({ "dir": dir, "exists": false, "files": [] }));
     }
     let mut files = Vec::new();
     let mut cache = HashMap::new();
@@ -925,15 +980,13 @@ pub async fn list_archives(state: tauri::State<'_, AppState>) -> AppResult<Value
             .partial_cmp(&a.get("mtime").and_then(|v| v.as_f64()).unwrap_or(0.0))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    Ok(json!({ "dir": dir, "files": files }))
+    Ok(json!({ "dir": dir, "exists": true, "files": files }))
 }
 
 #[tauri::command]
 pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    if config.archive_dir.is_empty() {
-        return Err(AppError::new("未设置压缩包目录"));
-    }
+    let dir = require_archive_dir(&config)?;
     let name = Path::new(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -941,7 +994,7 @@ pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> A
     if name.is_empty() || !is_archive_name(&name) {
         return Err(AppError::new("无效的压缩包名"));
     }
-    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    let file = assert_inside(&dir, &dir.join(&name))?;
     if !file.exists() {
         return Err(AppError::new(format!("文件不存在: {name}")));
     }
@@ -953,6 +1006,7 @@ pub async fn delete_archive(state: tauri::State<'_, AppState>, body: Value) -> A
 #[tauri::command]
 pub async fn rename_archives(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    require_archive_dir(&config)?;
     let items: Vec<crate::rename::Rename> = serde_json::from_value(body.get("items").cloned().unwrap_or_else(|| json!([])))?;
     crate::rename::rename_archives(&state.paths, &state.library, &config.archive_dir, &items).await
 }
@@ -968,11 +1022,11 @@ fn tidy_source(config: &Config, body: &Value) -> AppResult<(PathBuf, String)> {
         }
         return Ok((path, name));
     }
-    let dir = Path::new(&config.archive_dir);
-    let file = assert_inside(dir, &dir.join(name))?;
-    if config.archive_dir.is_empty() || !is_archive_name(name) || Path::new(name).file_name().is_none_or(|n| n != name) {
+    let dir = require_archive_dir(config)?;
+    if !is_archive_name(name) || Path::new(name).file_name().is_none_or(|n| n != name) {
         return Err(AppError::new("无效的压缩包名"));
     }
+    let file = assert_inside(&dir, &dir.join(name))?;
     Ok((file, name.to_string()))
 }
 
@@ -996,6 +1050,7 @@ pub async fn tidy_plan(state: tauri::State<'_, AppState>, body: Value) -> AppRes
 #[tauri::command]
 pub async fn tidy_apply(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    require_archive_dir(&config)?;
     let (file, _) = tidy_source(&config, &body)?;
     let known = state.library.analysis(&file, None).await.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
     let (saved, kept) =
@@ -1010,7 +1065,8 @@ pub async fn tidy_apply(state: tauri::State<'_, AppState>, body: Value) -> AppRe
 #[tauri::command]
 pub async fn tidy_undo(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    let known = state.library.analysis(&Path::new(&config.archive_dir).join(text_of(&body, "name")), None).await;
+    let dir = require_archive_dir(&config)?;
+    let known = state.library.analysis(&dir.join(text_of(&body, "name")), None).await;
     let known = known.and_then(|v| v.get("forge").cloned()).unwrap_or(Value::Null);
     let file =
         crate::tidy::undo(&state.paths, &state.library, &config.archive_dir, text_of(&body, "name"), text_of(&body, "kept"), text_of(&body, "old")).await?;
@@ -1053,11 +1109,12 @@ pub async fn archives_status(state: tauri::State<'_, AppState>, body: Value) -> 
 #[tauri::command]
 pub async fn analyze_archive(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    let dir = require_archive_dir(&config)?;
     let name = Path::new(body.get("name").and_then(|v| v.as_str()).unwrap_or(""))
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    let file = assert_inside(&dir, &dir.join(&name))?;
     if !file.exists() {
         return Err(AppError::new(format!("文件不存在: {name}")));
     }
@@ -1168,6 +1225,7 @@ async fn analyze_file(state: &AppState, config: &Config, file: &Path, name: &str
 #[tauri::command]
 pub async fn install_archives(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    require_archive_dir(&config)?;
     let target_ids = body
         .get("targets")
         .and_then(|v| v.as_array())
@@ -1646,6 +1704,7 @@ pub async fn forge_dependencies(
 #[tauri::command]
 pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    let dir = require_archive_dir(&config)?;
     let id = mod_id_of(&body, "id").map(|id| id.to_string()).unwrap_or_default();
     let version = body.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let versions = state.forge.versions(&id).await?;
@@ -1654,7 +1713,6 @@ pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> A
         .find(|v| v.get("version").and_then(|x| x.as_str()) == Some(&version))
         .cloned()
         .ok_or_else(|| AppError::new("未找到发布版本"))?;
-    tokio::fs::create_dir_all(&config.archive_dir).await?;
     if let Some(record) = state.library.downloaded(&config.archive_dir, &id, &version).await {
         return Ok(json!({
             "ok": true,
@@ -1662,8 +1720,7 @@ pub async fn forge_download(state: tauri::State<'_, AppState>, body: Value) -> A
             "reused": true,
         }));
     }
-    let file =
-        download_forge_version(&state.forge, Path::new(&config.archive_dir), &id, &version, &found).await?;
+    let file = download_forge_version(&state.forge, &dir, &id, &version, &found).await?;
     let record = state
         .library
         .remember(&config.archive_dir, &id, &version, &file)
@@ -1698,7 +1755,8 @@ pub async fn forge_link_archive(state: tauri::State<'_, AppState>, body: Value) 
     if !known {
         return Err(AppError::new("未找到发布版本"));
     }
-    let file = assert_inside(Path::new(&config.archive_dir), &Path::new(&config.archive_dir).join(&name))?;
+    let dir = require_archive_dir(&config)?;
+    let file = assert_inside(&dir, &dir.join(&name))?;
     if !file.is_file() {
         return Err(AppError::new("压缩包不存在"));
     }
@@ -1882,6 +1940,7 @@ pub async fn forge_icon(state: tauri::State<'_, AppState>, url: String) -> AppRe
 #[tauri::command]
 pub async fn forge_install(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    require_archive_dir(&config)?;
     let id = mod_id_of(&body, "id").map(|id| id.to_string()).unwrap_or_default();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(AppError::new("无效的模组 ID"));
@@ -2178,6 +2237,7 @@ pub async fn mod_update_needs(state: tauri::State<'_, AppState>, body: Value) ->
 #[tauri::command]
 pub async fn mod_update(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
+    require_archive_dir(&config)?;
     let id = source_of(&body, "id").ok_or_else(|| AppError::new("无效的模组 ID"))?;
     let mut ends = Vec::new();
     for end in list_of(&body, "ends") {
@@ -2277,9 +2337,7 @@ pub async fn github_project(state: tauri::State<'_, AppState>, url: String) -> A
 #[tauri::command]
 pub async fn github_download(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    if config.archive_dir.is_empty() {
-        return Err(AppError::new("未设置压缩包目录"));
-    }
+    require_archive_dir(&config)?;
     let names: Vec<String> = list_of(&body, "files").iter().filter_map(Value::as_str).map(str::to_string).collect();
     let mut targets = Vec::new();
     if body.get("install").and_then(Value::as_bool).unwrap_or(false) {
@@ -2447,8 +2505,11 @@ pub async fn prep_install_item(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    if crate::prep::find_catalog(&item_id).is_none() {
+    let Some(def) = crate::prep::find_catalog(&item_id) else {
         return Err(AppError::new(format!("未知工具项：{item_id}")));
+    };
+    if def.kind != "exe" {
+        require_archive_dir(&config)?;
     }
     let do_install = body.get("install").and_then(|v| v.as_bool()).unwrap_or(true);
     let launch = body.get("launch").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2547,6 +2608,9 @@ pub async fn prep_download_url(
         .and_then(|v| v.as_str())
         .unwrap_or("mod")
         .to_string();
+    if mode != "language" {
+        require_archive_dir(&config)?;
+    }
     let auto_install = body
         .get("autoInstall")
         .and_then(|v| v.as_bool())
@@ -3903,4 +3967,36 @@ pub async fn ai_logs(state: tauri::State<'_, AppState>) -> AppResult<Value> {
 pub async fn ai_log_read(state: tauri::State<'_, AppState>, id: String, lines: usize, find: String) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
     crate::ai::logs::read(&state.paths, &config, &id, lines, &find)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browse_target_falls_back_to_nearest_readable_parent_or_drives() {
+        let ok_empty = resolve_browse_target("", true, |_| true);
+        assert_eq!(ok_empty, BrowseTarget::Drives { fell_back: false });
+
+        let raw_missing = r"E:\Missing\Nested\Dir";
+        assert_eq!(
+            resolve_browse_target(raw_missing, false, |p| p == Path::new(r"E:\")),
+            BrowseTarget::Dir { path: PathBuf::from(raw_missing), fell_back: false }
+        );
+
+        assert_eq!(
+            resolve_browse_target(raw_missing, true, |p| p == Path::new(r"E:\")),
+            BrowseTarget::Dir { path: PathBuf::from(r"E:\"), fell_back: true }
+        );
+
+        assert_eq!(
+            resolve_browse_target(r"E:\Games\SPT", true, |p| p == Path::new(r"E:\Games\SPT")),
+            BrowseTarget::Dir { path: PathBuf::from(r"E:\Games\SPT"), fell_back: false }
+        );
+
+        assert_eq!(
+            resolve_browse_target(r"Z:\NoSuchDrive\Sub", true, |_| false),
+            BrowseTarget::Drives { fell_back: true }
+        );
+    }
 }
