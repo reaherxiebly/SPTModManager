@@ -14,6 +14,7 @@
   let main = null, head = null, on = { server: false, headless: false, launcher: false, game: false }, touched = false;
   const srv = Q.get('srv'), far = Q.get('far');
   const setMain = p => { main = p; }, active = () => role.serverOnly || role.remoteServer || touched;
+  let arcOverride = Q.has('noarc') ? { dir: '', exists: false } : Q.has('badarc') ? { dir: 'E:\\Missing\\downloads', exists: false } : null;
   if (srv) { role.serverOnly = true; main = srv === 'lite' ? 'D:\\SPT-Lite' : 'D:\\SPT-Server'; head = ''; on.server = srv === '1'; on.headless = srv === '1'; }
   if (far) { role.remoteServer = true; role.remoteAddress = far === '1' ? near : far === 'none' ? '' : far; }
   if (Q.has('guest')) { touched = true; Object.keys(on).forEach(k => { on[k] = true; }); }
@@ -21,7 +22,7 @@
   const need = (ok, error) => { if (!ok) throw { error }; };
   const parse = a => { const t = String(a || '').trim().replace(/^[a-z]+:\/\//i, '').split('/')[0]; if (!t) return ''; need(/^[\w.-]+(:\d+)?$/.test(t) && !/^\d+(\.\d+){0,2}(:|$)/.test(t), '地址写法不对。填服务器的 IP 或主机名，例如 192.168.1.20:6969'); return /:\d+$/.test(t) ? t : t + ':6969'; };
   const shareOf = p => p.startsWith('\\\\') ? p : /^Z:/i.test(p) ? '\\\\GAME-SERVER\\Games' + p.slice(2) : '';
-  const tree = { '': ['D:\\', 'E:\\', 'Z:\\'], 'D:\\': ['Games', 'SPT-Lite', 'SPT-Server'], 'Z:\\': ['SPT'], 'E:\\': ['Games'], 'E:\\Games': ['SPT', 'SPT-Headless'] };
+  const tree = { '': ['D:\\', 'E:\\', 'Z:\\'], 'D:\\': ['Denied', 'Games', 'SPT-Lite', 'SPT-Server'], 'Z:\\': ['SPT'], 'E:\\': ['Games'], 'E:\\Games': ['SPT', 'SPT-Headless'] };
   const group = (k, pids) => ({ status: pids.length ? 'running' : 'stopped', running: !!pids.length, count: pids.length, pausedCount: 0, processes: pids.map(pid => ({ kind: k, pid, side: 'main', suspended: false })) });
   const PID = { server: [12840], headless: [13116, 13288], launcher: [14020], game: [15012] };
   const handlers = {
@@ -33,13 +34,19 @@
       if (role.serverOnly) s.serverTarget = { which: 'main', label: '服务端', path: main, isFika: true, error: '', remote: '' };
       else s.serverTarget = { which: s.headlessPath ? 'headless' : 'main', error: '', ...s.serverTarget, remote: role.remoteServer ? role.remoteAddress : '' };
       if (role.serverOnly && main === 'D:\\SPT-Lite') s.headlessEnabled = false;
+      if (arcOverride) { s.archiveDir = arcOverride.dir; s.archiveDirExists = arcOverride.exists; }
       return s;
+    },
+    list_archives: async () => {
+      if (arcOverride) return { dir: arcOverride.dir, exists: arcOverride.exists, files: [] };
+      return base('list_archives');
     },
     save_app_config: async ({ body }) => {
       if (body.remoteAddress != null) role.remoteAddress = parse(body.remoteAddress);
       if (body.remoteServer != null) { role.remoteServer = body.remoteServer; touched = true; }
       if (body.mainPath != null) { need(!shareOf(body.mainPath), '这个文件夹在别的电脑上'); if (main != null) main = body.mainPath; }
       if (body.headlessPath != null && head != null) head = body.headlessPath;
+      if ('archiveDir' in body) arcOverride = null;
       return base('save_app_config', { body });
     },
     set_role: async ({ body }) => {
@@ -66,7 +73,24 @@
       if (Q.has('pagewait') && !window.ROLE.web) up = false;
       return { ready: !!up, base: far && !up ? '' : base, pages };
     },
-    browse_directory: async ({ path }) => { const p = path || '', list = tree[p]; if (!list) return base('browse_directory', { path }); const up = p.replace(/\\$/, '').split('\\').slice(0, -1).join('\\'); return { current: p, parent: /^[A-Z]:$/.test(up) ? up + '\\' : up, entries: list.map(n => ({ name: n, path: !p ? n : p.replace(/\\$/, '') + '\\' + n })) }; },
+    browse_directory: async ({ path, fallback }) => {
+      const p = path || '';
+      if (p === 'D:\\Denied') throw { error: '拒绝访问。 (os error 5)' };
+      const mk = cur => {
+        const list = tree[cur];
+        if (!list) return null;
+        const up = cur.replace(/\\$/, '').split('\\').slice(0, -1).join('\\');
+        return { current: cur, parent: /^[A-Z]:$/.test(up) ? up + '\\' : up, fallback: false, entries: list.map(n => ({ name: n, path: !cur ? n : cur.replace(/\\$/, '') + '\\' + n })) };
+      };
+      if (p && /Missing/i.test(p)) {
+        if (!fallback) throw { error: '系统找不到指定的路径。 (os error 3)' };
+        const fb = mk('E:\\');
+        return { ...fb, fallback: true };
+      }
+      const hit = mk(p);
+      if (!hit) return base('browse_directory', { path, fallback });
+      return hit;
+    },
   };
   // 只当服务器、连别的电脑时，程序的启停由这里模拟；平时仍用 mock-tauri.js 的
   const procs = async () => {

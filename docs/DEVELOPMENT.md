@@ -314,7 +314,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 | 脚本 | 作用 |
 |---|---|
 | `scripts/smoke-ui.js` | 检查页面、桥接与各接口是否正常，列出控制台错误；只读取，不改配置 |
-| `scripts/smoke-flows.js` | 检查配置、模组扫描、压缩包分析安装、启停和卸载。先运行 `scripts\make-fixtures.ps1`，再把 `.work\smoke\SmokeMod-spt4.1.5.zip` 复制到应用的模组压缩包目录 |
+| `scripts/smoke-flows.js` | 检查初始无预设压缩包目录、失效路径自动回退、配置、模组扫描、压缩包分析安装、启停和卸载。先运行 `scripts\make-fixtures.ps1`，脚本会自动在测试目录内创建临时压缩包目录并复制夹具 |
 | `scripts/verify-2.9.0.js` | 在 `.work\verify-2.9.0\env` 生成两个游戏目录和 10 个模组压缩包，检查服务端模组名称解析、压缩包批量操作栏与布局、Forge 缩略图代理和控制台错误，截图留在 `.work\verify-2.9.0` |
 | `scripts/capture-screenshots.js` | 先运行 `make-demo-env.ps1` 重建 `.work\demo`，再截 README 引用的 8 张 `docs/images/ui-*.png`（1460×950，2 倍像素，浅色主题，关闭动画）。`SPT_MM_SHOT_DIR` 可以改输出目录，试跑时避免覆盖文档配图 |
 
@@ -326,6 +326,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| [v2.28.1](changelog/v2.28.1.md) | 2027-01-01 | 紧急修复：压缩包目录失效时，选择文件夹的窗口打不开上级目录；不再预设压缩包目录，没设置或失效时写明原因，下载、安装和更新前先让用户选 |
 | [v2.28.0](changelog/v2.28.0.md) | 2027-01-01 | 模组可以多选批量操作，新增「方案」一次换一套开关；SPT 核心文件受保护，被替换时备份并可恢复原版；可填 GitHub 访问令牌；日志可搜索、可看以前的；AI 助手能更新模组和 SPT；修复前置全部被标成版本冲突、联机页装的 Fika 和 SPT 对不上、Fika 官方安装器取不到 |
 | [v2.27.0](changelog/v2.27.0.md) | 2026-12-31 | 导航新增「版本」页，已装好的 SPT 可直接更新（补丁原地更新并自动备份可退回，大版本在旁另装可切回，SPT、存档、模组三步分开处理）；启动页新增「模组网页」一键打开模组自带设置网页；修复汉化、AI 命名与换替代模组弹窗列表无法独立滚动 |
 | [v2.26.0](changelog/v2.26.0.md) | 2026-12-25 | 模组汉化：认出自带中文、查找和导入现成的汉化、AI 翻译 F12 设置界面；存档在主端和 Fika 端自动同步，新增删除和回收站；只当服务器、连别的电脑上的服务端；AI 命名与整理压缩包目录 |

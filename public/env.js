@@ -47,6 +47,7 @@ async function runPrep(card, install) {
   if (PREP.busy || !PREP.data) return;
   const picks = prepItems(card).filter(x => PREP.pick.has(x.id));
   if (!picks.length) return;
+  if (picks.some(x => x.kind !== 'exe') && !await ensureArchiveDir()) return;
   PREP.busy = card; PREP.prog[card] = ''; rerender('fika', 'setup');
   watchDownloads();
   const summary = [], done = [];

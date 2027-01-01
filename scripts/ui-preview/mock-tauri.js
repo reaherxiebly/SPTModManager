@@ -4,7 +4,7 @@
   const range = t => (window.SptCompat ? SptCompat.parseSptRange(t) : null);
   const state = {
     appVersion: '2.10.0', mainPath: 'E:\\Games\\SPT', headlessPath: 'E:\\Games\\SPT-Headless', headlessEnabled: true,
-    headlessOnGameExit: 'stop', archiveDir: 'E:\\Games\\SPT\\downloads', displayMode: '', prefsSnapshot: { keys: 42 },
+    headlessOnGameExit: 'stop', archiveDir: 'E:\\Games\\SPT\\downloads', archiveDirExists: true, displayMode: '', prefsSnapshot: { keys: 42 },
     downloadProxy: '', githubMirror: '',
     serverTarget: { label: 'Fika 端服务端', path: 'E:\\Games\\SPT-Headless', isFika: true },
     main: { detected: { sptVersion: '4.1.5', isFika: true } },
@@ -50,7 +50,7 @@
   const forgeMod = (id, name, cat, dl) => ({ id, name, teaser: name + ' 的简介：让游戏体验更好。', category: cat, downloads: dl, updated: '2026-11-20', thumbnail: '', detailUrl: 'https://sp-mod.com/mod/' + id, latest: { version: '1.0.' + id, constraint: '~4.1.0', compat: range('~4.1.0'), fika: 'compatible' }, local: { downloads: [], installations: [] } });
   const handlers = {
     app_state: () => JSON.parse(JSON.stringify(state)),
-    save_app_config: ({ body }) => { Object.assign(state, body); return { ok: true }; },
+    save_app_config: ({ body }) => { Object.assign(state, body); if ('archiveDir' in body) state.archiveDirExists = !!body.archiveDir; return { ok: true }; },
     procs, procs_control: () => { serverOn = false; return { state: procs() }; },
     launch: () => { serverOn = true; return { alreadyRunning: false }; },
     server_ready_state: () => ({ ready: true, address: '127.0.0.1:6969' }),
@@ -100,7 +100,7 @@
       await wait(200);
       return { restored: [body.key] };
     },
-    list_archives: () => ({ dir: state.archiveDir, files: archives }),
+    list_archives: () => ({ dir: state.archiveDir, exists: !!state.archiveDir && state.archiveDirExists !== false, files: (!state.archiveDir || state.archiveDirExists === false) ? [] : archives }),
     archives_status: () => ({ statuses: {} }),
     // AI 助手没启用、没有标签和译文时的样子
     ai_config: () => ({ enabled: false, providers: [] }),
@@ -119,6 +119,7 @@
       return { page: 1, lastPage: 3, total: spt === '4.1.x' ? 957 : 650, sptVersion: spt, results: rows.map(m => ({ ...m, matchingVersion: spt ? m.latest : null })) };
     },
     forge_local: () => ({ mods: {} }),
+    forge_download: async ({ body }) => { await wait(200); return { ok: true, file: `Mod-${body.id}-${body.version}.zip`, reused: false }; },
     // 2.14：Forge 版本选择弹窗（安装目标复选卡片 + 版本列表）
     forge_mod: ({ id }) => ({
       mod: { id: Number(id) || 7, name: 'SAIN', teaser: 'SAIN 的简介：让游戏体验更好。', author: 'Solarint', fika: true, detailUrl: 'https://sp-mod.com/mod/7', description: '<p>预览用的模组介绍。</p>', thumbnail: '' },

@@ -984,8 +984,7 @@ pub async fn install_catalog_item(
     }
 
     // 压缩包类（mod 或 root-zip）下载到 archive_dir
-    let dl_dir = PathBuf::from(&config.archive_dir);
-    tokio::fs::create_dir_all(&dl_dir).await?;
+    let dl_dir = crate::config::require_archive_dir(config)?;
     let saved = net
         .download(DownloadRequest {
             key: format!("prep-{}-{}", def.id, resolved.tag),
@@ -1428,8 +1427,7 @@ pub async fn download_from_url(
                 "result": res,
             }));
         } else {
-            let dl_dir = PathBuf::from(&config.archive_dir);
-            tokio::fs::create_dir_all(&dl_dir).await?;
+            let dl_dir = crate::config::require_archive_dir(config)?;
             log(format!("正在从 Forge 下载 #{mod_id} v{ver} 到压缩包目录…"));
             let file = download_forge_version(forge, &dl_dir, &mod_id, &ver, &picked).await?;
             let _ = library.remember(&config.archive_dir, &mod_id, &ver, &file).await;
@@ -1470,9 +1468,11 @@ pub async fn download_from_url(
     let dest_dir = if mode == "language" {
         normalize_path(&paths.data_dir.join("language-downloads"))
     } else {
-        PathBuf::from(&config.archive_dir)
+        crate::config::require_archive_dir(config)?
     };
-    tokio::fs::create_dir_all(&dest_dir).await?;
+    if mode == "language" {
+        tokio::fs::create_dir_all(&dest_dir).await?;
+    }
 
     let saved = net
         .download(DownloadRequest {
@@ -1519,8 +1519,7 @@ pub async fn download_from_url(
             }));
         }
         // 含 DLL/模组结构 → 移入模组压缩包目录并按模组安装
-        let archive_dir = PathBuf::from(&config.archive_dir);
-        tokio::fs::create_dir_all(&archive_dir).await?;
+        let archive_dir = crate::config::require_archive_dir(config)?;
         let final_archive = archive_dir.join(&file_name);
         if final_archive != saved {
             copy_file_retry_dxgi(&saved, &final_archive).await?;

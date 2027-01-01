@@ -147,6 +147,7 @@ async function autoUpdate(news) {
   const names = l => l.map(r => r.name).join('、');
   try { renderProcs(await api('/api/procs')); } catch { return; }
   if (anyRunning() || LN.running) { log(`${names(rows)} 有新版本。程序正在运行，等下次检查再自动更新`, 'info'); return; }
+  if (!hasValidArchiveDir()) { log(`${names(rows)} 有新版本。尚未设置有效的模组压缩包目录，没有自动更新`, 'info'); return; }
   const { needs, unknown } = await missingNeeds(rows), lack = new Set(needs.map(d => String(d.parentId))), blind = new Set(unknown.map(String).filter(id => !lack.has(id)));
   if (lack.size) log(`${names(rows.filter(r => lack.has(r.id)))} 的新版本需要先装前置，没有自动更新，请手动更新`, 'warn');
   if (blind.size) log(`${names(rows.filter(r => blind.has(r.id)))} 的新版本没能查到需要哪些前置，没有自动更新，等下次检查再试`, 'warn');
@@ -184,6 +185,7 @@ async function runUpdates(ids, sure = false) {
   const rows = upView().rows.filter(r => want.has(r.id) && !busy(r.id)).map(r => sure && r.kind === 'ask' ? askToNew(r) : r).filter(r => r.news.length);
   if (!rows.length) return;
   if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
+  if (!await ensureArchiveDir()) return;
   UP.prep = true; upDraw();
   let deps = [];
   try {

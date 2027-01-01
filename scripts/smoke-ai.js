@@ -28,6 +28,7 @@ function prepare() {
   put(at('game', 'SPT_Runtime', 'SPT_Data', 'configs', 'core.json'), '{"sptVersion":"4.1.5"}');
   put(at('game', 'BepInEx', 'plugins', 'Demo.dll'), 'MZ....BSJB....BepInEx....UnityEngine....demo');
   put(at('game', 'BepInEx', 'LogOutput.log'), '[Info   : BepInEx] ok\r\n[Error  : Demo] at C:\\Users\\SomeoneReal\\Desktop\\x.cs\r\n');
+  fs.mkdirSync(at('downloads'), { recursive: true });
   put(at('data', 'config.json'), JSON.stringify({ mainPath: at('game'), archiveDir: at('downloads'), downloadProxy: 'direct' }));
 }
 const isOn = () => fs.existsSync(at('game', 'BepInEx', 'plugins', 'Demo.dll'));

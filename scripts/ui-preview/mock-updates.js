@@ -53,13 +53,13 @@
   // clash=1：安装会覆盖其他模组的文件
   window.__clash = (modName, ends) => ends.map(project => ({ archive: modName + '.zip', modName, project, projectName: project === 'main' ? '主端' : 'Fika 端', owner: 'Other Mod', files: ['BepInEx\\plugins\\Shared\\Lib.dll'] }));
   const H = {
-    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.28.0'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
+    app_state: async () => { const s = await base('app_state'); s.appVersion = '2.28.1'; s.headlessPath = F ? pathF : ''; if (!F) { s.headless = null; s.main.detected.isFika = false; s.serverTarget = { label: '主端服务端', which: 'main' }; } s.checkModUpdates = start; return s; },
     save_app_config: ({ body }) => { if ('checkModUpdates' in body) start = body.checkModUpdates; return base('save_app_config', { body }); },
     procs: async () => { const p = await base('procs'); const off = { status: 'stopped', running: false, count: 0, pausedCount: 0, processes: [] }, onn = { status: 'running', running: true, count: 1, pausedCount: 0, processes: [{ pid: 12840, side: 'main' }] }; for (const k of Object.keys(p.groups)) p.groups[k] = off; if (running) p.groups.server = p.groups.session = p.groups.all = onn; if (oldOn) p.groups.inactiveServer = p.groups.all = onn; return p; },
     procs_control: async () => { running = oldOn = false; return { state: await H.procs() }; },
     launch: () => { running = true; return { alreadyRunning: false }; },
     list_mods: async ({ project }) => { await wait(Number(Q.get('scan') || 0)); const l = clone(MODS[project] || []); return { server: l.filter(m => m.component === 'server'), client: l.filter(m => m.component !== 'server'), manifests: l.filter(m => m.managed && m.archive).map(m => ({ id: m.key, name: m.name, version: m.version, archive: m.archive, files: 4, installedAt: m.installedAt, forgeId: m.link?.id })) }; },
-    list_archives: () => ({ dir: 'E:\\Games\\SPT\\downloads', files: clone(ARCS) }),
+    list_archives: () => ({ dir: 'E:\\Games\\SPT\\downloads', exists: true, files: clone(ARCS) }),
     archives_status: ({ body }) => ({ statuses: Object.fromEntries(body.items.map(i => [i.name, { main: { client: { x: null } } }])) }),
     analyze_archive: ({ body }) => ({ name: body.name, forge: arcLinks[body.name] || null, analysis: { name: body.name.replace(/[-.].*/, ''), version: '', serverKeys: /More/.test(body.name) ? ['morebots'] : [], clientKeys: [body.name.replace(/[-.].*/, '')], patcherKeys: [], compat: SptCompat.parseSptRange('~4.1.0'), parts: [] }, installed: { main: { client: { x: null } } } }),
     forge_link_archive: ({ body }) => { arcLinks[body.name] = { id: Number(body.id), name: body.modName, latestVersion: body.version, confidence: 'manual' }; return { ok: true, consistent: true }; },

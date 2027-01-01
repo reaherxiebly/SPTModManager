@@ -107,6 +107,7 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
   if (dt.busy) return;
   const targets = targetsOverride || selectedTargets();
   if (!targets.length) { libNote('先勾选要安装到哪一端', 'bad'); return; }
+  if (!await ensureArchiveDir()) return;
   const id = String(dt.id), name = dt.mod?.name || '#' + id;
   if (!force && !depsChoice) {
     try {
@@ -152,6 +153,7 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
 }
 async function forgeDownloadOnly(dt, version) {
   if (dt.busy) return;
+  if (!await ensureArchiveDir()) return;
   const id = String(dt.id), name = dt.mod?.name || '#' + id;
   try {
     const local = await api('/api/forge/local');
@@ -236,7 +238,7 @@ function libDetail() {
   ${dt.note ? `<div class="note ${dt.noteK === 'bad' ? 'bad' : 'info'}" role="status">${ic(dt.noteK === 'bad' ? 'warn' : 'info')}<div><p>${esc(dt.note)}</p></div></div>` : ''}
   <div style="margin-top:auto;border-top:1px solid var(--line);padding-top:14px">
   <button type="button" class="more" data-act="link-t" aria-expanded="${dt.link}">已经有这个版本的压缩包${ic('chev')}</button>
-  ${fold(dt.link, `<div class="row" style="flex-wrap:nowrap;gap:8px;padding:6px 2px 12px">${sel('LB.la', [['', D.archives.length ? '选择本地压缩包' : '压缩包目录是空的'], ...D.archives.map(f => [f.name, f.name])], dt.la, '选择本地压缩包', ' grow')}<button type="button" class="btn" data-act="lib-link"${attr('disabled', !dt.la || !!dt.busy)}>关联</button></div><p class="dim" style="font-size:12px;padding:0 2px 10px">只记下这个压缩包对应的版本，不下载、不安装。</p>`)}
+  ${fold(dt.link, `<div class="row" style="flex-wrap:nowrap;gap:8px;padding:6px 2px 12px">${sel('LB.la', [['', !hasArchiveDir() ? '还没设置压缩包目录' : archiveDirInvalid() ? '压缩包目录不存在' : D.archives.length ? '选择本地压缩包' : '压缩包目录是空的'], ...D.archives.map(f => [f.name, f.name])], dt.la, '选择本地压缩包', ' grow')}<button type="button" class="btn" data-act="lib-link"${attr('disabled', !dt.la || !!dt.busy)}>关联</button></div><p class="dim" style="font-size:12px;padding:0 2px 10px">只记下这个压缩包对应的版本，不下载、不安装。</p>`)}
   <div style="margin:8px 0 12px">${targetChecks()}</div>
   ${dt.busy === 'install' || dt.busy === 'dl' ? `<div role="status" style="display:grid;gap:8px;min-height:38px;align-content:center"><span class="row" style="gap:8px"><span class="spin dim"></span>${dt.busy === 'dl' ? '正在下载' : task && task.status === 'running' ? '正在下载' : '正在安装'} ${esc(dt.ver)}<span class="num dim push">${task?.total ? pct + '%' : ''}</span></span><span class="bar${task?.total ? '' : ' ind'}"><i style="width:${task?.total ? pct : 34}%"></i></span></div>`
     : `<div class="row" style="gap:8px;flex-wrap:nowrap"><button type="button" class="btn pri grow" style="height:38px" data-act="lib-inst"${attr('disabled', !cur || !T.length || !!dt.busy)}>${!T.length ? '先勾选安装到哪一端' : downloaded ? `用本地包安装 ${esc(dt.ver)}` : `下载并安装 ${esc(dt.ver)}`}</button><button type="button" class="btn" style="height:38px" data-act="lib-dl"${attr('disabled', !cur || downloaded || !!dt.busy)}>${downloaded ? '已下载' : '仅下载'}</button>${m.detailUrl ? `<button type="button" class="icb" style="width:38px;height:38px" data-act="lib-web" aria-label="打开 Forge 页面" title="打开 Forge 页面">${ic('ext')}</button>` : ''}</div>`}

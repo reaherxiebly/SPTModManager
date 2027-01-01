@@ -1071,6 +1071,7 @@ mod flow_tests {
                 download_proxy: "direct".into(),
                 ..Default::default()
             };
+            std::fs::create_dir_all(&config.archive_dir).unwrap();
             save_config(&paths, &config).await.unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());

@@ -316,8 +316,7 @@ pub async fn prepare_forge(
         .cloned()
         .ok_or_else(|| AppError::new(format!("未找到该版本: {version}")))?;
 
-    let dl_dir = std::path::PathBuf::from(&config.archive_dir);
-    tokio::fs::create_dir_all(&dl_dir).await?;
+    let dl_dir = crate::config::require_archive_dir(config)?;
     let (dest, reused) = match library.downloaded(&config.archive_dir, id, version).await {
         Some(record) => (
             std::path::PathBuf::from(record.get("path").and_then(|v| v.as_str()).unwrap_or("")),

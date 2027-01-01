@@ -462,15 +462,22 @@ function renderArc() {
   const picked = [...MU.asel];
   const canUn = picked.some(nm => { const a = D.analysis[nm]; return a?.installed && Object.values(a.installed).some(st => Object.entries(st).some(([k, m]) => k !== 'root' && Object.values(m || {}).some(Boolean))); });
   const instT = !T.length ? '先勾选安装到哪一端' : T.length === 2 ? '安装到两端' : toEnd(T[0]);
+  const dir = D.state?.archiveDir || '', noDir = !dir, badDir = archiveDirInvalid();
+  const dirText = noDir ? '未设置压缩包目录' : dir;
+  const dirCls = badDir ? 'mono bad pth' : noDir ? 'dim pth' : 'mono dim pth';
+  const dirTip = noDir ? '尚未设置压缩包目录' : badDir ? '压缩包目录不存在：' + dir : '压缩包目录：' + dir;
+  const emptyBox = noDir ? `<div class="pan empty"><b>还没有设置模组压缩包目录</b><p>选一个文件夹用来存放已下载和本地的模组压缩包。原文件夹里的文件不会被移动或删除。</p><button type="button" class="btn pri sm" data-act="arc-dir"${attr('disabled', busyInstall || !!MU.urlBusy)}>选择压缩包目录…</button></div>`
+    : badDir ? `<div class="pan empty"><b>压缩包目录不存在</b><p>找不到 <span class="mono">${esc(dir)}</span>，可能已被移动、删除，或所在磁盘未连接。重新选择一个文件夹即可，不影响已安装的模组。</p><button type="button" class="btn pri sm" data-act="arc-dir"${attr('disabled', busyInstall || !!MU.urlBusy)}>重新选择目录…</button></div>`
+    : '<div class="pan empty"><b>压缩包目录是空的</b><p>把模组压缩包拖进窗口，或者到模组库下载。</p><button type="button" class="btn sm" data-act="go" data-go="lib">去模组库找</button></div>';
   return `<div class="view col">
   ${MU.dropErr ? `<div class="note bad" role="alert" style="margin-bottom:14px">${ic('warn')}<div><b>${esc(MU.dropErr.name)} 装不了</b><p>${esc(MU.dropErr.msg)}</p>${MU.dropErr.top?.length ? `<p class="mono">压缩包里有：${esc(MU.dropErr.top.slice(0, 8).join('、'))}</p>` : ''}</div>${isArc(MU.dropErr.name) && MU.dropErr.path ? '<button type="button" class="btn sm" data-act="td-open">整理目录结构…</button>' : ''}<button type="button" class="btn sm" data-act="drop-err-x">知道了</button></div>` : ''}
   <section class="drop" aria-label="添加模组">${MU.rec ? `<div class="recing" role="status"><span class="spin"></span><div><b>正在识别 ${esc(MU.rec)}</b><p class="dim">识别完成后会请你确认安装位置。</p></div></div>`
     : `<input type="text" class="fld big${MU.urlErr ? ' no' : ''}" id="arcUrl" placeholder="粘贴链接，或把压缩包、DLL、模组文件夹拖进窗口任意位置" aria-label="模组链接" data-bind="MU.url" value="${esc(MU.url)}" data-enter="url-install"${attr('disabled', MU.urlBusy)}><button type="button" class="btn" data-act="url-install"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'install' ? '<span class="spin"></span>' : ''}下载并安装</button><button type="button" class="btn" data-act="url-dl"${attr('disabled', MU.urlBusy)}>${MU.urlBusy === 'dl' ? '<span class="spin"></span>' : ''}仅下载</button><button type="button" class="btn" data-act="arc-pick-file"${attr('disabled', MU.urlBusy)}>选择文件…</button>${MU.urlErr ? `<p class="bad" role="alert">${esc(MU.urlErr)}</p>` : ''}${MU.urlProg ? `<pre class="prog">${esc(MU.urlProg)}</pre>` : ''}<p class="tip">支持 GitHub 项目、Forge、Google Drive、Dropbox、Pixeldrain、MediaFire，以及 zip / 7z / rar / dll 直链。下载并安装会装到下方勾选的端。</p>`}</section>
   <div class="row mf" style="margin-bottom:14px">${srch('MU.aq', '搜索压缩包', '搜索压缩包', MU.aq)}${sel('MU.ac', [['', '全部分类'], ...cats.map(c => [c, c])], MU.ac, '按分类筛选', '', 160)}${seg([['all', '全部', n.all], ['in', '已装', n.in], ['no', '未装', n.no], ['wait', '待分析', n.wait]], MU.af, 'af', '', D.archives.length)}
-  <span class="mono dim pth" title="压缩包目录：${esc(D.state?.archiveDir || '')}">${esc(D.state?.archiveDir || '')}</span><button type="button" class="btn" data-act="arc-dir" title="更改压缩包目录"${attr('disabled', busyInstall || !!MU.urlBusy)}>更改…</button><button type="button" class="icb bare" data-act="arc-refresh" aria-label="刷新列表" title="刷新列表">${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button></div>
+  <span class="${dirCls}" title="${esc(dirTip)}">${esc(dirText)}</span><button type="button" class="btn" data-act="arc-dir" title="${noDir ? '选择模组压缩包目录' : '更改压缩包目录'}"${attr('disabled', busyInstall || !!MU.urlBusy)}>${hold(noDir ? '选择目录…' : '更改…', ['选择目录…', '更改…'])}</button><button type="button" class="icb bare" data-act="arc-refresh" aria-label="刷新列表" title="刷新列表"${attr('disabled', noDir)}>${MU.reloading ? '<span class="spin"></span>' : ic('refresh')}</button></div>
   ${D.archErr ? `<div class="note bad" style="margin-bottom:14px">${ic('warn')}<div><b>读取压缩包目录失败</b><p>${esc(D.archErr)}</p></div><button type="button" class="btn sm" data-act="arc-refresh">重试</button></div>` : ''}
-  ${D.archives.length ? `<div class="pan tw" data-blend="list"><table class="t fx pick arcs"><thead><tr><th scope="col" class="w-ck">${tick(allOn, 'arc-all', '', '全选当前列表', { mixed: mix })}</th><th scope="col" style="width:34%">压缩包</th><th scope="col" style="width:16%">包含</th><th scope="col" style="width:15%">适配 SPT</th><th scope="col" style="width:11%">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" style="width:11%">Fika 端</th>' : ''}<th scope="col" class="r" style="width:9%">大小</th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : '<div class="empty"><b>没有符合条件的压缩包</b><button type="button" class="btn sm" data-act="arc-reset">清除筛选</button></div>'}</div>`
-    : '<div class="pan empty"><b>压缩包目录是空的</b><p>把模组压缩包拖进窗口，或者到模组库下载。</p><button type="button" class="btn sm" data-act="go" data-go="lib">去模组库找</button></div>'}
+  ${!noDir && !badDir && D.archives.length ? `<div class="pan tw" data-blend="list"><table class="t fx pick arcs"><thead><tr><th scope="col" class="w-ck">${tick(allOn, 'arc-all', '', '全选当前列表', { mixed: mix })}</th><th scope="col" style="width:34%">压缩包</th><th scope="col" style="width:16%">包含</th><th scope="col" style="width:15%">适配 SPT</th><th scope="col" style="width:11%">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" style="width:11%">Fika 端</th>' : ''}<th scope="col" class="r" style="width:9%">大小</th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : '<div class="empty"><b>没有符合条件的压缩包</b><button type="button" class="btn sm" data-act="arc-reset">清除筛选</button></div>'}</div>`
+    : emptyBox}
   ${selN ? `<section class="act${MU.actIn ? ' fx-in' : ''}" aria-label="批量操作"><b>已选 <span class="num">${selN}</span> 个</b><button type="button" class="lnk dim" data-act="arc-none">取消选择</button>${targetChecks()}<span class="end"><button type="button" class="btn del" data-act="arc-del"${attr('disabled', busyInstall)}>删除</button><button type="button" class="btn gho" data-act="arc-un"${attr('disabled', !canUn || busyInstall)}>卸载…</button><button type="button" class="btn gho" data-act="nm-arc" data-v="pick"${attr('disabled', busyInstall || !!MU.arcBusy)}>命名…</button><button type="button" class="btn gho" data-act="arc-link" title="${selN === 1 ? '选择它来自 Forge 上的哪个模组或哪个 GitHub 项目，装好后就能检查更新' : '一次只能关联一个压缩包'}"${attr('disabled', selN !== 1 || busyInstall)}>关联来源…</button><button type="button" class="btn gho" data-act="arc-enrich"${attr('disabled', busyInstall || !!MU.arcBusy)}>查询 Forge</button><button type="button" class="btn gho" data-act="arc-analyze"${attr('disabled', busyInstall || !!MU.arcBusy)}>重新分析</button><button type="button" class="btn pri" data-act="arc-install"${attr('disabled', !T.length || busyInstall)}>${hold(busyInstall ? '<span class="spin"></span>正在安装' : instT, ['先勾选安装到哪一端', '正在安装'], true)}</button></span></section>` : ''}
   </div>`;
 }
@@ -484,10 +491,12 @@ ACT['MU.aq'] = () => rerender('mods');
 ACT['MU.ac'] = () => { soft('list'); rerender('mods'); };
 on('arc-reset', () => { MU.aq = ''; MU.af = 'all'; MU.ac = ''; soft('list'); rerender('mods'); });
 on('arc-dir', async () => {
-  const p = await pickFolder({ title: '选择模组压缩包目录', start: D.state?.archiveDir || '', hint: '下载的模组保存在这里，不会移动原目录里的文件' });
-  if (!p || p === D.state?.archiveDir) return;
+  const had = hasArchiveDir(), bad = archiveDirInvalid();
+  const hint = bad ? '原目录已不存在，请重新选择一个文件夹存放模组压缩包' : had ? '下载的模组保存在这里，不会移动原目录里的文件' : '下载的模组压缩包会保存在这里，不会移动原目录里的文件';
+  const p = await pickFolder({ title: '选择模组压缩包目录', start: D.state?.archiveDir || '', hint });
+  if (!p || (p === D.state?.archiveDir && !bad)) return;
   // 换了目录，之前勾选的压缩包就不算数了；选文件夹期间开始的安装仍按原目录进行
-  if (await saveConfig({ archiveDir: p }, '压缩包目录已改为 ' + p)) { MU.asel.clear(); rerender('mods'); autoAnalyzeAll(); }
+  if (await saveConfig({ archiveDir: p }, (had ? '压缩包目录已改为 ' : '压缩包目录已设为 ') + p)) { MU.asel.clear(); rerender('mods'); autoAnalyzeAll(); }
 });
 on('arc-refresh', async () => { MU.reloading = true; rerender('mods'); await loadArchives(); MU.reloading = false; rerender('mods'); autoAnalyzeAll(); });
 on('drop-err-x', () => { MU.dropErr = null; rerender('mods'); });
@@ -642,6 +651,7 @@ async function runUrl(autoInstall) {
   if (page) { rerender('mods'); return openGet(url, { tag: page.tag }); }
   const targets = autoInstall ? selectedTargets() : [];
   if (autoInstall && !targets.length) { MU.urlErr = '先在批量操作栏或下方勾选要安装到哪一端'; rerender('mods'); return; }
+  if (!await ensureArchiveDir()) return;
   MU.urlBusy = autoInstall ? 'install' : 'dl'; MU.urlProg = ''; rerender('mods');
   try {
     const r = await downloadByUrl({ url, mode: 'mod', targets, autoInstall, onProg: t => { MU.urlProg = t.split('\n').slice(-4).join('\n'); rerender('mods'); } });

@@ -34,7 +34,7 @@
     if (path === '/api/state') return invoke('app_state');
     if (path === '/api/config') return invoke('save_app_config', { body });
     if (path === '/api/prefs/snapshot') return invoke('prefs_snapshot');
-    if (path === '/api/browse') return invoke('browse_directory', { path: query.path || '' });
+    if (path === '/api/browse') return invoke('browse_directory', { path: query.path || '', fallback: query.fallback === '1' });
     if (path === '/api/check-folder') return invoke('check_game_folder', { path: query.path || '' });
     if (path === '/api/role') return invoke('set_role', { body });
     if (path === '/api/role/inspect') return invoke('inspect_server_folder', { path: query.path || '' });

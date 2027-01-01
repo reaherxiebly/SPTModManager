@@ -30,13 +30,28 @@ const check = (label, ok, detail) => {
     return r.value;
   };
 
-  const before = await evaluate(`window.api('/api/state').then(s => ({ mainPath: s.mainPath }))`);
+  const before = await evaluate(`window.api('/api/state').then(s => ({ mainPath: s.mainPath, archiveDir: s.archiveDir }))`);
   if (!before || before.__error) throw new Error('读取原配置失败：' + (before && before.__error));
 
   try {
-    // 1. 设置主端目录
-    const saved = await api(`window.api('/api/config', { method: 'POST', body: JSON.stringify({ mainPath: ${JSON.stringify(GAME)} }) })`);
-    check('保存主端目录', saved && saved.ok === true, JSON.stringify(saved));
+    // 0. 初始无预设压缩包目录 + browse_directory 回退 + 未设置拦截
+    const initState = await api(`window.api('/api/state')`);
+    check('初始压缩包目录未预设', initState && initState.archiveDir === '' && initState.archiveDirExists === false, JSON.stringify({ d: initState && initState.archiveDir, e: initState && initState.archiveDirExists }));
+    const missingChild = path.join(ROOT, 'no-such-dir', 'nested');
+    const fbParent = await api(`window.api('/api/browse?path=' + encodeURIComponent(${JSON.stringify(missingChild)}) + '&fallback=1')`);
+    check('失效子目录自动回退到父目录', fbParent && fbParent.fallback === true && String(fbParent.current || '').toLowerCase() === ROOT.toLowerCase(), JSON.stringify(fbParent));
+    const missingDrive = 'Q:\\NoSuchDrive\\Sub';
+    const fbDrive = fs.existsSync('Q:\\') ? { fallback: true, current: '', entries: [{}] } : await api(`window.api('/api/browse?path=' + encodeURIComponent(${JSON.stringify(missingDrive)}) + '&fallback=1')`);
+    check('不存在盘符自动回退到此电脑', fbDrive && fbDrive.fallback === true && fbDrive.current === '' && Array.isArray(fbDrive.entries) && fbDrive.entries.length > 0, JSON.stringify(fbDrive));
+    const noDirAnalyze = await call(`window.api('/api/archives/analyze', { method: 'POST', body: JSON.stringify({ name: ${JSON.stringify(ZIP)} }) })`);
+    check('未设置压缩包目录时分析给出提示', noDirAnalyze && noDirAnalyze.ok === false && /尚未设置/.test(noDirAnalyze.error || ''), JSON.stringify(noDirAnalyze));
+
+    // 1. 设置主端目录与测试压缩包目录
+    const dlDir = path.join(ROOT, 'downloads');
+    fs.mkdirSync(dlDir, { recursive: true });
+    fs.copyFileSync(path.join(ROOT, ZIP), path.join(dlDir, ZIP));
+    const saved = await api(`window.api('/api/config', { method: 'POST', body: JSON.stringify({ mainPath: ${JSON.stringify(GAME)}, archiveDir: ${JSON.stringify(dlDir)} }) })`);
+    check('保存主端与压缩包目录', saved && saved.ok === true, JSON.stringify(saved));
 
     // 2. 状态识别
     const state = await api(`window.api('/api/state')`);
@@ -90,10 +105,10 @@ const check = (label, ok, detail) => {
     const mismatch = await call(`window.api('/api/archives/install', { method: 'POST', body: JSON.stringify({ names: [${JSON.stringify(ZIP)}], targets: ['main'], force: false }) })`);
     check('重复安装仍可完成（已存在覆盖）', mismatch && mismatch.ok === true, JSON.stringify(mismatch && mismatch.value && mismatch.value.results && mismatch.value.results[0]));
 
-    // 11. 清空配置
-    await api(`window.api('/api/config', { method: 'POST', body: JSON.stringify({ mainPath: '' }) })`);
+    // 11. 清空配置（确认不回退预设目录）
+    await api(`window.api('/api/config', { method: 'POST', body: JSON.stringify({ mainPath: '', archiveDir: '' }) })`);
     const cleared = await api(`window.api('/api/state')`);
-    check('清空主端目录', cleared && cleared.mainPath === '', cleared && cleared.mainPath);
+    check('清空主端与压缩包目录不回退预设', cleared && cleared.mainPath === '' && cleared.archiveDir === '' && cleared.archiveDirExists === false, JSON.stringify({ m: cleared && cleared.mainPath, d: cleared && cleared.archiveDir, e: cleared && cleared.archiveDirExists }));
   } finally {
     const restored = await saveConfig(app, before);
     if (restored !== true) { console.log('恢复原配置失败：' + restored); process.exitCode = 1; }

@@ -29,10 +29,6 @@ impl Paths {
         self.manifest_root.join(project)
     }
 
-    pub fn default_archive_dir(&self) -> PathBuf {
-        self.app_dir.join("downloads")
-    }
-
     /// 解压时使用的 bsdtar：Windows 10+ 自带。
     pub fn tar() -> String {
         std::env::var("SPT_MM_TAR").unwrap_or_else(|_| "tar.exe".to_string())

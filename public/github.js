@@ -105,9 +105,10 @@ on('gh-again', () => { const link = topDlg() === LK.d; return link ? lookLink(0)
 on('gt-v', el => { const r = GT.g.res.releases.find(x => x.tag === el.value); if (r) pickRelease(r); drawGet(); });
 on('gt-f', el => { el.checked ? GT.on.add(el.dataset.n) : GT.on.delete(el.dataset.n); drawGet(); });
 on('gt-tg', el => { GT.tg[el.dataset.e] = el.checked; drawGet(); });
-function getGo(install) {
+async function getGo(install) {
   const rel = getRel(), files = rel?.files.filter(f => GT.on.has(f.name)) || [], ends = getEnds();
   if (!files.length || (install && !ends.length)) return;
+  if (!await ensureArchiveDir()) return;
   const force = install && files.some(f => ends.some(e => ghLevel(f, e) === 'other')); // 弹窗里已经提醒过，按钮写着「仍要」
   const job = { repo: GT.g.res.repo, tag: rel.tag, version: rel.version, files, targets: install ? ends : [], force };
   closeDlg(GT.d, 'done');
@@ -119,6 +120,7 @@ on('gt-save', () => getGo(false));
 
 /** 下载选好的文件；targets 不为空时接着安装并关联到这个项目 */
 async function ghDownload(o) {
+  if (!await ensureArchiveDir()) return;
   const name = `${o.repo} ${o.version}`, inst = o.targets.length > 0;
   for (const f of o.files) DL.retry.set(f.task, () => ghDownload({ ...o, files: [f] }));
   log(`正在从 GitHub 下载 ${name}：${o.files.map(f => f.name).join('、')}`);
