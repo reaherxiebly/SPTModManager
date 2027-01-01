@@ -51,7 +51,7 @@ function takeTags(r) {
   TG.idx = new Map();
   for (const e of TG.mods) for (const k of e.keys) { if (!TG.idx.has(k)) TG.idx.set(k, []); TG.idx.get(k).push(e); }
   D.unified = titled(D.unified); // 改过的名称也记在这里
-  if (TG.sel && TG.sel !== '-' && !TG.tags.some(t => t.id === TG.sel)) TG.sel = '';
+  if (TG.sel && TG.sel !== '-' && TG.sel !== CORE_TAG_ID && !TG.tags.some(t => t.id === TG.sel)) TG.sel = '';
   rerender('mods'); redrawDlgs();
 }
 async function loadTags() { try { takeTags(await api('/api/tags')); } catch (e) { log('读取标签失败：' + e.message, 'err'); } }
@@ -70,7 +70,25 @@ function taggable() {
   }
   return D.unified.filter(it => keep.has(it));
 }
+const CORE_TAG_ID = '__core__';
 const tagChip = t => `<span class="utag tc-${esc(t.color)}">${esc(t.name)}</span>`;
+const coreTagChip = () => `<span class="utag core" title="SPT 核心组件，系统强制标注，不可更改或删除">${ic('lock')}核心</span>`;
+/** 当前可见端中顶替了该核心组件的替换记录摘要 */
+function replacedInfo(it) {
+  const ends = new Set(ENDS());
+  const items = (it.replacedBy || []).filter(r => ends.has(r.end));
+  const names = [...new Set(items.map(r => r.modName || r.archive || '第三方模组').filter(Boolean))];
+  const files = [...new Set(items.map(r => r.rel).filter(Boolean))];
+  const targets = [...new Map(items.filter(r => r.canRestore).map(r => [`${r.end}|${r.component}|${r.key}`, { end: r.end, component: r.component, key: r.key }])).values()];
+  return { items, names, files, targets };
+}
+const replaceSub = it => {
+  if (!it.core) return '';
+  const rep = replacedInfo(it);
+  if (!rep.names.length) return '';
+  const label = `已被 ${rep.names.join('、')} 替换`;
+  return `<span class="rep-sub" title="${esc(`${label}（${rep.files.join('、')}）；核心标签与防删除保护保持不变`)}">${esc(label)}</span>`;
+};
 /** 列表里名称后面的标签：最多两个，其余合成 +N */
 function tagChips(it, max = 2) {
   const list = tagsOf(it);
@@ -79,30 +97,34 @@ function tagChips(it, max = 2) {
   return `<span class="utags">${list.slice(0, max).map(tagChip).join('')}${more.length ? `<span class="utag tc-s" title="${esc(more.map(t => t.name).join('、'))}">+${more.length}</span>` : ''}</span>`;
 }
 /** 详情面板里的标签行 */
-const tagLine = it => { const list = tagsOf(it); return `<div class="row" style="gap:5px;margin-top:10px">${list.map(tagChip).join('')}<button type="button" class="btn gho xs" data-act="tag-pick" data-id="${esc(it.id)}">${ic('tag', 'width:13px;height:13px')}${list.length ? '编辑' : '添加标签'}</button></div>`; };
+const tagLine = it => { const list = tagsOf(it); return `<div class="row" style="gap:5px;margin-top:10px">${it.core ? coreTagChip() : ''}${list.map(tagChip).join('')}<button type="button" class="btn gho xs" data-act="tag-pick" data-id="${esc(it.id)}">${ic('tag', 'width:13px;height:13px')}${list.length ? '编辑' : '添加标签'}</button></div>`; };
 
 // ---------------- 分类页 ----------------
 /** 当前分类和列出来的模组（搜索后只剩搜到的），整类开关也只作用于列出来的 */
 function tagView() {
-  if (!TG.sel) TG.sel = TG.tags[0]?.id || '-';
-  const all = taggable(), none = all.filter(it => !tagsOf(it).length), cur = TG.tags.find(t => t.id === TG.sel), q = TG.q.trim().toLowerCase();
-  const pool = cur ? all.filter(it => tagsOf(it).some(t => t.id === cur.id)) : none;
-  return { all, none, cur, q, pool, list: pool.filter(it => !q || [it.name, it.author, ...tagsOf(it).map(t => t.name)].some(x => String(x || '').toLowerCase().includes(q))) };
+  const all = taggable(), cores = all.filter(it => it.core);
+  if (!TG.sel || (TG.sel === CORE_TAG_ID && !cores.length)) TG.sel = cores.length ? CORE_TAG_ID : (TG.tags[0]?.id || '-');
+  const isCore = TG.sel === CORE_TAG_ID && cores.length > 0;
+  const none = all.filter(it => !it.core && !tagsOf(it).length), cur = isCore ? null : TG.tags.find(t => t.id === TG.sel), q = TG.q.trim().toLowerCase();
+  const pool = isCore ? cores : cur ? all.filter(it => tagsOf(it).some(t => t.id === cur.id)) : none;
+  return { all, cores, isCore, none, cur, q, pool, list: pool.filter(it => !q || [it.name, it.author, it.core ? '核心' : '', ...replacedInfo(it).names, ...tagsOf(it).map(t => t.name)].some(x => String(x || '').toLowerCase().includes(q))) };
 }
 function renderTags() {
-  const { all, none, cur, q, pool, list } = tagView(), count = id => all.filter(it => tagsOf(it).some(t => t.id === id)).length;
+  const { all, cores, isCore, none, cur, q, pool, list } = tagView(), count = id => all.filter(it => tagsOf(it).some(t => t.id === id)).length;
   const busy = list.some(it => ENDS().some(e => pendingOf(it.id, e).length));
   const can = to => !busy && list.some(it => ENDS().some(e => { const s = endState(it, e); return s && s !== String(to) && endParts(it, e).some(p => !p.mod.protected); }));
   const allBtn = to => `<button type="button" class="btn" data-act="tag-all" data-to="${to ? 1 : ''}"${attr('disabled', !can(to))}${busy ? ' title="正在处理，完成前不能再改"' : ''}>${hold(q ? `${to ? '开启' : '关闭'}这 ${list.length} 个` : to ? '全部开启' : '全部关闭', [`开启这 ${pool.length} 个`])}</button>`;
   const rows = list.map(it => {
     const others = tagsOf(it).filter(t => t.id !== cur?.id);
-    return `<tr data-key="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" data-act="tag-open" data-id="${esc(it.id)}" title="${esc(it.name)}，查看详情">${esc(it.name)}</button><span class="num">${esc(it.version)}</span></span></th><td><span class="row" style="gap:4px">${others.map(tagChip).join('')}</span></td><td>${compatCell(modCompatOf(it), itemLevel(it), it.compatLabel || '未标注')}</td>${ENDS().map(e => `<td class="c">${endCell(it, e)}</td>`).join('')}<td class="r"><span class="row" style="gap:2px;justify-content:flex-end;flex-wrap:nowrap"><button type="button" class="icb bare" data-act="tag-pick" data-id="${esc(it.id)}" aria-label="编辑 ${esc(it.name)} 的标签" title="编辑标签">${ic('tag')}</button>${cur ? `<button type="button" class="icb bare" data-act="tag-out" data-id="${esc(it.id)}" aria-label="把 ${esc(it.name)} 移出「${esc(cur.name)}」" title="移出这个分类">${ic('x')}</button>` : ''}</span></td></tr>`;
+    const compat = modCompatOf(it);
+    return `<tr data-key="${esc(it.id)}"><th scope="row"><span class="nm"><button type="button" class="tn" data-act="tag-open" data-id="${esc(it.id)}" title="${esc(it.name)}，查看详情">${esc(it.name)}</button>${!isCore && it.core ? coreTagChip() : ''}<span class="num">${esc(it.version)}</span></span>${replaceSub(it)}</th><td><span class="row" style="gap:4px">${others.map(tagChip).join('')}</span></td><td>${compatCell(compat, itemLevel(it), it.core && !compat ? '随 SPT' : (it.compatLabel || '未标注'))}</td>${ENDS().map(e => `<td class="c">${endCell(it, e)}</td>`).join('')}<td class="r"><span class="row" style="gap:2px;justify-content:flex-end;flex-wrap:nowrap"><button type="button" class="icb bare" data-act="tag-pick" data-id="${esc(it.id)}" aria-label="编辑 ${esc(it.name)} 的标签" title="编辑标签">${ic('tag')}</button>${cur ? `<button type="button" class="icb bare" data-act="tag-out" data-id="${esc(it.id)}" aria-label="把 ${esc(it.name)} 移出「${esc(cur.name)}」" title="移出这个分类">${ic('x')}</button>` : ''}</span></td></tr>`;
   }).join('');
   const ct = (id, name, n, cls, dot = '') => `<button type="button" class="ct ${cls}" data-key="${esc(id)}" data-act="tag-sel" data-v="${esc(id)}" aria-current="${TG.sel === id}"><span class="tdot"${dot}></span><span>${esc(name)}</span><span class="num">${n}</span></button>`;
-  const emptyT = q ? `没有找到「${TG.q.trim()}」` : cur ? '这个分类还没有模组' : all.length ? '每个模组都有标签了' : '还没有安装模组';
-  return `<div class="split cat"><nav class="cats" aria-label="标签">${TG.tags.map(t => ct(t.id, t.name, count(t.id), 'tc-' + esc(t.color))).join('')}${TG.tags.length ? '<hr>' : ''}${ct('-', '没有标签', none.length, 'tc-s', ' style="background:none;border:1.5px solid var(--line2)"')}<button type="button" class="btn gho sm" style="margin-top:8px;align-self:flex-start" data-act="tag-new">${ic('plus')}新建标签</button></nav>
-  <div class="view" data-blend="side"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(cur?.name || '没有标签')}</h2><span class="dim"><span class="num">${pool.length}</span> 个模组</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
-  ${!TG.tags.length && all.length ? `<div class="note info" style="margin-bottom:14px">${ic('info')}<div><p>给模组打上标签，同一个标签的模组就归到一类，可以一起查看和开关。</p></div><button type="button" class="btn sm" data-act="tag-new">新建标签</button></div>` : ''}
+  const coreCt = cores.length ? `<button type="button" class="ct" data-key="${CORE_TAG_ID}" data-act="tag-sel" data-v="${CORE_TAG_ID}" aria-current="${isCore}"><span class="clk">${ic('lock')}</span><span>核心</span><span class="num">${cores.length}</span></button><hr>` : '';
+  const emptyT = q ? `没有找到「${TG.q.trim()}」` : isCore ? '当前没有核心组件' : cur ? '这个分类还没有模组' : all.length ? '每个模组都有标签了' : '还没有安装模组';
+  return `<div class="split cat"><nav class="cats" aria-label="标签">${coreCt}${TG.tags.map(t => ct(t.id, t.name, count(t.id), 'tc-' + esc(t.color))).join('')}${TG.tags.length ? '<hr>' : ''}${ct('-', '没有标签', none.length, 'tc-s', ' style="background:none;border:1.5px solid var(--line2)"')}<button type="button" class="btn gho sm" style="margin-top:8px;align-self:flex-start" data-act="tag-new">${ic('plus')}新建标签</button></nav>
+  <div class="view" data-blend="side"><div class="row ${cur ? 'tc-' + esc(cur.color) : ''}" style="margin-bottom:14px;gap:12px">${isCore ? `<span class="utag core">${ic('lock')}系统强制</span>` : cur ? '<span class="tdot"></span>' : ''}<h2 style="font-size:16px">${esc(isCore ? '核心' : cur?.name || '没有标签')}</h2><span class="dim">${isCore ? `<span class="num">${cores.length}</span> 个 SPT 核心组件，不可关闭或删除` : `<span class="num">${pool.length}</span> 个模组`}</span>${cur ? `<span class="row push" style="gap:6px"><button type="button" class="btn sm gho" data-act="tag-edit">编辑标签</button><button type="button" class="btn sm del" data-act="tag-del">删除标签</button></span>` : !isCore && aiReady() && none.length ? `<button type="button" class="btn sm push" data-act="tag-ai">${ic('spark')}让 AI 分类</button>` : ''}</div>
+  ${!TG.tags.length && all.length && !isCore ? `<div class="note info" style="margin-bottom:14px">${ic('info')}<div><p>给模组打上标签，同一个标签的模组就归到一类，可以一起查看和开关。</p></div><button type="button" class="btn sm" data-act="tag-new">新建标签</button></div>` : ''}
   ${pool.length ? `<div class="row mf" style="margin-bottom:14px">${srch('TG.q', '在这个分类里搜索', '搜索这个分类', TG.q)}${cur ? `<span class="row push" style="gap:8px">${allBtn(true)}${allBtn(false)}<button type="button" class="btn pri" data-act="tag-add">${ic('plus')}添加模组…</button></span>` : ''}</div>` : ''}
   ${pool.length ? `<div class="pan tw"><table class="t fx mods"><thead><tr><th scope="col">模组</th><th scope="col" class="w-g">${cur ? '其他标签' : '标签'}</th><th scope="col" class="w-s">适配 SPT</th><th scope="col" class="c w-c">${sideLabel('main')}</th>${hasFika() ? '<th scope="col" class="c w-c">Fika 端</th>' : ''}<th scope="col" class="w-x"><br></th></tr></thead><tbody>${rows}</tbody></table>${rows ? '' : `<div class="empty"><b>${esc(emptyT)}</b></div>`}</div>`
     : `<div class="pan empty"><b>${esc(emptyT)}</b>${cur && !q ? '<button type="button" class="btn sm" data-act="tag-add">添加模组…</button>' : ''}</div>`}
@@ -137,8 +159,9 @@ on('tag-pick', (el, e) => {
     cls: 'n',
     render: () => {
       const cur = modOf(P.id) || it, mine = tagsOf(cur), q = P.q.trim().toLowerCase();
-      const list = TG.tags.filter(t => !q || t.name.toLowerCase().includes(q)), exact = TG.tags.some(t => t.name.toLowerCase() === q);
-      return `${dlgHead(`${it.name} 的标签`)}<div class="db" style="gap:10px"><input type="text" class="fld" data-af maxlength="24" placeholder="搜索，或输入新标签的名字" aria-label="搜索或新建标签" data-bind="TGX.q" data-input="tp-q" data-enter="tp-new" value="${esc(P.q)}"><div class="pan" style="min-height:210px;max-height:300px;overflow:auto"><ul>${list.map(t => `<li data-key="${esc(t.id)}"><label class="pk tc-${esc(t.color)}">${tick(mine.includes(t), 'tp-t', ` data-id="${esc(t.id)}"`)}<span>${esc(t.name)}</span><span class="tdot"></span></label></li>`).join('')}</ul>${q && !exact ? `<button type="button" class="more" style="padding:11px 14px" data-act="tp-new">${ic('plus')}新建标签「${esc(P.q.trim())}」</button>` : ''}${!TG.tags.length && !q ? '<div class="empty" style="padding:30px 20px">输入名字，建第一个标签</div>' : ''}</div></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x">完成</button></span></footer>`;
+      const list = TG.tags.filter(t => !q || t.name.toLowerCase().includes(q)), exact = q === '核心' || TG.tags.some(t => t.name.toLowerCase() === q);
+      const coreRow = cur.core && (!q || '核心'.includes(q)) ? `<li data-key="${CORE_TAG_ID}"><label class="pk sys">${tick(true, '', '', '核心（系统强制）', { dis: true })}<span>核心 <small class="dim">系统强制，不可更改</small></span><span class="utag core">核心</span></label></li>` : '';
+      return `${dlgHead(`${cur.name} 的标签`)}<div class="db" style="gap:10px"><input type="text" class="fld" data-af maxlength="24" placeholder="搜索，或输入新标签的名字" aria-label="搜索或新建标签" data-bind="TGX.q" data-input="tp-q" data-enter="tp-new" value="${esc(P.q)}"><div class="pan" style="min-height:210px;max-height:300px;overflow:auto"><ul>${coreRow}${list.map(t => `<li data-key="${esc(t.id)}"><label class="pk tc-${esc(t.color)}">${tick(mine.includes(t), 'tp-t', ` data-id="${esc(t.id)}"`)}<span>${esc(t.name)}</span><span class="tdot"></span></label></li>`).join('')}</ul>${q && !exact ? `<button type="button" class="more" style="padding:11px 14px" data-act="tp-new">${ic('plus')}新建标签「${esc(P.q.trim())}」</button>` : ''}${!TG.tags.length && !q && !coreRow ? '<div class="empty" style="padding:30px 20px">输入名字，建第一个标签</div>' : ''}</div></div><footer class="df"><span class="end"><button type="button" class="btn pri" data-act="dlg-x">完成</button></span></footer>`;
     },
   });
   d.P = P; d.it = it;
@@ -147,6 +170,7 @@ on('tp-q', el => { const d = topDlg(); d.P.q = el.value; drawDlg(d); });
 on('tp-t', el => applyTags({ op: 'assign', items: [tagRef(modOf(topDlg().P.id) || topDlg().it)], [el.checked ? 'add' : 'remove']: [el.dataset.id] }));
 on('tp-new', async () => {
   const d = topDlg(), name = d.P.q.trim(); if (!name) return;
+  if (name === '核心') { toast('「核心」为系统强制标签，不能手动创建', { k: 'warn' }); return; }
   const old = TG.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
   const item = tagRef(modOf(d.P.id) || d.it);
   await applyTags(old ? { op: 'assign', items: [item], add: [old.id] } : { op: 'create', name, items: [item] });
@@ -169,6 +193,7 @@ on('te-c', el => { const d = topDlg(); d.E.color = el.dataset.v; drawDlg(d); });
 on('te-ok', async () => {
   const d = topDlg(), { E, tag } = d, name = E.name.trim();
   if (!name || E.busy) return;
+  if (name === '核心') { E.err = '「核心」为系统强制标签，不能手动创建或修改'; drawDlg(d); return; }
   if (TG.tags.some(t => t.id !== tag?.id && t.name.toLowerCase() === name.toLowerCase())) { E.err = `已经有「${name}」这个标签了`; drawDlg(d); return; }
   E.busy = true;
   try {

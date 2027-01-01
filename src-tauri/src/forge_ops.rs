@@ -15,6 +15,7 @@ use crate::library::{link_of, record_of, Library};
 use crate::links::UNKNOWN_VERSION;
 use crate::mods::read_manifests;
 use crate::paths::Paths;
+use crate::updates::{best_for, Release};
 use crate::util::rmrf;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -570,7 +571,17 @@ pub async fn forge_compat_check(
             }
             let found = forge.match_mod(&row.name, &row.key).await.unwrap_or(None);
             let forge_value = match found {
-                Some(found) => {
+                Some(mut found) => {
+                    // 最新的发布可能是给别的 SPT 系列的，要看适配这一端的那个
+                    let id = found.get("id").map(|v| v.to_string()).unwrap_or_default();
+                    let releases: Vec<Release> =
+                        forge.versions(&id).await.unwrap_or_default().iter().map(Release::of).collect();
+                    if let Some(best) = best_for(&releases, family.as_ref()) {
+                        found["latestVersion"] = json!(best.version);
+                        found["constraint"] = json!(best.constraint);
+                        found["latestFika"] = json!(best.fika);
+                        found["fika"] = json!(best.fika == "compatible");
+                    }
                     let parsed = found
                         .get("constraint")
                         .and_then(|v| v.as_str())

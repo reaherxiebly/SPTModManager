@@ -1,0 +1,7 @@
+- Do not commit or edit generated output or temporary directories such as `target/`, `dist/`, `data/`, `.work/` or `.stitch/`.
+- Edit files in `public/` directly; the frontend is zero-build vanilla HTML / CSS / JavaScript (`app.css`, `core.js`, `api.js`, etc.) with no frontend build step (`@m3e/web` and `npm run build:ui` were removed in v2.21.0).
+- For any user-visible feature, page, dialog, layout, styling, or interaction change, follow the pure Stitch-driven 5-step workflow documented in `AGENTS.md`, `.claude/skills/feature-workflow/SKILL.md`, and `docs/WORKFLOW.md` (single design source: Stitch project `15701802658604385906`), and run `node scripts/check-design.js "<功能名>"` before editing `public/` or `src-tauri/`.
+- Write remote icons as `data-remote-src`, never as a direct `<img src>`, because the image host returns 403.
+- Before acting on a process, check its PID, executable path and creation time, since main and Headless share names.
+- Never bump version numbers (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/util.rs`) without explicit user approval, because merging a new version to `main` triggers automatic public release (`release.yml`).
+- Always package releases in GitHub Actions cloud (`.github/workflows/release.yml`) instead of running local release builds (`scripts/package-release.ps1`); after a cloud release finishes, run `powershell -ExecutionPolicy Bypass -File scripts\pull-release.ps1` to pull the cloud Release assets into local `dist\`.

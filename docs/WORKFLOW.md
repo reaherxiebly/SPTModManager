@@ -53,6 +53,7 @@ node scripts/check-design.js "模组更新"
 | 启动 | v2-launch、v2-top-nav、v2-launching-dark | launch.js | launch、procs、procs_control、server_ready_state | 已实现 |
 | 模组网页 | v2-launch、v2-srv-launch | pages.js、launch.js | mod_pages、open_external | 已实现 |
 | 已安装模组 | v2-mods | mods.js、data.js | list_mods、toggle_mod、uninstall_mod、sync_mod、copy_mod_to_project | 已实现 |
+| 核心组件保护与替换 | v2-mods、v2-mods-tags | mods.js、tags.js、data.js | list_mods、install_archives、uninstall_mod、restore_core_file | 已实现 |
 | 模组分类与标签 | v2-mods-tags、v2-mods | tags.js、mods.js | mod_tags、mod_tags_apply | 已实现 |
 | 压缩包 | v2-mods-archives | mods.js | save_app_config、browse_directory、list_archives、analyze_archive、install_archives、upload_archive、install_upload | 已实现 |
 | 安装记录 | v2-mods-history | mods.js | list_mods | 已实现 |
@@ -78,3 +79,11 @@ node scripts/check-design.js "模组更新"
 | 战绩与对局 | v2-launch | record.js、launch.js | raid_records | 已实现 |
 | 服务器在另一台电脑上 | v2-srv-launch、v2-fika、v2-launch | role.js、launch.js、env.js | set_role、inspect_server_folder、check_game_folder、remote_test、server_addresses、save_app_config、procs | 已实现 |
 | 网页管理 | v2-web-login、v2-web-launch、v2-web-phone、v2-web-phone-mods、v2-settings | | | 原型 |
+| 批量管理模组 | v2-mods | plans.js、mods.js、updates.js | toggle_mods、mod_update、uninstall_mod | 已实现 |
+| 模组方案 | v2-mods | plans.js、mods.js | mod_plans、toggle_mods | 已实现 |
+| 前置重试 | v2-library、v2-mods | plans.js、library.js、mods.js、updates.js | forge_dependencies、forge_install | 已实现 |
+| 联机组件版本与安装位置 | v2-fika | env.js | prep_catalog、prep_install_item | 已实现 |
+| GitHub 访问令牌 | v2-settings、v2-fika | env.js | github_token、app_state | 已实现 |
+| 历史日志与上报记录 | v2-launching-dark、v2-settings | core.js、env.js | app_log_days、app_log_read、report_receipts、diagnostics_upload | 已实现 |
+| AI 更新、关联与换方案 | v2-ai | ai-tools.js、ai-chat.js、ai.js、updates.js、version.js、plans.js、loc.js | mod_updates、mod_update、link_mod、set_mod_auto_update、spt_update_check、spt_update_apply、spt_update_undo、mod_plans、raid_records、prep_official_zh、community_apply | 已实现 |
+| 存档检查明细 | v2-save | saves.js | saves | 已实现 |

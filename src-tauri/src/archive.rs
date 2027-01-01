@@ -1464,11 +1464,32 @@ pub async fn install_to_project_filtered(
         &mut manifest_client_keys,
         &mut manifest_patcher_keys,
     );
+    // SPT 核心组件始终保留独立身份，不并入其他模组的组件列表
+    manifest_server_keys.retain(|k| !crate::detect::is_core_component("server", k));
+    manifest_client_keys.retain(|k| !crate::detect::is_core_component("client", k));
+    manifest_patcher_keys.retain(|k| !crate::detect::is_core_component("patcher", k));
 
     let manifest_id = uid();
+    let effective_name = if !mod_name.is_empty() {
+        mod_name.to_string()
+    } else if !analysis.name.is_empty() {
+        analysis.name.clone()
+    } else {
+        strip_archive_ext(archive_name)
+    };
+    let core_prepared = crate::core_replace::prepare_install(
+        paths,
+        project,
+        &incoming.files,
+        &targets,
+        &manifest_id,
+        &effective_name,
+        archive_name,
+    )
+    .await?;
     let mut manifest = json!({
         "id": manifest_id,
-        "name": if mod_name.is_empty() { analysis.name.clone() } else { mod_name.to_string() },
+        "name": effective_name,
         "version": analysis.version,
         "author": analysis.author,
         "archive": archive_name,
@@ -1478,6 +1499,9 @@ pub async fn install_to_project_filtered(
         "clientKeys": manifest_client_keys,
         "patcherKeys": manifest_patcher_keys,
     });
+    if !core_prepared.rels.is_empty() {
+        manifest["replacedCoreFiles"] = json!(core_prepared.rels);
+    }
     if let Some(obj) = manifest.as_object_mut() {
         obj.insert(
             "projectPath".to_string(),
@@ -1599,8 +1623,13 @@ pub async fn install_to_project_filtered(
                 removed.push(rel.clone());
             }
         }
-        // 保留下来的旧文件仍归本模组，写进清单，卸载时才完整
-        manifest["files"] = json!(written.iter().chain(&keep).collect::<Vec<_>>());
+        // 保留下来的旧文件仍归本模组，写进清单，卸载时才完整；SPT 核心文件单独走 core-backups 恢复，不放进可删文件清单
+        let owned_files: Vec<&String> = written
+            .iter()
+            .chain(&keep)
+            .filter(|rel| crate::detect::core_owner_of_rel(rel).is_none())
+            .collect();
+        manifest["files"] = json!(owned_files);
         if !stale.settled.is_empty() {
             manifest["retainedFiles"] = json!(stale.settled);
         }
@@ -1626,6 +1655,10 @@ pub async fn install_to_project_filtered(
         }
     };
 
+    if let Err(err) = crate::core_replace::commit_prepared(&core_prepared, &root).await {
+        crate::applog::warn("core", format!("记录核心文件替换状态失败: {}", err.error));
+    }
+
     // 这些模组项有清单了，不再需要单独记录的关联
     let mut settled = crate::library::mod_keys(&manifest);
     settled.extend(old.iter().filter(|o| o.file.as_os_str().is_empty()).flat_map(|o| crate::library::mod_keys(&o.manifest)));
@@ -1643,6 +1676,13 @@ pub async fn install_to_project_filtered(
         notes.push(format!("这个压缩包不含{side}部分，之前单独安装的{side}部分没有改动"));
     }
     notes.extend(skip_note);
+    if !core_prepared.rels.is_empty() {
+        notes.push(format!(
+            "已按模组替换方式覆盖 {} 个 SPT 核心文件并自动备份原版：{}",
+            core_prepared.rels.len(),
+            brief(&core_prepared.rels)
+        ));
+    }
     for (owner, files) in &overlaps {
         notes.push(format!(
             "{} 个文件「{owner}」也装在同一位置，已换成这次安装的版本：{}",
@@ -3139,6 +3179,48 @@ mod upgrade_tests {
         let rows = done(env.sides(&pack, std::slice::from_ref(&env.main), Some(OnConflict::Overwrite)).await);
         assert_eq!(rows[0]["filesWritten"], json!(2));
         assert_eq!(std::fs::read(env.game().join(LIB)).unwrap(), CLIENT);
+    }
+
+    #[tokio::test]
+    async fn core_file_replacement_conflicts_backs_up_and_restores_on_uninstall() {
+        let env = Env::new("core-replace", "SPT_Runtime");
+        let core_rel = r"BepInEx\patchers\sptushonka-prepatch.dll";
+        let core_path = env.game().join(core_rel);
+        put(&env.game(), core_rel, b"ORIGINAL_SPTUSHONKA_PREPATCH");
+
+        // 构造一个同时带普通插件和替换 sptushonka-prepatch.dll 的模组包
+        let patcher_bytes: &[u8] = b"MZ....BSJB....TargetDLLs....Mono.Cecil";
+        let pack = env
+            .package(&[
+                ("BepInEx/plugins/PatchHelper/Helper.dll", CLIENT),
+                ("BepInEx/patchers/sptushonka-prepatch.dll", patcher_bytes),
+            ])
+            .await;
+
+        // 1. 安装前必须报核心文件冲突，且不改磁盘
+        let found = groups(env.sides(&pack, std::slice::from_ref(&env.main), None).await);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["isCore"], json!(true));
+        assert!(found[0]["owner"].as_str().unwrap_or("").contains("sptushonka-prepatch.dll"));
+        assert_eq!(std::fs::read(&core_path).unwrap(), b"ORIGINAL_SPTUSHONKA_PREPATCH");
+
+        // 2. 选择覆盖安装：按模组替换方式处理，自动备份原版、核心键不并入模组清单
+        let rows = done(env.sides(&pack, std::slice::from_ref(&env.main), Some(OnConflict::Overwrite)).await);
+        assert_eq!(std::fs::read(&core_path).unwrap(), patcher_bytes);
+        assert!(rows[0]["patcherKeys"].as_array().unwrap().is_empty(), "核心预补丁不应并入替换模组组件键");
+        let active = crate::core_replace::active_for_project(&env.paths, &env.main);
+        let reps = active.by_core.get(&("patcher".into(), "sptushonka-prepatch.dll".into())).unwrap();
+        assert_eq!(reps[0].mod_name, "Demo");
+        assert!(reps[0].can_restore);
+
+        // 3. 卸载该替换模组时：删除模组自身文件，绝不删除核心文件，而是自动还原原版备份
+        let un = crate::mods::uninstall_mod(&env.paths, &env.main, "client", "PatchHelper")
+            .await
+            .expect("卸载替换模组应成功");
+        assert_eq!(un["restoredCore"], json!([core_rel]));
+        assert!(!env.game().join(r"BepInEx\plugins\PatchHelper\Helper.dll").exists());
+        assert_eq!(std::fs::read(&core_path).unwrap(), b"ORIGINAL_SPTUSHONKA_PREPATCH");
+        assert!(crate::core_replace::active_for_project(&env.paths, &env.main).by_core.is_empty());
     }
 
     /// 跳过的文件不写入，也不记进清单：卸载这个模组时不会动它

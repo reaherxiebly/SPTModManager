@@ -49,7 +49,10 @@
     if (path === '/api/mods/export') return invoke('export_mod_list', { project: body.project || 'main' });
     if (path === '/api/manifests/compat') return invoke('set_manifest_compat', { body });
     if (path === '/api/mods/toggle') return invoke('toggle_mod', { body });
+    if (path === '/api/mods/toggle-many') return invoke('toggle_mods', { body });
+    if (path === '/api/mods/plans') return invoke('mod_plans', { body });
     if (path === '/api/mods/uninstall') return invoke('uninstall_mod', { body });
+    if (path === '/api/mods/restore-core') return invoke('restore_core_file', { body });
     if (path === '/api/mods/batch-uninstall') return invoke('batch_uninstall', { body });
     if (path === '/api/mods/sync') return invoke('sync_mod', { body });
     if (path === '/api/mods/copy') return invoke('copy_mod_to_project', { body });
@@ -64,6 +67,7 @@
     if (path === '/api/links/suggest') return invoke('suggest_mod_links', { body });
 
     // GitHub 项目
+    if (path === '/api/github/token') return invoke('github_token', { body });
     if (path === '/api/github/project') return invoke('github_project', { url: query.url || '' });
     if (path === '/api/github/download') return invoke('github_download', { body });
     if (path === '/api/github/about') return invoke('github_about', { body });
@@ -188,6 +192,8 @@
     // 本地日志与诊断上报
     if (path === '/api/logs/append') return invoke('append_client_log', { body });
     if (path === '/api/logs/open-dir') return invoke('open_log_dir');
+    if (path === '/api/logs/days') return invoke('app_log_days');
+    if (path === '/api/logs/day') return invoke('app_log_read', { day: query.day || '' });
     // 存档
     if (path.startsWith('/api/saves/')) return invoke('saves', { action: path.slice(11), body });
     if (path === '/api/saves-dir') return invoke('open_saves_dir', { body });
@@ -196,6 +202,7 @@
     if (path === '/api/profile-backups/open-dir') return invoke('open_profile_backup_dir', { project: body.project || 'main' });
     if (path === '/api/diagnostics/scan') return invoke('diagnostics_scan', { body });
     if (path === '/api/diagnostics/pick-files') return invoke('diagnostics_pick_files');
+    if (path === '/api/diagnostics/receipts') return invoke('report_receipts');
     if (path === '/api/diagnostics/upload') return invoke('diagnostics_upload', { body });
     if (path === '/api/diagnostics/export') return invoke('diagnostics_export', { body });
 

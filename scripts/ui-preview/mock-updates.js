@@ -24,10 +24,20 @@
       row('client', 'SAIN', 'SAIN', '4.1.2', { link: link(7, '4.1.2', true) }), row('server', 'svm', 'Server Value Modifier', '1.6.3', { link: link(9, '1.6.3') }),
       row('client', 'Tyfon.UIFixes.dll', 'UI Fixes', '5.0.1', { link: link(12, '5.0.1') }),
       row('client', 'DrakiaXYZ-Waypoints', 'Waypoints', '1.2.0', { managed: false, installedAt: '' }), row('client', 'LootingBots', 'Looting Bots', '', { managed: false, installedAt: '', author: '' }),
-      row('client', 'RaidTimer.dll', 'Raid Timer', '0.9', { managed: false, installedAt: '' }), row('client', 'spt', 'SPT', '4.1.5', { protected: true, managed: false }),
+      row('client', 'RaidTimer.dll', 'Raid Timer', '0.9', { managed: false, installedAt: '' }), row('client', 'spt', 'SPT', '4.1.5', { protected: true, core: true, author: 'SPT 核心', managed: false }),
+      ...(has('core') ? [
+        row('patcher', 'sptushonka-prepatch.dll', 'sptushonka-prepatch', '', {
+          protected: true, core: true, managed: false, author: 'SPT 核心', compat: '', compatRange: null, installedAt: '',
+          replacedBy: [{ rel: 'BepInEx\\patchers\\sptushonka-prepatch.dll', modName: 'Chinese PrePatch Fix', archive: 'Chinese-PrePatch-Fix.zip', manifestId: 'm-core-fix', replacedAt: '2026-12-31T10:15:00Z', canRestore: true }],
+        }),
+        row('client', 'ChinesePrePatchFix', 'Chinese PrePatch Fix', '1.0.0', {
+          author: 'Community', archive: 'Chinese-PrePatch-Fix.zip',
+          replacesCore: ['BepInEx\\patchers\\sptushonka-prepatch.dll'],
+        }),
+      ] : []),
       ...(F ? [row('client', 'Fika.Core.dll', 'Fika.Core', '2.0.1', {})] : []),
     ],
-    headless: F ? [row('server', 'morebots', 'MoreBots', '1.2.0', { link: link(101, '1.2.0'), archive: 'MoreBots-1.2.0.zip' }), row('server', 'fika-server', 'Fika.Server', '2.0.1', { isFikaServer: true }), row('client', 'SAIN', 'SAIN', '4.1.2', { link: link(7, '4.1.2', true) })] : [],
+    headless: F ? [row('server', 'morebots', 'MoreBots', '1.2.0', { link: link(101, '1.2.0'), archive: 'MoreBots-1.2.0.zip' }), row('server', 'fika-server', 'Fika.Server', '2.0.1', { isFikaServer: true }), row('client', 'SAIN', 'SAIN', '4.1.2', { link: link(7, '4.1.2', true) }), ...(has('core') ? [row('patcher', 'sptushonka-prepatch.dll', 'sptushonka-prepatch', '', { protected: true, core: true, managed: false, author: 'SPT 核心', compat: '', compatRange: null, installedAt: '', replacedBy: [{ rel: 'BepInEx\\patchers\\sptushonka-prepatch.dll', modName: 'Chinese PrePatch Fix', archive: 'Chinese-PrePatch-Fix.zip', manifestId: 'm-core-fix', replacedAt: '2026-12-31T10:15:00Z', canRestore: true }] })] : [])] : [],
   };
   // 长列表：名字、版本号、适配情况长短不一，用来看滚动条和列宽
   for (let i = 1; i <= Number(Q.get('many') || 0); i++) {
@@ -69,7 +79,13 @@
       }) })) };
     },
     mod_update_needs: async ({ body }) => { await wait(has('dep') ? 1300 : 200); if (has('blind')) return { needs: [], unknown: body.items.map(i => i.id) }; return { unknown: [], needs: has('dep') && body.items.some(i => i.id === 101) ? body.items.filter(i => i.id === 101).map(i => ({ id: 20, name: 'BigBrain', version: '1.4.0', size: 260000, downloadable: true, conflict: false, depth: 0, fika: 'compatible', project: i.project, parentId: 101 })) : [] }; },
-    forge_install: async ({ body }) => { await wait(900); return { ok: true, version: body.version, installed: body.targets.map(t => ({ project: t, filesWritten: 3 })) }; },
+    forge_install: async ({ body }) => {
+      await wait(900); const installed = body.targets.map(t => ({ project: t, filesWritten: 3 }));
+      const net = Q.get('deplost') === 'net';
+      const dependencies = !has('deplost') || !body.withDependencies ? undefined : net ? [{ id: '20', name: 'BigBrain', version: '1.4.0', ok: false, error: '下载失败：连接被重置，已重试 5 次' }] : [{ id: '20', name: 'BigBrain', version: '1.4.0', ok: true, installed }, { id: '998', name: 'Gone Lib', version: '', ok: false, error: '没有适配当前 SPT 版本的发布' }];
+      if (net && String(body.id) === '20') { if (!window.__depok) throw { error: '下载失败：连接被重置，已重试 5 次' }; for (const t of body.targets) MODS[t].push(row('client', 'DrakiaXYZ-BigBrain', 'BigBrain', '1.4.0', { link: link(20, '1.4.0') })); }
+      return { ok: true, version: body.version, installed, dependencies };
+    },
     mod_update: async ({ body }) => {
       if (has('clash') && !body.onConflict) { await wait(300); return { ok: false, conflicts: window.__clash(FORGE[body.id].name, body.ends.map(e => e.project)) }; }
       if (running) throw { error: '请先关闭游戏、服务端和启动器，再更新模组' };
@@ -118,6 +134,16 @@
     return { version: body.version, from: body.from, same, mods, fika: body.fika ? { ok: same, version: same ? '2.4.1' : null } : null, warning: off ? '连接 forge.sp-tushonka.com 超时' : '', githubLimited: false, checkedAt: Date.now() };
   };
   if (has('tags')) H.mod_tags = () => ({ tags: [{ id: 't1', name: '画面', color: 'b' }, { id: 't2', name: '联机必备', color: 'g' }, { id: 't3', name: 'AI 与刷怪', color: 'r' }], mods: [{ id: 'e1', name: 'SAIN', keys: ['k:sain'], tags: ['t3', 't2'] }, { id: 'e2', name: 'MoreBots', keys: ['k:morebots'], tags: ['t3'] }, { id: 'e3', name: 'UI Fixes', keys: ['k:tyfonuifixes'], tags: ['t1'] }] });
+  H.restore_core_file = async ({ body }) => {
+    await wait(120);
+    if (running) throw { error: '游戏或服务端正在运行，请先停止再恢复核心文件' };
+    const list = MODS[body.project] || [];
+    const target = list.find(m => m.component === body.component && m.key.toLowerCase() === String(body.key || '').toLowerCase());
+    const rels = (target?.replacedBy || []).map(r => r.rel);
+    if (target) target.replacedBy = [];
+    for (const m of list) if (m.replacesCore) m.replacesCore = m.replacesCore.filter(r => !rels.includes(r));
+    return { restored: rels };
+  };
   window.__TAURI__.core.invoke = async (cmd, args) => {
     LOG.push([cmd, args && args.body ? clone(args.body) : args]);
     if (H[cmd]) { await new Promise(r => setTimeout(r, 25)); return H[cmd](args || {}); }

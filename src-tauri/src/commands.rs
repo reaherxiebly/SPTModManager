@@ -82,6 +82,7 @@ pub async fn app_state(state: tauri::State<'_, AppState>) -> AppResult<Value> {
         "downloadProxy": config.download_proxy,
         "githubMirror": config.github_mirror,
         "checkModUpdates": config.check_mod_updates,
+        "githubToken": state.net.github.state(),
         "serverOnly": config.server_only,
         "remoteServer": config.remote_server,
         "remoteAddress": config.remote_address,
@@ -192,6 +193,10 @@ pub async fn save_app_config(state: tauri::State<'_, AppState>, body: Value) -> 
         crate::applog::warn("saves", format!("没能记住原来的 Fika 目录：{}", err.error));
     }
     state.net.apply(crate::download::settings_from_config(&config));
+    if before.download_proxy != config.download_proxy {
+        // 换了出口，GitHub 按网络地址记的限制不一定还在
+        state.github.forget_limit().await;
+    }
     crate::applog::info(
         "config",
         format!(
@@ -444,6 +449,7 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
     let manifest_dir = state.paths.manifest_dir(&target.id);
     let mod_links = links::read_end(&state.paths, &target).await?;
     let auto = links::auto_ids(&state.paths).await;
+    let authors = crate::updates::known_authors(&state.paths).await;
     let mut manifests = Vec::new();
     let mut key_index: HashMap<String, Value> = HashMap::new();
     if manifest_dir.exists() {
@@ -482,9 +488,49 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
         }
     }
 
+    let active_core = crate::core_replace::active_for_project(&state.paths, &target);
+    // 平时隐藏的核心插件目录（BepInEx\plugins\spt / sptushonka）若被其他模组或汉化替换了文件，
+    // 自动浮出到列表中显示「核心」与被顶替信息，方便查看与一键恢复原版。
+    for ((comp, key_lower), reps) in &active_core.by_core {
+        if comp == "client" && !client_mods.iter().any(|r| r.component == "client" && r.key.to_lowercase() == *key_lower) {
+            let core_dir = Path::new(&target.path).join(crate::detect::PLUGINS_REL).join(key_lower);
+            if core_dir.exists() {
+                let (size, files) = crate::util::dir_size_and_count(&core_dir).await;
+                let key_name = core_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| key_lower.clone());
+                client_mods.push(crate::detect::ModRow {
+                    key: key_name.clone(),
+                    component: "client".to_string(),
+                    kind: Some("folder".to_string()),
+                    enabled: true,
+                    name: key_name,
+                    name_source: "folder".to_string(),
+                    version: String::new(),
+                    author: "SPT 核心".to_string(),
+                    log_target: String::new(),
+                    protected: true,
+                    core: true,
+                    is_fika_server: false,
+                    replaced_by: reps.clone(),
+                    replaces_core: Vec::new(),
+                    files,
+                    size,
+                });
+            }
+        }
+    }
+    for row in client_mods.iter_mut().chain(server_mods.iter_mut()) {
+        if let Some(reps) = active_core.by_core.get(&(row.component.clone(), row.key.to_lowercase())) {
+            row.replaced_by = reps.clone();
+        }
+    }
+
     let decorate = |row: &mut Value| {
         let key = row.get("key").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let component = row.get("component").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let is_core = row.get("core").and_then(|v| v.as_bool()).unwrap_or(false);
         if other.is_some() {
             let pair = pair_index.get(&format!("{component}:{}", norm_key(&key)));
             row["otherEnd"] = match pair {
@@ -493,6 +539,10 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
             };
         } else {
             row["otherEnd"] = Value::Null;
+        }
+        if is_core {
+            row["link"] = Value::Null;
+            return;
         }
         // 确认过的来源；只按名称匹配到的不算
         let scanned = row.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -517,6 +567,11 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
             row["compatRange"] = manifest.get("compat").cloned().unwrap_or(Value::Null);
             row["archive"] = manifest.get("archive").cloned().unwrap_or(json!(""));
             row["installedAt"] = manifest.get("installedAt").cloned().unwrap_or(json!(""));
+            if let Some(mid) = manifest.get("id").and_then(Value::as_str) {
+                if let Some(core_rels) = active_core.by_manifest.get(mid) {
+                    row["replacesCore"] = json!(core_rels);
+                }
+            }
             // 日志未覆盖该模组 (例如服务器日志早于本次安装) 时, 用安装清单里的模组名
             // 代替文件夹名。仅在显示名就是文件夹名时替换, 以免覆盖日志/package.json
             // 已给出的更准确名称 (例如 "Haavk.Server" 不该被清单名 "Haavk" 取代)。
@@ -530,6 +585,13 @@ pub async fn list_mods(state: tauri::State<'_, AppState>, project: String) -> Ap
                     row["nameSource"] = json!("manifest");
                 }
             }
+        }
+        // 客户端插件的文件里没有作者，用来源上写的
+        if row["author"].as_str().unwrap_or("").is_empty() {
+            let on_forge = row["link"]["id"].as_u64().and_then(|id| authors.get(&id).cloned());
+            let on_github = || row["link"]["name"].as_str()?.split_once('/').map(|(owner, _)| owner.to_string());
+            let from = if row["link"]["id"].is_string() { on_github() } else { on_forge };
+            row["author"] = json!(from.unwrap_or_default());
         }
         if row.get("compat").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
             let target = row.get("logTarget").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -626,6 +688,49 @@ pub async fn toggle_mod(
     res
 }
 
+/// 一次开关多个模组。`items` 每项和 toggle_mod 的参数一样，逐个处理，失败的不影响后面的。
+#[tauri::command]
+pub async fn toggle_mods(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let (mut done, mut failed) = (0usize, Vec::new());
+    for item in body.get("items").and_then(Value::as_array).into_iter().flatten() {
+        let text = |name: &str| item.get(name).and_then(Value::as_str).unwrap_or("");
+        let (project, component, key) = (text("project"), text("component"), text("key"));
+        let result = match (require_project(&config, project), item.get("enable").and_then(Value::as_bool)) {
+            (Ok(target), Some(enable)) => crate::mods::toggle_mod(&target, component, key, enable).await.map(|_| ()),
+            (Ok(_), None) => Err(AppError::new("没有说开启还是关闭")),
+            (Err(err), _) => Err(err),
+        };
+        match result {
+            Ok(()) => done += 1,
+            Err(err) => {
+                crate::applog::error("mods", format!("切换模组状态失败: {project} {component}/{key}: {}", err.error));
+                failed.push(json!({ "project": project, "component": component, "key": key, "error": err.error }));
+            }
+        }
+    }
+    crate::applog::info("mods", format!("批量切换模组状态: 完成 {done}，失败 {}", failed.len()));
+    Ok(json!({ "done": done, "failed": failed }))
+}
+
+/// 模组方案。带 `set` 时保存，不带时读取。
+#[tauri::command]
+pub async fn mod_plans(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let Some(set) = body.get("set") else { return crate::plans::load(&state.paths, &config.main_path).await };
+    let main = body.get("main").and_then(Value::as_str).unwrap_or("");
+    if config.main_path.is_empty() || !crate::util::same_location(Path::new(main), Path::new(&config.main_path)) {
+        return Err(AppError::new("主端目录已经换了，请刷新后再试"));
+    }
+    crate::plans::save(&state.paths, &config.main_path, set).await
+}
+
+/// GitHub 访问令牌：验证并保存、清除、放回刚清除的。返回里不带令牌本身。
+#[tauri::command]
+pub async fn github_token(state: tauri::State<'_, AppState>, body: Value) -> AppResult<Value> {
+    crate::gh_token::command(&state.paths, &state.github, &state.net.github, &body).await
+}
+
 #[tauri::command]
 pub async fn uninstall_mod(
     state: tauri::State<'_, AppState>,
@@ -697,6 +802,24 @@ pub async fn batch_uninstall(
         }
     }
     Ok(json!({ "results": results }))
+}
+
+#[tauri::command]
+pub async fn restore_core_file(
+    state: tauri::State<'_, AppState>,
+    body: Value,
+) -> AppResult<Value> {
+    let config = load_config(&state.paths).await;
+    let project = require_project(
+        &config,
+        body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
+    )?;
+    ensure_stopped(&state, &config, "再恢复核心文件").await?;
+    let component = body.get("component").and_then(|v| v.as_str()).unwrap_or("");
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    let res = crate::core_replace::restore_core_component(&state.paths, &project, component, key).await?;
+    crate::applog::info("core", format!("已恢复核心组件原版: {} {}/{}", project.id, component, key));
+    Ok(res)
 }
 
 #[tauri::command]
@@ -2843,10 +2966,10 @@ pub async fn community_apply(state: tauri::State<'_, AppState>, body: Value) -> 
         body.get("project").and_then(|v| v.as_str()).unwrap_or("main"),
     )?;
     ensure_stopped(&state, &config, "再修改语言文件").await?;
-    state
-        .community
-        .apply(&target.path, body.get("token").and_then(|v| v.as_str()).unwrap_or(""))
-        .await
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    let res = state.community.apply(&target.path, token).await?;
+    state.community.sync_core_replacements(&state.paths, &target, token).await;
+    Ok(res)
 }
 
 #[tauri::command]
@@ -3340,6 +3463,29 @@ pub async fn append_client_log(body: Value) -> AppResult<Value> {
     Ok(json!({ "ok": true, "written": written }))
 }
 
+/// 以前哪些天有日志，新的在前。
+#[tauri::command]
+pub async fn app_log_days(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    let root = state.paths.log_root.clone();
+    let days = tokio::task::spawn_blocking(move || crate::applog::days(&root)).await.map_err(|e| AppError::new(e.to_string()))?;
+    Ok(json!({ "days": days, "today": chrono::Local::now().format("%Y-%m-%d").to_string() }))
+}
+
+/// 某一天的日志，今天的只有这次启动之前的。
+#[tauri::command]
+pub async fn app_log_read(state: tauri::State<'_, AppState>, day: String) -> AppResult<Value> {
+    let root = state.paths.log_root.clone();
+    let read = tokio::task::spawn_blocking(move || crate::applog::read_day(&root, &day)).await.map_err(|e| AppError::new(e.to_string()))?;
+    let (lines, cut) = read.ok_or_else(|| AppError::new("日期不对"))?;
+    Ok(json!({ "lines": lines, "cut": cut }))
+}
+
+/// 上报过的问题和编号，新的在前。
+#[tauri::command]
+pub async fn report_receipts(state: tauri::State<'_, AppState>) -> AppResult<Value> {
+    Ok(json!({ "items": crate::receipts::list(&state.paths).await }))
+}
+
 // ---------------------------------------------------------------- 档案备份
 
 /// 某个端的档案备份列表。
@@ -3507,6 +3653,11 @@ pub async fn diagnostics_upload(
     let form = parse_report_form(&body);
     let bundle = crate::diagnostics::build_bundle_zip(&state.paths, &config, events, &form).await?;
     let res = crate::diagnostics::upload_bundle(state.net.api_client(), &bundle).await?;
+    let id = res.get("reportId").and_then(Value::as_str).unwrap_or("");
+    // 已经传上去了，编号没记成也不能说成失败
+    if let Err(err) = crate::receipts::add(&state.paths, id, &form.title, bundle.file_count).await {
+        crate::applog::warn("diagnostics", format!("上报编号没有记下来: {}", err.error));
+    }
     Ok(json!({
         "ok": true,
         "reportId": res.get("reportId").cloned().unwrap_or(Value::Null),

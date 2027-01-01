@@ -73,14 +73,16 @@ const INST_STEPS = () => ['下载官方安装器', '在安装器里装好', '换
 const MAN_STEPS = v => ['检查游戏文件', `下载 SPT ${v}`, '复制到新文件夹', '检查能不能用'];
 const stepsOf = j => (!j.big ? FIX_STEPS : j.way === 'inst' ? INST_STEPS : MAN_STEPS)(j.v);
 /** 不能开始时说明原因 */
+const verWhy = () => anyRunning() ? '先停止正在运行的程序' : UP.run || MODQ.running ? '正在处理模组，等它做完' : verBusy() || VP.job ? '正在更新，等它做完' : '';
 function verBlocked() {
-  const [t, o] = anyRunning() ? ['先停止正在运行的程序', { act: '停止全部', run: stopAll }] : UP.run || MODQ.running ? ['正在处理模组，等它做完'] : verBusy() || VP.job ? ['正在更新，等它做完'] : [];
-  if (t) toast(t, { k: 'warn', ...o });
+  const t = verWhy();
+  if (t) toast(t, { k: 'warn', ...(anyRunning() && { act: '停止全部', run: stopAll }) });
   return !!t;
 }
-async function fixRun(file = '') {
-  const v = VP.on, from = detected('main').sptVersion;
-  if (verBlocked()) return;
+/** 更新好了返回 true；没更新成的原因在 VP.err，取消的没有 */
+async function fixRun(file = '', v = VP.on) {
+  const from = detected('main').sptVersion;
+  if (verBlocked()) return false;
   const two = hasFika();
   VP.err = null; const j = VP.job = { v, big: false, i: 0, quit: false };
   log(`开始更新到 SPT ${v}`); vDraw(); watchDownloads();
@@ -93,9 +95,11 @@ async function fixRun(file = '') {
     log(`${two ? '主端和 Fika 端' : sideLabel('main')}已更新到 SPT ${v}，${r.from} 的文件留了备份${r.edited?.length ? `。${r.edited.join('、')} 换成了新版的，原来的在备份里` : ''}`, 'ok');
     toast(`已更新到 SPT ${v}`);
     await afterSwap();
+    return true;
   } catch (e) {
     if (j.quit || /已取消/.test(e.message)) { log('已取消更新，没有改动任何文件', 'warn'); toast('已取消，没有改动任何文件'); }
     else { VP.err = { v, t: j.i === 0 ? '没有下载成功，还没有改动任何文件' : j.i < 3 ? '没有更新，没有改动任何文件' : '没有更新成', d: e.message }; log(`更新到 SPT ${v} 失败：${e.message}`, 'err', { quiet: true }); }
+    return false;
   }
   finally { VP.job = null; arrive('spt'); vDraw(); }
 }
@@ -241,17 +245,22 @@ function backHtml() {
   <footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x"${attr('disabled', SK.run)}>取消</button><button type="button" class="btn pri" data-act="sk-go" data-af${attr('disabled', SK.run)}>${SK.run ? '<span class="spin"></span>' : ''}退回</button></span></footer>`;
 }
 on('sk-how', el => { SK.how = el.dataset.v; rerender('sptdlg'); });
-on('sk-go', async () => {
-  const b = SK.b; if (SK.run) return;
-  SK.run = true; VP.busy = 'undo'; rerender('sptdlg'); vDraw();
+/** 用更新前的备份退回。how：keep 存档不动，old 存档也换回；换好就调用 done，再重新读取 */
+async function verUndo(b, how, done) {
+  VP.busy = 'undo'; vDraw();
   try {
-    const r = await post('/api/spt/update-undo', { id: b.id, saves: SK.how });
+    const r = await post('/api/spt/update-undo', { id: b.id, saves: how });
     log(`已退回 SPT ${b.from}${r.saves ? '，存档也换回了更新前的' : '，存档没有动'}`, 'ok'); if (r.warning) log(r.warning, 'warn');
     if (RUN.read()?.backup === b.id) RUN.save(null);
-    VP.see = false; SK.run = false; closeDlg(SK.d); toast(r.warning ? 'SPT 已退回，有存档没有换回，看一下日志' : `已退回 SPT ${b.from}`, r.warning ? { k: 'warn' } : {});
-    await afterSwap();
-  } catch (e) { SK.run = false; log('退回失败：' + e.message, 'err'); }
-  finally { VP.busy = ''; vDraw(); }
+    VP.see = false; done?.(); toast(r.warning ? 'SPT 已退回，有存档没有换回，看一下日志' : `已退回 SPT ${b.from}`, r.warning ? { k: 'warn' } : {});
+    await afterSwap(); return r;
+  } finally { VP.busy = ''; vDraw(); }
+}
+on('sk-go', async () => {
+  if (SK.run) return;
+  SK.run = true; rerender('sptdlg');
+  try { await verUndo(SK.b, SK.how, () => { SK.run = false; closeDlg(SK.d); }); }
+  catch (e) { SK.run = false; rerender('sptdlg'); log('退回失败：' + e.message, 'err'); }
 });
 
 // ---------------- 第 2 步：存档 ----------------
@@ -376,7 +385,11 @@ async function vMods(tags) {
       if (deps.length) {
         const a = await askDeps(`要更新的模组缺少 ${uniq(deps.map(d => String(d.id))).length} 个前置`, deps, '只更新这些模组');
         if (a === 'cancel') { for (const x of rows) delete VP.md[x.tag]; return; }
-        if (a === 'with') for (const d of deps) await installDepsSequential([{ dep: d, parent: { id: d.parentId, name: d.parentName || '' } }], [d.project]);
+        if (a === 'with') {
+          const lost = [];
+          for (const d of deps) lost.push(...await installDepsSequential([{ dep: d, parent: { id: d.parentId, name: d.parentName || '' } }], [d.project]));
+          if (lost.length) toast(`有 ${uniq(lost.map(d => d.name)).length} 个前置没有装上：${uniq(lost.map(d => d.name)).join('、')}`, { k: 'warn' });
+        }
       }
     }
     for (const x of rows) {
@@ -435,9 +448,9 @@ function ovHtml() {
   if (!hasMain()) return `<header class="head"><h1>SPT 版本</h1></header><div class="view"><div class="empty" style="padding-top:110px"><b>还没有 SPT</b><button type="button" class="btn pri" data-act="go" data-go="setup">安装 SPT</button></div></div>`;
   const cur = detected('main')?.sptVersion || '?', news = newerSpts(), r = curRun(), left = r?.big ? verLeft(r) : null, run = anyRunning(), S = srvOnly(), j = VP.job, off = attr('disabled', run || !!VP.busy || !!j), rels = releaseList().length;
   const item = (n, i) => `<li class="opt vnr" data-key="${esc(n.v)}"><div><b>SPT <span class="num">${esc(n.v)}</span> <span class="vk${isBig(n.v) ? ' big' : ''}">${isBig(n.v) ? '大版本' : '补丁'}</span></b><small>${isBig(n.v) ? `游戏也要换${n.rel.gameVersion ? `成 EFT <span class="num">${esc(shortEft(n.rel.gameVersion))}</span>` : '版本'}，所以另外装一套，现在的 <span class="num">${esc(cur)}</span> 不动。模组要等作者适配。` : '直接更新现在的目录，存档、模组和设置都留着。'}</small></div><span class="dim num vsz">${isBig(n.v) ? '约 70 GB' : n.rel.bytes ? '下载 ' + fmtSize(n.rel.bytes) : ''}</span><button type="button" class="btn gho" data-act="ver-note" data-v="${esc(n.v)}">更新内容</button><button type="button" class="btn${i || left?.any ? '' : ' pri'}" data-act="ver-open" data-v="${esc(n.v)}">${j?.v === n.v ? '看进度' : '更新…'}</button></li>`;
-  const sets = [{ main: D.state.mainPath, version: cur, fika: D.state.headlessPath || '', cur: true }, ...(VP.ov?.sets || []).filter(x => pathKey(x.main) !== pathKey(D.state.mainPath))], seen = new Set(sets.flatMap(x => [x.main, x.fika]).filter(Boolean).map(pathKey));
+  const sets = [{ main: D.state.mainPath, version: cur, fika: D.state.headlessPath || '', fikaVersion: detected('headless')?.sptVersion || '', cur: true }, ...(VP.ov?.sets || []).filter(x => pathKey(x.main) !== pathKey(D.state.mainPath))], seen = new Set(sets.flatMap(x => [x.main, x.fika]).filter(Boolean).map(pathKey));
   if (!S) for (const x of SU.found || []) if (!x.legacy && x.sptVersion && !seen.has(pathKey(x.path))) sets.push({ main: x.path, version: x.sptVersion, fika: '' });
-  const set = x => `<li class="opt vst" data-key="${esc(x.main)}"><b class="num">${esc(x.version || '?')}</b><div><span class="mono wrap">${esc(x.main)}</span>${x.fika ? `<small>Fika 端 <span class="mono wrap">${esc(x.fika)}</span></small>` : ''}</div>${x.cur ? `<span class="good">${ic('chk')}现在用的</span>` : S ? '' : `<button type="button" class="btn sm" data-act="ver-switch" data-p="${esc(x.main)}" data-v="${esc(x.version)}" data-f="${esc(x.fika)}"${off}>换成这个…</button>`}</li>`;
+  const set = x => `<li class="opt vst" data-key="${esc(x.main)}"><b class="num">${esc(x.version || '?')}</b><div>${x.fika ? `<div class="ep"><span>主端</span><span class="mono wrap">${esc(x.main)}</span><span>Fika 端</span><span><span class="mono wrap">${esc(x.fika)}</span>${x.fikaVersion && x.version && x.fikaVersion !== x.version ? ` <span class="flag">${ic('warn')}<span>SPT <span class="num">${esc(x.fikaVersion)}</span>，和主端不一样</span></span>` : ''}</span></div>` : `<span class="mono wrap">${esc(x.main)}</span>`}</div>${x.cur ? `<span class="good">${ic('chk')}现在用的</span>` : S ? '' : `<button type="button" class="btn sm" data-act="ver-switch" data-p="${esc(x.main)}" data-v="${esc(x.version)}" data-f="${esc(x.fika)}"${off}>换成这个…</button>`}</li>`;
   const backs = VP.ov?.backups || [];
   return `<header class="head"><h1>SPT 版本</h1><span class="dim">更新、换版本，或者退回去</span><div class="end"><button type="button" class="btn gho" data-act="ver-check"${attr('disabled', VP.ck)}>${VP.ck ? '<span class="spin"></span>' : ic('refresh')}检查更新</button></div></header>
   <div class="view vv" data-key="ov">

@@ -566,10 +566,12 @@ pub async fn plan_stale(input: StaleInput<'_>) -> AppResult<StalePlan> {
         // 第二项：以后升级时是否还需要重新判断
         let verdict = if !(input.confirmed && item.confirmed) {
             Some(("按名称匹配的来源，无法确认是同一个模组", true))
-        } else if entry.as_ref().is_some_and(|e| {
-            let top = e.top.to_lowercase();
-            layout.dirs[e.dir].protected.iter().any(|p| *p == top)
-        }) {
+        } else if crate::detect::core_owner_of_rel(item.rel).is_some()
+            || entry.as_ref().is_some_and(|e| {
+                let top = e.top.to_lowercase();
+                layout.dirs[e.dir].protected.iter().any(|p| *p == top)
+            })
+        {
             Some(("SPT 自带文件", true))
         } else if is_user_config(item.rel) {
             Some(("用户配置", true))

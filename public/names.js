@@ -224,7 +224,7 @@ async function nmScan(d) {
 function nmOpen(k, pick) {
   const arc = k === 'arc', ai = aiReady();
   const src = arc ? D.archives.filter(f => !pick || pick.has(f.name)).map(f => ({ id: f.name, cur: arcStem(f.name), ext: arcExt(f.name), old: hanzi(f.name) }))
-    : D.unified.filter(it => it.anyInstalled).map(it => ({ id: it.id, cur: it.name, raw: it.rawName, ext: '', old: it.name !== it.rawName || hanzi(it.name) }));
+    : D.unified.filter(it => it.anyInstalled).map(it => ({ id: it.id, cur: it.name, raw: it.rawName, ext: '', old: !!it.title || hanzi(it.name) }));
   if (!src.length) return;
   const items = src.map(i => ({ ...i, on: !!pick || !i.old, zh: '', en: '', v: '', by: '', st: '', man: ai ? null : i.cur, td: null }));
   const N = { k, all: !pick, only: 'new', items, sty: ai ? 'ai' : 'a', ai: null, web: true, tidy: false, x: '', st: '', err: '', n: 0, of: 0, ctl: null, tctl: { stop: false, subs: new Set() } };
@@ -323,10 +323,10 @@ async function undoArchives(done) {
   await refreshMods();
   if (bad.length) log('有压缩包没有恢复：' + bad.join('；'), 'err'); else log('已恢复原来的名称', 'ok');
 }
-/** 改模组显示的名称：[{ it, to }]，to 空的或等于原名就是恢复原名。返回撤销函数 */
+/** 改模组显示的名称：[{ it, to }]，to 空的或等于没改时显示的名称，就是恢复成没改过。返回撤销函数 */
 async function renameMods(list) {
-  const was = list.map(x => ({ it: x.it, title: x.it.name === x.it.rawName ? '' : x.it.name })), send = rows => applyTags({ op: 'title', items: rows.map(x => { const it = modOf(x.it.id) || x.it; return { ...tagRef(it), title: x.title === it.rawName ? '' : x.title }; }) });
-  const names = list.map(x => `${x.it.name} → ${x.to || x.it.rawName}`);
+  const was = list.map(x => ({ it: x.it, title: x.it.title })), send = rows => applyTags({ op: 'title', items: rows.map(x => { const it = modOf(x.it.id) || x.it; return { ...tagRef(it), title: x.title === it.plainName ? '' : x.title }; }) });
+  const names = list.map(x => `${x.it.name} → ${x.to || x.it.plainName}`);
   await send(list.map(x => ({ it: x.it, title: x.to.trim() })));
   for (const n of names) log('模组已改名：' + n, 'ok');
   return async () => { await send(was); log('已恢复原来的名称', 'ok'); };
@@ -375,7 +375,7 @@ on('nm-go', async () => {
 on('nm-one', (el, e) => {
   e?.stopPropagation();
   const it = modOf(el.dataset.id); if (!it) return;
-  const O = { id: it.id, n: it.name, was: it.name, raw: it.rawName, by: '', st: '', err: '', ctl: null };
+  const O = { id: it.id, n: it.name, was: it.name, raw: it.plainName, by: '', st: '', err: '', ctl: null };
   const d = openDlg({
     nm: true, cls: 'n', onClose: () => { if (O.ctl) { O.ctl.stop = true; O.ctl.subs.forEach(trStop); } },
     render: () => {

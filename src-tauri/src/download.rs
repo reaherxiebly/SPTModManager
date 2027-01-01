@@ -175,6 +175,8 @@ pub struct Net {
     api: RwLock<reqwest::Client>,
     raw: RwLock<reqwest::Client>,
     tasks: Mutex<HashMap<String, Task>>,
+    /// 访问 api.github.com 用的令牌和剩余次数
+    pub github: crate::gh_token::Access,
 }
 
 enum Failure {
@@ -232,6 +234,7 @@ impl Net {
             api: RwLock::new(api),
             raw: RwLock::new(raw),
             tasks: Mutex::new(HashMap::new()),
+            github: Default::default(),
         })
     }
 
@@ -244,6 +247,7 @@ impl Net {
         *self.api.write().unwrap_or_else(|e| e.into_inner()) = api;
         *self.raw.write().unwrap_or_else(|e| e.into_inner()) = raw;
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings;
+        self.github.forget();
     }
 
     pub fn settings(&self) -> NetSettings {
@@ -824,19 +828,36 @@ impl Net {
             return Err(AppError::new("地址指向本地或内网主机，已拦截"));
         }
         let client = self.api_client();
+        let github = host == "api.github.com";
+        // 冒烟脚本把 GitHub 换成本机的假接口时，这里也跟着换，不然会真的连出去
+        let url = &match std::env::var("SPT_MM_GITHUB_BASE") {
+            Ok(base) if github => url.replacen("https://api.github.com", &base, 1),
+            _ => url.to_string(),
+        };
+        // 还在限制中，再问也是一样，恢复之前不问了
+        let until = if github { self.github.limited_until() } else { 0 };
+        if until > 0 {
+            return Err(AppError::new(self.github.limit_text(until)));
+        }
         let mut last_err = String::new();
-        for attempt in 0..2 {
+        let mut attempt = 0;
+        while attempt < 2 {
             let mut req = client
                 .get(url)
                 .header(USER_AGENT, APP_UA)
                 .header(ACCEPT, "application/vnd.github+json, application/json;q=0.9, */*;q=0.8")
                 .timeout(Duration::from_secs(20));
-            if host == "api.github.com" {
-                req = req.header("X-GitHub-Api-Version", "2022-11-28");
+            let mut used = String::new();
+            if github {
+                (req, used) = self.github.attach(req.header("X-GitHub-Api-Version", "2022-11-28"));
             }
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status();
+                    // 令牌失效了：不带令牌再查一次，不算在重试里
+                    if github && self.github.note(status.as_u16(), resp.headers(), &used) {
+                        continue;
+                    }
                     if status.is_success() {
                         return resp
                             .json::<Value>()
@@ -844,10 +865,9 @@ impl Net {
                             .map_err(|e| AppError::new(format!("解析响应失败（{host}）：{e}")));
                     }
                     let code = status.as_u16();
-                    last_err = if code == 403 && host == "api.github.com" {
-                        "GitHub API 达到匿名访问频率限制，请稍后重试或配置代理".to_string()
-                    } else {
-                        format!("{host} 返回 HTTP {code}")
+                    last_err = match crate::gh_token::limited_by(code, resp.headers()).filter(|_| github) {
+                        Some(until) => self.github.limit_text(until),
+                        None => format!("{host} 返回 HTTP {code}"),
                     };
                     if code < 500 && code != 429 {
                         break;
@@ -860,6 +880,7 @@ impl Net {
             if attempt == 0 {
                 tokio::time::sleep(Duration::from_millis(800)).await;
             }
+            attempt += 1;
         }
         Err(AppError::new(last_err))
     }

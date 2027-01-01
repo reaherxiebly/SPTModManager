@@ -76,12 +76,13 @@ function loadSptVersions() {
   }).catch(e => { sptVersionsPromise = null; throw e; });
   return sptVersionsPromise;
 }
-const TEST_SERIES_HINT = ['5.0.x'];
+/** 读不到 Forge 的版本列表时，按已经正式发布的最新系列算 */
+const NEWEST_SERIES = '5.0.x';
 const seriesKey = s => (/^(\d+)\.(\d+)/.exec(s || '') || []).slice(1).map(Number);
 function newestStableSeries() {
   let best = '';
   for (const v of D.sptListed) { const s = seriesOf(v); if (!best || cmpVer([...seriesKey(s), 0], [...seriesKey(best), 0]) > 0) best = s; }
-  return best || '4.1.x';
+  return best || NEWEST_SERIES;
 }
 function isTestSeries(series) {
   if (!series) return false;
@@ -90,7 +91,7 @@ function isTestSeries(series) {
 }
 const currentSeries = (w = 'main') => seriesOf(detected(w)?.sptVersion) || newestStableSeries();
 function knownSeries() {
-  const set = new Set([...D.sptVersions.map(seriesOf), ...TEST_SERIES_HINT, currentSeries('main')].filter(Boolean));
+  const set = new Set([...D.sptVersions.map(seriesOf), NEWEST_SERIES, currentSeries('main')].filter(Boolean));
   if (hasFika()) set.add(currentSeries('headless'));
   return [...set].sort((a, b) => cmpVer([...seriesKey(b), 0], [...seriesKey(a), 0]));
 }
@@ -137,6 +138,7 @@ async function loadState() {
   D.state = await api('/api/state');
   SIDE.main = srvOnly() ? '服务器' : '主端';
   noteMainPath(); adoptPlan();
+  if (PL.main !== D.state.mainPath || !PL.set) loadPlans();
   (D.state.recoveryNotices || []).forEach(n => log(n.text, n.level)); // 上次安装中途退出的恢复结果
   if (prev?.headlessPath !== D.state.headlessPath || prev?.serverOnly !== D.state.serverOnly) HEALTH.reset?.();
   $('#appVer').textContent = D.state.appVersion ? 'v' + D.state.appVersion : '';
@@ -277,7 +279,7 @@ function mergeMods() {
     const hasClient = analyzed ? (an.clientKeys.length > 0 || an.patcherKeys.length > 0 || (an.parts || []).some(p => !String(p.relBase || '').includes('<服务端目录>'))) : true;
     const slots = emptySlots();
     for (const p of pool) {
-      if (p.claimed) continue;
+      if (p.claimed || p.mod.core) continue;
       const nk = normModKey(p.mod.key);
       if ((p.mod.archive && p.mod.archive === f.name) || (p.side === 'server' ? sKeys.has(nk) : cKeys.has(nk))) { p.claimed = true; slots[p.slot].installed.push(p.mod); }
     }
@@ -292,7 +294,9 @@ function mergeMods() {
   const groups = new Map();
   for (const p of pool) {
     if (p.claimed) continue;
-    const g = p.mod.archive ? 'm_arc:' + p.mod.archive.toLowerCase() : 'm_key:' + (normModKey(p.mod.key) || p.mod.key.toLowerCase());
+    const g = p.mod.core
+      ? `core:${p.mod.component}:${normModKey(p.mod.key) || p.mod.key.toLowerCase()}`
+      : p.mod.archive ? 'm_arc:' + p.mod.archive.toLowerCase() : 'm_key:' + (normModKey(p.mod.key) || p.mod.key.toLowerCase());
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(p);
   }
@@ -323,8 +327,12 @@ function mergeMods() {
     }
     const parts = SLOTS.flatMap(s => it.slots[s].installed);
     it.anyInstalled = parts.length > 0;
-    it.protected = parts.some(m => m.protected);
+    it.core = parts.some(m => m.core);
+    it.protected = parts.some(m => m.protected || m.core);
     it.isFikaServer = parts.some(m => m.isFikaServer);
+    it.replacedBy = ['main', 'headless'].flatMap(end => endParts(it, end).flatMap(p => (p.mod.replacedBy || []).map(r => ({ ...r, end, component: p.mod.component, key: p.mod.key }))));
+    it.replacesCore = [...new Set(parts.flatMap(m => m.replacesCore || []))];
+    if (it.core && !it.author) it.author = 'SPT 核心';
     it.managed = parts.some(m => m.managed);
     it.installedAt = parts.map(m => m.installedAt).filter(Boolean).sort().at(-1) || '';
     // Forge 上的对应模组：压缩包匹配结果，或安装清单里记下的 forgeId。关联到 GitHub 项目的不算
@@ -343,11 +351,19 @@ function mergeMods() {
   }
   return items;
 }
-/** 换上用户改过的名称并排序。rawName 是模组自己的名称，拿来认模组、查资料；name 只用来显示 */
+/**
+ * 定下显示的名称并排序。rawName 是模组自己的名称，拿来认模组、查资料；name 只用来显示。
+ * 先用用户改过的（title），再用 Forge 上的名称，都没有才用模组自己的。Forge 上一个模组在这里分成几项时分不清谁是谁，仍用各自的名称
+ */
 function titled(items) {
-  for (const it of items) it.rawName ??= it.name;
-  const map = matchEntries(items);
-  for (const it of items) it.name = map.get(it.id)?.title || it.rawName;
+  const same = new Map(), map = matchEntries(items);
+  for (const it of items) { it.rawName ??= it.name; if (it.forgeSure && it.anyInstalled) same.set(String(it.forgeSure), (same.get(String(it.forgeSure)) || 0) + 1); }
+  for (const it of items) {
+    const sure = it.forgeSure && it.forgeName && String(it.forgeSure) === String(it.forgeId) && same.get(String(it.forgeSure)) === 1;
+    it.title = map.get(it.id)?.title || '';
+    it.plainName = sure && !it.core ? it.forgeName : it.rawName;
+    it.name = it.title || it.plainName;
+  }
   return [...items].sort((a, b) => a.anyInstalled !== b.anyInstalled ? (a.anyInstalled ? -1 : 1) : a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 }
 /** 某个模组在某一端的组件：[{ part(服务端/客户端), mod }] */

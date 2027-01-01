@@ -14,6 +14,8 @@ const fmtDur = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s >=
 const fmtCount = n => n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + ' 万' : Number(n || 0).toLocaleString();
 const fmtDate = v => { const d = new Date(v); return isNaN(d) ? '' : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const fmtDay = v => { const d = new Date(v); return isNaN(d) ? '' : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`; };
+/** 离现在近的写「今天 11:11」，今年的写「12/18 21:30」 */
+const dayClock = v => { const t = fmtDate(v).split(' '); return !t[1] ? '' : new Date(v).toDateString() === new Date().toDateString() ? `今天 ${t[1]}` : `${new Date(v).getFullYear() === new Date().getFullYear() ? fmtDay(v) : t[0]} ${t[1]}`; };
 const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body || {}) });
@@ -320,7 +322,8 @@ if (Look.theme !== 'system') syncNativeTheme();
 const LOG_MAX = 2000;
 const LOGS = [];
 const LV = { ok: '完成', warn: '警告', err: '错误', info: '' };
-const LG = { open: store.get('spt-mm.log', '0') === '1', h: Math.min(900, Math.max(120, parseInt(store.get('spt-mm.logH', '236'), 10) || 236)), f: 'all', unW: 0, unE: 0, below: false };
+const LG = { open: store.get('spt-mm.log', '0') === '1', h: Math.min(900, Math.max(120, parseInt(store.get('spt-mm.logH', '236'), 10) || 236)), f: 'all', q: '', day: '', days: [], today: '', old: null, unW: 0, unE: 0, below: false };
+bindRoot('LG', LG);
 let logFlushQueue = [], logFlushTimer = null, logFlushing = false;
 function flushClientLogs() {
   if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null; }
@@ -335,7 +338,10 @@ function flushClientLogs() {
 }
 const logBody = $('#logBody');
 const logLineHtml = l => `<div class="ll ${l.c}"><span>${l.t}</span><span class="lv">${LV[l.c] || ''}</span><span>${esc(l.m)}</span></div>`;
-const logPass = l => LG.f === 'all' || l.c === LG.f;
+/** 现在看的是这次启动以来的，还是以前某一天的 */
+const logSrc = () => LG.day ? LG.old?.lines || [] : LOGS;
+const logHit = l => { const q = LG.q.trim().toLowerCase(); return !q || l.m.toLowerCase().includes(q); };
+const logPass = l => (LG.f === 'all' || l.c === LG.f) && logHit(l);
 const atBottom = () => logBody.scrollHeight - logBody.scrollTop - logBody.clientHeight < 24;
 /** 写一条日志：显示在面板、底栏最后一行，并微批写入本地 logs/ 目录。错误同时弹出提示 */
 function log(msg, cls = 'info', o = {}) {
@@ -343,7 +349,7 @@ function log(msg, cls = 'info', o = {}) {
   const l = { t: nowTime(), c: LV[cls] !== undefined ? cls : 'info', m: text };
   LOGS.push(l);
   if (LOGS.length > LOG_MAX) LOGS.splice(0, LOGS.length - LOG_MAX);
-  if (logPass(l)) {
+  if (!LG.day && logPass(l)) {
     const stick = atBottom();
     logBody.querySelector(':scope > .empty')?.remove();
     logBody.insertAdjacentHTML('beforeend', logLineHtml(l));
@@ -363,19 +369,23 @@ function log(msg, cls = 'info', o = {}) {
 /** 上报问题时附带的界面日志 */
 const uiLogText = () => LOGS.map(l => `[${l.t}] [${l.c.toUpperCase()}] ${l.m}`).join('\n');
 function renderLogMeta() {
-  const n = { all: LOGS.length, warn: 0, err: 0 };
-  for (const l of LOGS) if (l.c === 'warn' || l.c === 'err') n[l.c]++;
+  const src = logSrc(), n = { all: 0, warn: 0, err: 0 };
+  for (const l of src) if (logHit(l)) { n.all++; if (l.c === 'warn' || l.c === 'err') n[l.c]++; }
   $('#logN').textContent = n.all; $('#logNW').textContent = n.warn; $('#logNE').textContent = n.err;
   const last = LOGS.at(-1), lb = $('#logLast');
   lb.hidden = !last;
   if (last) { lb.textContent = `[${last.t}] ${last.m}`; lb.className = 'last ' + (last.c === 'err' || last.c === 'warn' ? last.c : ''); }
   const un = LG.unW + LG.unE, b = $('#logBadge');
   b.hidden = !un; b.textContent = un > 99 ? '99+' : String(un); b.className = 'cnt' + (LG.unE ? ' err' : '');
-  $('#logCopy').disabled = !LOGS.some(logPass); $('#logClear').disabled = !LOGS.length;
-  if (!LOGS.some(logPass) && !logBody.querySelector('.empty')) logBody.innerHTML = `<div class="empty" style="padding:26px 20px">${LOGS.length ? '这个级别下没有记录' : '还没有日志'}</div>`;
+  const some = src.some(logPass);
+  $('#logCopy').disabled = !some; $('#logClear').disabled = !!LG.day || !LOGS.length;
+  if (!some) logBody.innerHTML = `<div class="empty" style="padding:26px 20px">${LG.day && !LG.old ? '<span class="spin"></span>' : LG.old?.err ? `没能读出这一天的日志：${esc(LG.old.err)}` : !src.length ? '还没有日志' : LG.q.trim() && !n.all ? `没有找到「${esc(LG.q.trim())}」` : '这个级别下没有记录'}</div>`;
 }
+const logDayText = d => d === LG.today ? '今天早些时候' : `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8))} 日`;
+function drawLogTools() { morph($('#logFind'), srch('LG.q', '搜索日志', '搜索日志', LG.q) + (LG.days.length ? sel('LG.day', [['', '这次启动以来'], ...LG.days.map(d => [d, logDayText(d)])], LG.day, '看什么时候的日志') : '')); }
 function redrawLog() {
-  logBody.innerHTML = LOGS.filter(logPass).map(logLineHtml).join('');
+  const cut = LG.day && LG.old?.cut && !LG.q.trim() && LG.f === 'all' ? '<div class="ll info"><span></span><span class="lv"></span><span>这一天的日志很长，这里只有最后一段，完整的在日志文件里</span></div>' : '';
+  logBody.innerHTML = cut + logSrc().filter(logPass).map(logLineHtml).join('');
   logBody.scrollTop = logBody.scrollHeight;
   LG.below = false; $('#logJump').hidden = true;
   renderLogMeta();
@@ -389,15 +399,31 @@ function setLogOpen(open) {
   el.style.setProperty('--lh', LG.h + 'px');
   $('#logToggle').setAttribute('aria-expanded', String(open));
   store.set('spt-mm.log', open ? '1' : '0');
-  if (open) { LG.unW = LG.unE = 0; requestAnimationFrame(() => { logBody.scrollTop = logBody.scrollHeight; }); }
+  if (open) { loadLogDays(); LG.unW = LG.unE = 0; requestAnimationFrame(() => { logBody.scrollTop = logBody.scrollHeight; }); }
   renderLogMeta(); placeToasts(); placePop();
 }
+const softLog = () => { if (LG.open && canBlend()) blend([logBody], 'list', 0, redrawLog); else redrawLog(); };
 function setLogFilter(f) {
   LG.f = f;
   for (const b of $$('#logFilter [data-lf]')) b.setAttribute('aria-pressed', String(b.dataset.lf === f));
-  if (LG.open && canBlend()) blend([logBody], 'list', 0, redrawLog); else redrawLog();
+  softLog();
   syncInd();
 }
+async function loadLogDays() {
+  drawLogTools();
+  try { const r = await api('/api/logs/days'); LG.days = r.days || []; LG.today = r.today || ''; } catch { /* 读不到就只看这次的 */ }
+  drawLogTools();
+}
+/** 换成某一天的，空的是这次启动以来的 */
+async function setLogDay(day) {
+  LG.day = day; LG.old = null; drawLogTools();
+  if (!day) { softLog(); return; }
+  let old; try { const r = await api('/api/logs/day?day=' + day); old = { lines: r.lines.map(l => ({ t: l.t, c: l.k, m: l.m })), cut: r.cut }; } catch (e) { old = { lines: [], err: e.message }; }
+  if (LG.day !== day) return;
+  LG.old = old; softLog();
+}
+ACT['LG.day'] = el => setLogDay(el.value);
+ACT['LG.q'] = () => { drawLogTools(); redrawLog(); };
 $('#logToggle').addEventListener('click', () => setLogOpen(!LG.open));
 $('#logLast').addEventListener('click', () => setLogOpen(true));
 $('#logHide').addEventListener('click', () => setLogOpen(false));
@@ -406,7 +432,7 @@ $('#logJump').addEventListener('click', () => { logBody.scrollTo({ top: logBody.
 logBody.addEventListener('scroll', () => { if (atBottom() && LG.below) { LG.below = false; $('#logJump').hidden = true; } });
 $('#logClear').addEventListener('click', () => { LOGS.length = 0; redrawLog(); });
 $('#logCopy').addEventListener('click', async e => {
-  const b = e.currentTarget, text = LOGS.filter(logPass).map(l => `[${l.t}] ${LV[l.c] ? LV[l.c] + ' ' : ''}${l.m}`).join('\n');
+  const b = e.currentTarget, text = logSrc().filter(logPass).map(l => `[${l.t}] ${LV[l.c] ? LV[l.c] + ' ' : ''}${l.m}`).join('\n');
   if (!text) return;
   const say = html => { b.innerHTML = hold(html, ['已复制', '复制失败'], true); };
   try { await navigator.clipboard.writeText(text); say(ic('chk') + '已复制'); } catch { say('复制失败'); }
@@ -528,11 +554,11 @@ document.addEventListener('keydown', e => {
   else if (!e.shiftKey && document.activeElement === f.at(-1)) { e.preventDefault(); f[0].focus(); }
 });
 const dlgHead = (title, sub) => `<header class="dh"><div><h2>${esc(title)}</h2>${sub ? `<p>${esc(sub)}</p>` : ''}</div><button type="button" class="icb bare" data-act="dlg-x" aria-label="关闭" title="关闭（Esc）">${ic('x')}</button></header>`;
-/** 确认框：返回 Promise<boolean>。list 为要逐条列出的内容 */
+/** 确认框：返回 Promise<boolean>。list 为要逐条列出的内容，每项是文字，或者 { t 名称, d 说明 } */
 function ask({ title, text = '', list = [], ok = '确定', cancel = '取消', danger = false, note = '' }) {
   return new Promise(res => openDlg({
     cls: 'n',
-    render: () => `${dlgHead(title)}<div class="db">${text ? `<p style="white-space:pre-line">${esc(text)}</p>` : ''}${list.length ? `<ul class="pan mini">${list.map(x => `<li><span class="wrap">${esc(x)}</span></li>`).join('')}</ul>` : ''}${note ? `<p class="dim" style="font-size:12.5px;white-space:pre-line">${esc(note)}</p>` : ''}</div>
+    render: () => `${dlgHead(title)}<div class="db">${text ? `<p style="white-space:pre-line">${esc(text)}</p>` : ''}${list.length ? `<ul class="pan mini">${list.map(x => x.t === undefined ? `<li><span class="wrap">${esc(x)}</span></li>` : `<li><span class="wrap">${esc(x.t)}</span><span class="dim">${esc(x.d)}</span></li>`).join('')}</ul>` : ''}${note ? `<p class="dim" style="font-size:12.5px;white-space:pre-line">${esc(note)}</p>` : ''}</div>
       <footer class="df"><span class="end"><button type="button" class="btn" data-act="dlg-x">${esc(cancel)}</button><button type="button" class="btn ${danger ? 'dan' : 'pri'}" data-act="dlg-ok" data-af>${esc(ok)}</button></span></footer>`,
     onClose: r => res(r === true || r === 'true'),
   }));

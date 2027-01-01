@@ -4,7 +4,7 @@
 //! Releases 是自由填写的，没有 Forge 那样的「适配版本」字段。能从标签、标题、文件名、说明里认出来的
 //! 就按它判断；认不出来的不猜，交给用户确认（`Status::Ask`），自动更新也不会装。
 //!
-//! 匿名访问每小时只能查 60 次，所以每个项目只发一个请求，结果缓存在
+//! 匿名访问每小时只能查 60 次（填了访问令牌是 5,000 次，见 gh_token.rs），所以每个项目只发一个请求，结果缓存在
 //! `<数据目录>\library\github-cache.json`，被限制时记下恢复时间，到点之前不再请求。
 
 use crate::archive::Analysis;
@@ -14,6 +14,7 @@ use crate::download::{check_sha256, describe_error, DownloadMode, DownloadReques
 use crate::error::{AppError, AppResult};
 use crate::conflicts::{OnConflict, Scan};
 use crate::forge_ops::{Fetched, Package};
+use crate::gh_token::limited_by;
 use crate::library::Library;
 use crate::links::UNKNOWN_VERSION;
 use crate::paths::Paths;
@@ -862,18 +863,27 @@ impl GitHub {
         cache.filter(|c| c.schema == SCHEMA).unwrap_or(Cache { schema: SCHEMA, ..Default::default() })
     }
 
-    async fn get(&self, path: &str) -> Answer {
-        let request = self
-            .net
+    fn request(&self, path: &str) -> reqwest::RequestBuilder {
+        self.net
             .api_client()
             .get(format!("{}{path}", self.base))
             .header("User-Agent", APP_UA)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .timeout(std::time::Duration::from_secs(20));
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(err) => return Answer::Failed(describe_error(&err, "api.github.com")),
+            .timeout(std::time::Duration::from_secs(20))
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        let response = loop {
+            let (request, used) = self.net.github.attach(self.request(path));
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(err) => return Answer::Failed(describe_error(&err, "api.github.com")),
+            };
+            // 令牌失效了：不带令牌再查一次
+            if !self.net.github.note(response.status().as_u16(), response.headers(), &used) {
+                break response;
+            }
         };
         let status = response.status().as_u16();
         if response.status().is_success() {
@@ -882,17 +892,46 @@ impl GitHub {
                 Err(err) => Answer::Failed(format!("GitHub 返回的内容不完整: {err}")),
             };
         }
-        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-        let now = chrono::Utc::now().timestamp_millis();
-        match status {
-            404 | 451 => Answer::Missing,
-            403 | 429 => match (header("retry-after"), header("x-ratelimit-remaining"), header("x-ratelimit-reset")) {
-                (Some(seconds), _, _) => Answer::Limited(now + seconds.clamp(1, 86_400) * 1000),
-                (_, Some(0), Some(reset)) => Answer::Limited((reset * 1000).clamp(now + 1000, now + 86_400_000)),
-                _ if status == 429 => Answer::Limited(now + 60_000),
-                _ => Answer::Failed("GitHub 拒绝了访问（HTTP 403）".into()),
-            },
+        match (status, limited_by(status, response.headers())) {
+            (404 | 451, _) => Answer::Missing,
+            (_, Some(until)) => Answer::Limited(until),
+            (403, _) => Answer::Failed("GitHub 拒绝了访问（HTTP 403）".into()),
             _ => Answer::Failed(format!("GitHub 返回 HTTP {status}")),
+        }
+    }
+
+    /// 问 GitHub 认不认这个令牌。认的话返回（每小时次数，还剩，恢复时间毫秒）。这一问不占次数。
+    pub async fn check_token(&self, token: &str) -> AppResult<(i64, i64, i64)> {
+        let response = self
+            .request("/rate_limit")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| AppError::new(format!("没能连上 GitHub，令牌没有保存：{}", describe_error(&err, "api.github.com"))))?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(AppError::new(crate::gh_token::REJECTED)),
+            code => return Err(AppError::new(format!("GitHub 返回 HTTP {code}，令牌没有保存，请稍后再试"))),
+        }
+        let value: Value = response.json().await.map_err(|err| AppError::new(format!("GitHub 返回的内容不完整: {err}")))?;
+        let core = |name: &str| value["resources"]["core"][name].as_i64().unwrap_or(0);
+        Ok((core("limit"), core("remaining"), core("reset").saturating_mul(1000)))
+    }
+
+    pub fn limit_text(&self, until: i64) -> String {
+        self.net.github.limit_text(until)
+    }
+
+    /// 换了令牌后次数重新算，之前记下的限制作废。
+    pub async fn forget_limit(&self) {
+        let _guard = self.lock.lock().await;
+        let mut cache = self.load().await;
+        if cache.limited_until == 0 {
+            return;
+        }
+        cache.limited_until = 0;
+        if let Ok(value) = serde_json::to_value(&cache) {
+            let _ = write_json_atomic(&self.file, &value).await;
         }
     }
 

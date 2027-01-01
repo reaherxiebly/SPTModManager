@@ -22,15 +22,18 @@ const langChanged = () => { loadLang(); locChanged(); };
 const ltReset = () => { LT.kind = ''; LT.plan = null; LT.json = null; LT.jsonName = ''; LT.prog = ''; LT.err = ''; };
 on('lt-to', el => { if (LT.to === el.dataset.v) return; LT.to = el.dataset.v; ltReset(); LZ.ck.clear(); soft('list'); rerender('lang'); loadLang(); loadLoc(); });
 on('lt-tw', el => { LT.tw = el.checked; });
+/** 安装或更新官方中文语言库，返回给用户看的一句话 */
+async function langOfficial(end, tw, onProg) {
+  const job = await post('/api/prep/official-zh', { project: end, includeTw: tw }), r = await watchJob(job.jobId, onProg);
+  const msg = `[${sideLabel(end)}] ${r.upToDate ? 'SPT 官方中文语言库已经是最新的' : `已更新 ${r.files} 个官方中文语言文件，原文件已备份`}`;
+  log(msg, 'ok'); return { ...r, msg };
+}
 on('lt-official', async () => {
   if (LT.off) return;
   if (!(LT.to === 'main' ? hasMain() : hasFika())) { toast(`先设置${sideLabel(LT.to)}目录`, { k: 'warn' }); return; }
   LT.off = true; LT.offProg = `正在为${sideLabel(LT.to)}更新 SPT 官方中文语言库…`; rerender('lang');
   try {
-    const job = await post('/api/prep/official-zh', { project: LT.to, includeTw: LT.tw });
-    const r = await watchJob(job.jobId, t => { LT.offProg = t.split('\n').slice(-2).join('\n'); rerender('lang'); });
-    const msg = `[${sideLabel(LT.to)}] ${r.upToDate ? 'SPT 官方中文语言库已经是最新的' : `已更新 ${r.files} 个官方中文语言文件，原文件已备份`}`;
-    log(msg, 'ok'); toast(msg); LT.offProg = '';
+    toast((await langOfficial(LT.to, LT.tw, t => { LT.offProg = t.split('\n').slice(-2).join('\n'); rerender('lang'); })).msg); LT.offProg = '';
     loadLang();
   } catch (e) { LT.offProg = e.message; log('更新官方中文语言库失败：' + e.message, 'err'); }
   finally { LT.off = false; rerender('lang'); }

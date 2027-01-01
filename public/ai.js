@@ -23,7 +23,7 @@ async function saveAi(patch) { try { takeAi(await post('/api/ai/save', patch)); 
 const effortsOf = m => { const list = m.efforts?.length ? ['', ...(m.efforts.includes('none') || m.thinking?.includes('disabled') ? ['none'] : []), ...m.efforts.filter(e => e !== 'none')] : ['', 'none', 'low', 'medium', 'high', 'xhigh', 'max']; if (!list.includes(m.effort)) list.push(m.effort); return list.filter(e => e in EFFORT); };
 
 // ---------------- 设置分区 ----------------
-const ASK_TIP = { always: '查看以外的操作都会先问你', change: '安装、开关、启动和改设置前先问你；打标签和翻译直接做', danger: '只有卸载、删除、恢复档案和从网址安装前会问你' };
+const ASK_TIP = { always: '查看以外的操作都会先问你', change: '安装、更新、开关、启动和改设置前先问你；打标签和翻译直接做', danger: '只有卸载、删除、恢复档案、更新或退回 SPT、从网址安装前会问你' };
 function aiSettings() {
   const c = AI.cfg || { providers: [], confirm: 'change' }, all = aiModels();
   const hostOf = u => { try { return new URL(u).host; } catch { return u; } };

@@ -96,6 +96,10 @@
       modsBy[body.project][side] = modsBy[body.project][side].filter(x => x.key !== body.key);
       return { removed: [body.key] };
     },
+    restore_core_file: async ({ body }) => {
+      await wait(200);
+      return { restored: [body.key] };
+    },
     list_archives: () => ({ dir: state.archiveDir, files: archives }),
     archives_status: () => ({ statuses: {} }),
     // AI 助手没启用、没有标签和译文时的样子
@@ -135,6 +139,7 @@
       };
     },
     forge_compat: () => ({ results: [
+      { end: 'main', endName: '主端', component: 'server', key: '[SVM] Server Value Modifier', name: '[SVM] Server Value Modifier', forge: { id: 9, name: "Server Value Modifier [SVM] - Solarint's Full Configuration Suite", latestVersion: '1.6.3', constraint: '>=4.1.3 <=4.1.7', fits: true, level: 'exact', endVersion: '4.1.5', latestFika: 'compatible', confidence: 'partial', detailUrl: '' } },
       { end: 'main', endName: '主端', component: 'client', key: 'SAIN', name: 'SAIN', forge: { id: 7, name: 'SAIN', latestVersion: '4.1.2', constraint: '4.1.3', fits: false, level: 'series', endVersion: '4.1.5', latestFika: 'compatible', confidence: 'exact', detailUrl: 'https://sp-mod.com/mod/7' } },
       { end: 'main', endName: '主端', component: 'client', key: 'MoreBots', name: 'MoreBots', forge: { id: 101, name: 'MoreBots', latestVersion: '1.2.0', constraint: '~4.1.0', fits: true, level: 'exact', endVersion: '4.1.5', latestFika: 'compatible', confidence: 'exact', detailUrl: 'https://sp-mod.com/mod/101' } },
       { end: 'headless', endName: 'Fika 端', component: 'client', key: 'OldRaidTimer', name: 'Old Raid Timer', forge: { id: 55, name: 'Old Raid Timer', latestVersion: '0.9.0', constraint: '~4.0.0', fits: false, level: 'other', endVersion: '4.1.5', latestFika: '', confidence: 'high', detailUrl: 'https://sp-mod.com/mod/55' } },

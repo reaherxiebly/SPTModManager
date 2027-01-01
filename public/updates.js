@@ -16,9 +16,9 @@ const verText = v => !v || v === '?' ? '版本不明' : v;
 const uniq = list => [...new Set(list.filter(Boolean))];
 
 // ---------------- 哪些模组能更新 ----------------
-/** Fika 的组件在「联机」页更新，不列在这里 */
-const isFikaPart = it => it.protected || it.isFikaServer || SLOTS.some(s => it.slots[s].installed.some(m => /^fika(core|server|headless|dedicated)?$/.test(normModKey(m.key))));
-const linkable = it => it.anyInstalled && !isFikaPart(it) && ENDS().some(e => endParts(it, e).length);
+/** Fika 的组件在「联机」页更新，SPT 核心组件随 SPT 更新，不列在这里 */
+const isFikaPart = it => (!it.core && it.protected) || it.isFikaServer || SLOTS.some(s => it.slots[s].installed.some(m => /^fika(core|server|headless|dedicated)?$/.test(normModKey(m.key))));
+const linkable = it => it.anyInstalled && !it.core && !isFikaPart(it) && ENDS().some(e => endParts(it, e).length);
 const usesFika = () => !!(detected('main')?.isFika || detected('headless')?.isFika);
 const unlinkedItems = () => D.unified.filter(it => linkable(it) && !it.link);
 const linkedItems = () => D.unified.filter(it => linkable(it) && it.link);
@@ -110,8 +110,8 @@ async function syncUpdates() {
   catch (e) { log('刷新模组更新状态失败：' + e.message, 'warn'); }
   upDraw();
 }
-/** maxAge：多少分钟内查过的不再联网。检查完，开了自动更新的直接装好 */
-async function checkUpdates(maxAge = 0) {
+/** maxAge：多少分钟内查过的不再联网。检查完，开了自动更新的直接装好；auto 为 false 时只检查 */
+async function checkUpdates(maxAge = 0, auto = true) {
   if (UP.busy || UP.run) return;
   UP.req++; UP.busy = true; upDraw();
   let news = [];
@@ -129,12 +129,14 @@ async function checkUpdates(maxAge = 0) {
     UP.err = e.message; log('检查模组更新失败：' + e.message, 'err', { quiet: true });
   } finally { UP.busy = false; upDraw(); }
   if (UP.again) { UP.again = false; await syncUpdates(); }
-  await autoUpdate(news);
+  if (auto) await autoUpdate(news);
 }
 /** GitHub 限制了查询次数，还没到能再查的时候 */
 const ghLimited = () => (UP.gh?.limitedUntil || 0) > Date.now();
 /** 启动后检查一次：只查已关联的，没有关联就什么都不做 */
 async function startupCheck() {
+  // 刚打开就切到「模组」页时，列表会重新读一遍，等读完再看有没有关联过的
+  for (let i = 0; i < 100 && ENDS().some(e => !D.mods[e]); i++) await sleep(200);
   if (!D.state || D.state.checkModUpdates === false || !linkedItems().length) return;
   await checkUpdates(360);
 }
@@ -160,30 +162,39 @@ async function missingNeeds(rows) {
 }
 
 // ---------------- 更新队列：一个一个来，出错的跳过，没开始的可以停下 ----------------
+/** 拿不准能不能装的新版，用户确认以后当作可以更新 */
+const askToNew = r => ({ ...r, news: r.asks, to: uniq(r.asks.map(e => e.target.version)).join(' / ') });
+/** 这些更新缺的前置，同一个版本只列一次 */
+async function updateDeps(rows) {
+  const { needs, unknown } = await missingNeeds(rows), deps = [];
+  if (unknown.length) log(`没能查到 ${rows.filter(r => unknown.map(String).includes(r.id)).map(r => r.name).join('、')} 的新版本需要哪些前置，继续更新`, 'warn');
+  for (const d of needs) {
+    const same = deps.find(x => x.id === d.id && x.version === d.version);
+    if (same) { same.projects.push(d.project); continue; }
+    deps.push({ ...d, projects: [d.project], parentName: rows.length > 1 ? rows.find(r => r.id === String(d.parentId))?.name || '' : '' });
+  }
+  return deps;
+}
+/** 有适合的版本、装得上的前置 */
+const depCan = d => d.downloadable && !d.conflict;
 /** sure：用户已经确认过，拿不准的新版也装 */
 async function runUpdates(ids, sure = false) {
   if (UP.prep) return;
   const want = new Set(ids.map(String)), busy = x => ['wait', 'dep', 'work'].includes(runOf(x)?.s);
-  const rows = upView().rows.filter(r => want.has(r.id) && !busy(r.id)).map(r => sure && r.kind === 'ask' ? { ...r, news: r.asks, to: uniq(r.asks.map(e => e.target.version)).join(' / ') } : r).filter(r => r.news.length);
+  const rows = upView().rows.filter(r => want.has(r.id) && !busy(r.id)).map(r => sure && r.kind === 'ask' ? askToNew(r) : r).filter(r => r.news.length);
   if (!rows.length) return;
   if (upLocked()) { toast('程序正在运行，先停止再更新模组', { k: 'warn', act: '停止全部', run: stopAll }); return; }
   UP.prep = true; upDraw();
   let deps = [];
   try {
-    const { needs, unknown } = await missingNeeds(rows);
-    if (unknown.length) log(`没能查到 ${rows.filter(r => unknown.map(String).includes(r.id)).map(r => r.name).join('、')} 的新版本需要哪些前置，继续更新`, 'warn');
-    for (const d of needs) {
-      const same = deps.find(x => x.id === d.id && x.version === d.version);
-      if (same) { same.projects.push(d.project); continue; }
-      deps.push({ ...d, projects: [d.project], parentName: rows.length > 1 ? rows.find(r => r.id === String(d.parentId))?.name || '' : '' });
-    }
+    deps = await updateDeps(rows);
     if (deps.length) {
       const v = await askDeps(rows.length === 1 ? `${rows[0].name} ${rows[0].to} 需要前置模组` : `要更新的模组缺少 ${deps.length} 个前置`, deps, rows.length === 1 ? '只更新模组' : '只更新这些模组');
       if (v === 'cancel') { log('已取消更新', 'warn'); return; }
       // 窗口里已经写明装不了的，不能因为它让整个更新失败
-      const can = d => d.downloadable && !d.conflict, bad = deps.filter(d => !can(d));
+      const bad = deps.filter(d => !depCan(d));
       if (v === 'with' && bad.length) log(`没有适合的版本，要自己装的前置：${bad.map(d => d.name).join('、')}`, 'warn');
-      deps = v === 'with' ? deps.filter(can) : [];
+      deps = v === 'with' ? deps.filter(depCan) : [];
     }
   } finally { UP.prep = false; upDraw(); }
   startRun(rows, deps, false, sure);
@@ -321,7 +332,7 @@ function updatesHtml() {
   return `${dlgHead('模组更新', `和 Forge、GitHub 上的发布对照，只更新到适配 SPT ${vers} 同系列的版本`)}
   ${UP.busy ? '<div class="recing upb" role="status" style="justify-content:center"><span class="spin"></span><span>正在检查已关联的模组</span></div>' : `<div class="db upb" style="gap:12px">
   ${UP.err ? `<div class="note bad" role="alert">${ic('warn')}<div><b>连不上 Forge</b><p>${at ? `下面是 <span class="num">${at}</span> 检查到的结果。` : ''}检查一下网络，或在设置里填写代理后重试。</p></div></div>` : ''}
-  ${ghLimited() ? `<div class="note" role="status">${ic('warn')}<div><b>GitHub 暂时不让查了</b><p>同一个网络每小时只能查 <span class="num">60</span> 次，<span class="num">${esc(clockText(UP.gh.limitedUntil))}</span> 以后再检查。GitHub 来源的模组显示的是上次的结果，Forge 的不受影响。</p></div></div>`
+  ${ghLimited() ? `<div class="note" role="status">${ic('warn')}<div><b>GitHub 暂时不让查了</b><p>${D.state?.githubToken?.saved && !D.state.githubToken.bad ? '这一小时的查询次数用完了' : '同一个网络每小时只能查 <span class="num">60</span> 次，填一个访问令牌就有 <span class="num">5,000</span> 次'}。<span class="num">${esc(clockText(UP.gh.limitedUntil))}</span> 以后再检查。GitHub 来源的模组显示的是上次的结果，Forge 的不受影响。</p></div>${D.state?.githubToken?.saved && !D.state.githubToken.bad ? '' : '<button type="button" class="btn sm" data-act="tk-open">填写令牌…</button>'}</div>`
     : UP.gh?.warning ? `<div class="note bad" role="alert">${ic('warn')}<div><b>连不上 GitHub</b><p>GitHub 来源的模组显示的是上次的结果。检查一下网络，或在设置里填写代理后重试。</p></div></div>` : ''}
   ${lock ? `<div class="note">${ic('lock')}<div><b>程序正在运行，暂时不能更新模组</b></div><button type="button" class="btn sm" data-act="stop-all"${attr('disabled', PS.busy)}>停止全部</button></div>` : ''}
   <div style="flex:none">${tabs}</div>

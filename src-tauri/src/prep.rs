@@ -8,7 +8,9 @@ use crate::archive::{
 use crate::community_loc::CommunityLocalization;
 use crate::compat::{compat_level, parse_spt_range, project_family, CompatLevel};
 use crate::config::{Config, Project};
-use crate::detect::{detect_project, scan_client_mods, scan_server_mods, server_base_name};
+use crate::detect::{
+    detect_project, find_fika_headless_dll, find_file_recursive, scan_client_mods, scan_server_mods, server_base_name, PLUGINS_REL,
+};
 use crate::download::{check_sha256, DownloadMode, DownloadRequest, Net};
 use crate::error::{AppError, AppResult};
 use crate::forge::Forge;
@@ -487,8 +489,17 @@ async fn fetch_repo_latest_asset(net: &Net, repo: &str, mode: &str) -> AppResult
         .ok_or_else(|| AppError::new(format!("仓库 {repo} 最新发布中未找到可下载的 Windows 文件")))
 }
 
+/// 这次有没有从 GitHub 查成。没查成时可能还有以前查到的。
+#[derive(Default)]
+struct Look {
+    /// 没查成的原因；查成了为空
+    failed: String,
+    /// 用的是什么时候查到的，毫秒；没有为 0
+    checked: i64,
+}
+
 /// 版本跟着 SPT 走的组件：挑 SPT `spt` 能用的发布。`spt` 认不出来时只能取最新的。
-async fn asset_for_spt(github: &GitHub, forge: &Forge, def: &CatalogDef, spt: &str, max_age_ms: i64) -> AppResult<ResolvedAsset> {
+async fn asset_for_spt(github: &GitHub, forge: &Forge, def: &CatalogDef, spt: &str, max_age_ms: i64) -> (AppResult<ResolvedAsset>, Look) {
     let key = def.repo.to_lowercase();
     let wanted = BTreeSet::from([key.clone()]);
     // Forge 连不上时，靠发布说明也能判断个大概
@@ -499,25 +510,72 @@ async fn asset_for_spt(github: &GitHub, forge: &Forge, def: &CatalogDef, spt: &s
         list.iter().map(|v| (text(v, "version"), text(v, "spt_version_constraint"))).collect()
     };
     let (mut found, known) = tokio::join!(github.repos(&wanted, max_age_ms), on_forge);
-    let Some(repo) = found.repos.remove(&key).filter(|r| !r.releases.is_empty()) else {
-        let time = chrono::DateTime::from_timestamp_millis(found.limited_until).filter(|_| found.limited_until > 0);
-        return Err(AppError::new(match time {
-            Some(t) => format!("GitHub 暂时不让查了，{} 以后再试", t.with_timezone(&chrono::Local).format("%H:%M")),
-            None if found.warning.is_empty() => format!("GitHub 上的 {} 没有可以安装的文件", def.repo),
-            None => found.warning,
-        }));
+    let failed = match found.limited_until {
+        0 => found.warning,
+        until => github.limit_text(until),
     };
-    let pick = github::component_for(&repo, &known, project_family(spt).as_ref())
-        .ok_or_else(|| AppError::new(format!("「{}」还没有适配 SPT {spt} 的版本", def.name)))?;
-    Ok(ResolvedAsset {
-        tag: pick.tag,
-        name: pick.name,
-        url: pick.url,
-        size: pick.size,
-        sha256: Some(pick.sha256).filter(|s| !s.is_empty()),
-        published_at: pick.published.chars().take(10).collect(),
-        html_url: pick.page,
-    })
+    let Some(repo) = found.repos.remove(&key).filter(|r| !r.releases.is_empty()) else {
+        let why = if failed.is_empty() { format!("GitHub 上的 {} 没有可以安装的文件", def.repo) } else { failed.clone() };
+        return (Err(AppError::new(why)), Look { failed, checked: 0 });
+    };
+    let look = Look { failed, checked: repo.time };
+    let asset = github::component_for(&repo, &known, project_family(spt).as_ref())
+        .map(|pick| ResolvedAsset {
+            tag: pick.tag,
+            name: pick.name,
+            url: pick.url,
+            size: pick.size,
+            sha256: Some(pick.sha256).filter(|s| !s.is_empty()),
+            published_at: pick.published.chars().take(10).collect(),
+            html_url: pick.page,
+        })
+        .ok_or_else(|| AppError::new(format!("「{}」还没有适配 SPT {spt} 的版本", def.name)));
+    (asset, look)
+}
+
+/// 装着的版本，写法和发布标签一样（2.4.8.0 → 2.4.8）。作者没填版本（1.0.0）时当作不知道。
+fn plain_version(raw: &str) -> String {
+    let text = if raw.matches('.').count() == 3 { raw.strip_suffix(".0").unwrap_or(raw) } else { raw };
+    if matches!(text, "1.0.0" | "0.0.0") { String::new() } else { text.to_string() }
+}
+
+fn dll_version(path: &Path) -> String {
+    plain_version(&crate::installer::file_version(path).unwrap_or_default())
+}
+
+/// 一端装着的 Fika 组件和版本：组件编号 → 版本，读不到版本时为空。没装的不在里面。
+async fn fika_here(root: &str, servers: &[crate::detect::ModRow], clients: &[crate::detect::ModRow], headless: bool) -> BTreeMap<&'static str, String> {
+    static CORE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^fika\.core\.dll$").unwrap());
+    let mut here = BTreeMap::new();
+    if root.is_empty() {
+        return here;
+    }
+    let root = Path::new(root);
+    let server = servers.iter().find(|m| m.is_fika_server || crate::util::norm_key(&m.key).starts_with("fikaserver"));
+    if let Some(row) = server {
+        let base = server_base_name(root).await;
+        let dir = root.join(crate::detect::server_mods_rel(&base)).join(&row.key);
+        let version = dll_version(&dir.join("FikaServer.dll"));
+        here.insert("fika-server", if version.is_empty() { plain_version(&row.version) } else { version });
+    }
+    let plugin = |m: &crate::detect::ModRow| {
+        let key = m.key.to_lowercase();
+        key.contains("fika.core") || (key.contains("fika") && !key.contains("headless"))
+    };
+    if clients.iter().any(plugin) {
+        let dll = find_file_recursive(&root.join(PLUGINS_REL), &CORE, 3).await;
+        here.insert("fika-plugin", dll.map(|p| dll_version(&p)).unwrap_or_default());
+    }
+    if headless {
+        let dll = find_fika_headless_dll(root).await;
+        here.insert("fika-headless", dll.map(|p| dll_version(&p)).unwrap_or_default());
+    }
+    for (id, file) in [("fika-headless-manager", "FikaHeadlessManager.exe"), ("fika-installer", "Fika-Installer.exe")] {
+        if root.join(file).is_file() {
+            here.insert(id, dll_version(&root.join(file)));
+        }
+    }
+    here
 }
 
 /// 还没说装到哪一端时，按平时装它的那一端看 SPT 版本。
@@ -546,8 +604,11 @@ pub async fn catalog_status(
     let now = chrono::Utc::now().timestamp_millis();
     let mut cached_map: HashMap<String, Value> = HashMap::new();
     let mut cache_fresh = false;
+    // 和 SPT 版本无关的几个：什么时候查到的
+    let mut latest_look = Look::default();
     if let Some(disk) = read_json_safe(&cache_path).await {
         let ts = disk.get("fetchedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+        latest_look.checked = ts;
         if !refresh && now - ts < CATALOG_CACHE_TTL_MS {
             cache_fresh = true;
         }
@@ -562,7 +623,7 @@ pub async fn catalog_status(
     let max_age = if refresh { 0 } else { CATALOG_CACHE_TTL_MS };
     let bound = CATALOG.iter().filter(|def| def.spt != SptBound::No).map(|def| async move {
         let spt = usual_spt(config, def).await;
-        (def.id, asset_for_spt(github, forge, def, &spt, max_age).await)
+        (def.id, asset_for_spt(github, forge, def, &spt, max_age).await, spt)
     });
     let latest = async {
         if cache_fresh {
@@ -582,26 +643,34 @@ pub async fn catalog_status(
         }
         let mut any_ok = false;
         for h in handles {
-            if let Ok((id, Ok(asset))) = h.await {
-                any_ok = true;
-                cached_map.insert(id, asset.json());
+            match h.await {
+                Ok((id, Ok(asset))) => {
+                    any_ok = true;
+                    cached_map.insert(id, asset.json());
+                }
+                Ok((_, Err(err))) => latest_look.failed = err.error,
+                Err(_) => {}
             }
         }
         if any_ok {
+            latest_look.checked = now;
             let _ = write_json(&cache_path, &json!({ "fetchedAt": now, "items": cached_map })).await;
         }
     };
     let (_, bound) = tokio::join!(latest, futures_util::future::join_all(bound));
-    let bound: BTreeMap<&str, Value> = bound
-        .into_iter()
-        .map(|(id, asset)| match asset {
-            Ok(asset) => (id, asset.json()),
-            Err(err) => {
-                crate::applog::warn("prep", format!("没有读到组件 {id} 的版本：{}", err.error));
-                (id, Value::Null)
-            }
-        })
-        .collect();
+    let mut looks = vec![latest_look];
+    let mut asked_for: BTreeMap<&str, Option<crate::compat::Family>> = BTreeMap::new();
+    let mut remotes: BTreeMap<&str, Value> = BTreeMap::new();
+    for (id, (asset, look), spt) in bound {
+        looks.push(look);
+        asked_for.insert(id, project_family(&spt));
+        let asset = asset.map_err(|err| crate::applog::warn("prep", format!("没有读到组件 {id} 的版本：{}", err.error)));
+        remotes.insert(id, asset.map_or(Value::Null, |a| a.json()));
+    }
+    let bound = remotes;
+    // 有一个没查成就说明原因；时间取最早的那个，不往新了说
+    let failed = looks.iter().map(|l| l.failed.clone()).find(|f| !f.is_empty()).unwrap_or_default();
+    let checked = looks.iter().map(|l| l.checked).filter(|t| *t > 0).min().unwrap_or(0);
 
     // 本地安装状态检测
     let main_det = if config.main_path.is_empty() {
@@ -636,6 +705,11 @@ pub async fn catalog_status(
         let n = needle.to_lowercase();
         list.iter().any(|m| m.key.to_lowercase().contains(&n) || m.name.to_lowercase().contains(&n))
     };
+
+    let in_main = fika_here(&config.main_path, &main_srv, &main_cli, main_det.as_ref().is_some_and(|d| d.is_headless)).await;
+    let in_fika = fika_here(&config.headless_path, &head_srv, &head_cli, headless_det.as_ref().is_some_and(|d| d.is_headless)).await;
+    let family = |det: &Option<crate::detect::Detected>| det.as_ref().and_then(|d| project_family(&d.spt_version));
+    let (main_family, fika_family) = (family(&main_det), family(&headless_det));
 
     let items: Vec<Value> = CATALOG
         .iter()
@@ -689,6 +763,10 @@ pub async fn catalog_status(
                 "description": def.description,
                 "repoUrl": format!("https://github.com/{}", def.repo),
                 "remote": remote,
+                "local": {
+                    "main": local(def, &in_main, &main_family, &asked_for, &remote),
+                    "headless": local(def, &in_fika, &fika_family, &asked_for, &remote),
+                },
                 "localStatus": local_status,
             })
         })
@@ -697,7 +775,33 @@ pub async fn catalog_status(
     Ok(json!({
         "items": items,
         "runtimes": detect_runtimes("10.0"),
+        "github": {
+            "failed": failed,
+            "limitedUntil": if failed.is_empty() { 0 } else { net.github.limited_until() },
+            "checkedAt": checked,
+        },
     }))
+}
+
+/// 一端装着的版本，以及是不是比能用的旧。两端 SPT 版本不同时，查到的只适用于其中一端，另一端不比。
+fn local(
+    def: &CatalogDef,
+    here: &BTreeMap<&str, String>,
+    family: &Option<crate::compat::Family>,
+    asked_for: &BTreeMap<&str, Option<crate::compat::Family>>,
+    remote: &Value,
+) -> Value {
+    let Some(version) = here.get(def.id) else { return json!({ "on": false, "version": "", "newer": false }) };
+    let wanted = remote.get("version").and_then(Value::as_str).unwrap_or("");
+    let comparable = match asked_for.get(def.id) {
+        Some(asked) => asked == family,
+        None => true,
+    };
+    let newer = comparable
+        && !version.is_empty()
+        && !wanted.is_empty()
+        && crate::updates::cmp_mod_version(version, wanted) == std::cmp::Ordering::Less;
+    json!({ "on": true, "version": version, "newer": newer })
 }
 
 /// 装到这些端该用哪个发布，以及是按哪个 SPT 版本挑的。两端的 SPT 不同、要用的发布也不同时不能一起装。
@@ -720,7 +824,7 @@ async fn asset_for_targets(
     }
     let mut picked: Option<(ResolvedAsset, String)> = None;
     for spt in spts {
-        let asset = asset_for_spt(github, forge, def, &spt, CATALOG_CACHE_TTL_MS).await?;
+        let asset = asset_for_spt(github, forge, def, &spt, CATALOG_CACHE_TTL_MS).await.0?;
         match &picked {
             Some((first, other)) if first.tag != asset.tag => {
                 return Err(AppError::new(format!(
@@ -1543,6 +1647,26 @@ async fn finish_mod_archive_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_versions_read_like_release_tags() {
+        for (raw, want) in [("2.4.8.0", "2.4.8"), ("1.5.4.1", "1.5.4.1"), ("3.0.0.0", "3.0.0"), ("1.0.0.0", ""), ("1.0.0", ""), ("", ""), ("2.1.0", "2.1.0")] {
+            assert_eq!(plain_version(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_end_on_another_spt_is_not_told_to_update() {
+        let def = find_catalog("fika-plugin").unwrap();
+        let here = BTreeMap::from([("fika-plugin", "2.4.2".to_string())]);
+        let (four, five) = (project_family("4.0.13"), project_family("5.0.0"));
+        let asked = BTreeMap::from([("fika-plugin", four.clone())]);
+        let remote = json!({ "version": "v2.4.8" });
+        assert_eq!(local(def, &here, &four, &asked, &remote), json!({ "on": true, "version": "2.4.2", "newer": true }));
+        assert_eq!(local(def, &here, &five, &asked, &remote)["newer"], false);
+        assert_eq!(local(def, &here, &four, &asked, &Value::Null)["newer"], false);
+        assert_eq!(local(def, &BTreeMap::new(), &four, &asked, &remote)["on"], false);
+    }
 
     #[test]
     fn classify_links() {

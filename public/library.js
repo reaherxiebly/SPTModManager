@@ -130,6 +130,8 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
   try {
     const r = await installAsking('/api/forge/install', { id, version, targets, force, confirmExisting: true, withDependencies: depsChoice === 'with' });
     for (const d of r.dependencies || []) d.ok ? log(`前置 ${d.name} v${d.version} 下载并安装完成 → ${installedText(d.installed)}`, 'ok') : log(`前置 ${d.name}${d.version ? ' v' + d.version : ''}：${d.error}`, 'warn');
+    const lost = (r.dependencies || []).filter(d => !d.ok).map(d => d.name);
+    if (r.dependencies?.length) noteLost({ id, name }, r.dependencies.filter(d => !d.ok), r.dependencies.filter(d => d.ok), targets);
     if (r.cancelled) { log(`已取消安装，没有改动游戏目录，文件保留在压缩包目录：${r.file}`, 'warn'); await loadArchives(); return; }
     if (r.compatMismatch) {
       dt.busy = ''; rerender('lib');
@@ -140,7 +142,7 @@ async function forgeInstall(dt, version, force, depsChoice, targetsOverride) {
     log(`${r.modName || name} v${r.version} 下载并安装完成${r.compat ? '（约束 ' + r.compat + '）' : ''} → ${installedText(r.installed)}`, 'ok');
     if (r.profileBackup) log(r.profileBackup, 'info');
     if (!wroteAny(r.installed)) toast(`${r.modName || name} 没有安装：文件都被跳过`, { k: 'warn' });
-    else toast(`已安装 ${r.modName || name} v${r.version} 到${targets.map(sideLabel).join('和')}`, { act: '查看', run: () => { MU.sub = 'inst'; MU.q = r.modName || name; go('mods'); } });
+    else toast(`已安装 ${r.modName || name} v${r.version} 到${targets.map(sideLabel).join('和')}${lost.length ? `，但有 ${lost.length} 个前置没有装上：${lost.join('、')}` : ''}`, { k: lost.length ? 'warn' : undefined, act: canRetry(id) ? '重试' : '查看', run: canRetry(id) ? () => retryDeps(id) : () => { MU.sub = 'inst'; MU.q = r.modName || name; go('mods'); } });
     dt.busy = ''; rerender('lib');
     refreshMods().then(() => reloadDetail(dt)).then(() => browse(LB.page));
   } catch (e) {
@@ -229,6 +231,7 @@ function libDetail() {
   ${list.length ? `<ul class="ver">${list.map(vRow).join('')}</ul>` : `<p class="dim" style="padding:10px 0">${dt.vs.length ? '没有适配所选端的版本。取消「只看适配的」可以看全部历史版本。' : '这个模组没有可下载的版本。'}</p>`}</div>
   <dl class="dl">${dt.deps === null ? '<dt>前置</dt><dd><span class="spin dim"></span></dd>' : `<dt>前置</dt><dd>${dt.deps.map(d => `<span style="display:inline-flex;margin-right:14px">${d.downloadable && !d.conflict ? `<span class="flag" title="安装时可以一起装">${ic('plus')}${esc(d.name)}</span>` : `<span class="bad">${esc(d.name)}（${d.conflict ? '版本冲突' : '没有适配版本'}）</span>`}</span>`).join('') || '<span class="dim">不需要</span>'}</dd>`}
   <dt>Fika</dt><dd>${m.fika ? '兼容' : '<span class="dim">没有标注</span>'}</dd><dt>${sideLabel('main')}</dt><dd>${instAt('main')}</dd>${hasFika() ? `<dt>Fika 端</dt><dd>${instAt('headless')}</dd>` : ''}</dl>
+  ${lostBlock(dt.id)}
   ${lv === 'other' ? `<div class="note">${ic('warn')}<div><p>这个版本和所选的端不是同一系列，通常无法使用。</p></div></div>` : ''}
   ${dt.note ? `<div class="note ${dt.noteK === 'bad' ? 'bad' : 'info'}" role="status">${ic(dt.noteK === 'bad' ? 'warn' : 'info')}<div><p>${esc(dt.note)}</p></div></div>` : ''}
   <div style="margin-top:auto;border-top:1px solid var(--line);padding-top:14px">

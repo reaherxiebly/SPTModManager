@@ -28,6 +28,8 @@ function spt(name, fika) {
   put(at(name, 'SPT_Runtime', 'user', 'mods', 'Hand', 'Hand.dll'), dll('hand')); put(at(name, 'BepInEx', 'plugins', 'Demo.dll'), dll('demo'));
   if (fika) { put(at(name, 'SPT_Runtime', 'user', 'mods', 'fika-server', 'FikaServer.dll'), dll('fika')); put(at(name, 'BepInEx', 'plugins', 'Fika', 'Fika.Headless.dll'), dll('headless')); }
 }
+/** 刚换过的程序马上启动，系统有时还没放开，会报 EPERM，等一下再试 */
+async function start(...a) { for (let i = 0; ; i++) { try { return spawn(...a); } catch (e) { if (e.code !== 'EPERM' || i > 30) throw e; await sleep(200); } } }
 /** 安装清单：主端和 Fika 端各一份，另有一份是早就不用的目录留下的 */
 const manifest = (end, id, dir) => put(at('data', 'manifests', end, id + '.json'), S({ id, name: id, installedAt: '2026-12-01T00:00:00Z', projectPath: dir, components: { client: ['Demo.dll'] }, files: [] }));
 const ids = end => { try { return fs.readdirSync(at('data', 'manifests', end)).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).sort().join(); } catch { return ''; } };
@@ -87,7 +89,7 @@ async function run(js, far) {
     go('launch'); (await until(() => { const b = $('#scr-launch [data-act=launch-all]'); return b && !b.disabled && b; })).click(); await until(() => LN.farBad && !LN.running && /连不上服务器/.test(text('#scr-launch .go'))); return { text: text('#scr-launch .go'), run: anyRunning(), deny: await fails(() => post('/api/launch', { target: 'server' })), target: PS.p.serverTarget.remote };`);
   ok('连不上时停下并说明', /连不上服务器/.test(bad.text) && /没有回应/.test(bad.text) && !bad.run, S(bad)); ok('连别的电脑时不启动本机服务端', !!bad.deny, S(bad));
   ok('设置存下来了', config().remoteServer === true && config().remoteAddress === far.down, S([config().remoteServer, config().remoteAddress]));
-  const good = await js(`go('fika'); const i = await until(() => $('#far-a')); i.value = ${S('https://' + far.same + '/')}; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); $('[data-act=far-test]').click(); await until(() => FAR.st === 'ok'); return { text: text('.farr'), value: $('#far-a').value, why: await farConnect(), conn: FAR.conn };`);
+  const good = await js(`go('fika'); const i = await until(() => $('#far-a')); i.value = ${S('https://' + far.same + '/')}; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); $('[data-act=far-test]').click(); await until(() => FAR.st === 'ok' && !/正在连接/.test(text('.farr'))); return { text: text('.farr'), value: $('#far-a').value, why: await farConnect(), conn: FAR.conn };`);
   ok('改地址后连上', /已连上，SPT 4\.1\.5，和这台电脑的版本一致/.test(good.text) && good.value === far.same && good.why === '' && good.conn === 'ok', S(good));
   await js(`$('[data-act=far-set][data-v=here]').click(); await until(() => !farOn());`); ok('改回这台电脑后不再说连不上', await js(`go('launch'); await until(() => /可以启动/.test(text('#scr-launch .go'))); return true;`)); ok('改回这台电脑，地址还留着', config().remoteServer === false && config().remoteAddress === far.same);
 
@@ -110,7 +112,7 @@ async function run(js, far) {
 
   // 有程序在运行：用系统自带的 ping 冒充服务端
   const fake = at('Fika', 'SPT_Runtime', 'SPT.Server.exe'); fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'PING.EXE'), fake);
-  const proc = spawn(fake, ['-n', '60', '127.0.0.1'], { stdio: 'ignore' }), over = new Promise(r => proc.on('exit', r));
+  const proc = await start(fake, ['-n', '60', '127.0.0.1'], { stdio: 'ignore' }), over = new Promise(r => proc.on('exit', r));
   try {
     const live = await js(`go('launch'); await until(() => grp('server').running); return { deny: await fails(() => post('/api/role', { role: 'play', path: ${S(play)} })), text: text('#scr-launch .seq') };`);
     ok('认出正在运行的服务端', /运行中/.test(live.text), live.text); ok('运行时不能换用途', /请先停止/.test(live.deny) && config().serverOnly === true, live.deny);
@@ -128,7 +130,7 @@ async function run(js, far) {
   const adr = await js(`go('fika'); await until(() => $('#h-adr')?.offsetWidth && ADR.list); return ADR.list.map(x => x.url).join();`);
   ok('自己玩又开服时也有给朋友的地址', adr === '' || adr.split(',').every(x => /^https?:\/\/[\d.]+:\d+$/.test(x)), adr);
   fs.copyFileSync(process.execPath, fake);
-  const host = spawn(fake, ['-e', "const s = require('net').createServer(() => {}); s.listen(0, '127.0.0.1', () => console.log(s.address().port))"], { stdio: ['ignore', 'pipe', 'ignore'] }), ended = new Promise(r => host.on('exit', r));
+  const host = await start(fake, ['-e', "const s = require('net').createServer(() => {}); s.listen(0, '127.0.0.1', () => console.log(s.address().port))"], { stdio: ['ignore', 'pipe', 'ignore'] }), ended = new Promise(r => host.on('exit', r));
   let friend;
   try {
     const listening = await new Promise((r, no) => { host.stdout.once('data', d => r(+d)); setTimeout(() => no(new Error('假服务端没有启动')), 8000); });
@@ -148,7 +150,7 @@ async function run(js, far) {
     ['4.1：以服务端给的列表为准，对得上是哪个模组', [{ name: 'Demo by Someone', homePage: '/demopages', description: 'Configure Demo' }, { name: 'Bad', homePage: '//evil.example', description: null }], ['DemoPages=http://' + url('/demopages')]],
     ['4.0：没有列表时用模组文件里读到的', null, ['DemoPages=http://' + url('/demopages'), 'OldPages=http://' + url('/oldpages')]],
   ]) {
-    const srvp = spawn(fake, ['-e', FAKE(list), String(web)], { stdio: ['ignore', 'pipe', 'ignore'] }), quit = new Promise(r => srvp.on('exit', r));
+    const srvp = await start(fake, ['-e', FAKE(list), String(web)], { stdio: ['ignore', 'pipe', 'ignore'] }), quit = new Promise(r => srvp.on('exit', r));
     try {
       await new Promise((r, no) => { srvp.stdout.once('data', r); setTimeout(() => no(new Error('假服务端没有启动')), 8000); });
       const live = await js(`await until(() => grp('server').running && MP.ready && !$$('.mpg .btn').some(b => b.disabled)); return ${seenPages};`); ok(name, S(live.rows) === S(want), S(live));

@@ -12,6 +12,7 @@ mod community_loc;
 mod compat;
 mod config;
 mod conflicts;
+mod core_replace;
 mod detect;
 mod diagnostics;
 mod discover;
@@ -19,6 +20,7 @@ mod download;
 mod error;
 mod forge;
 mod forge_ops;
+mod gh_token;
 mod github;
 mod headless;
 mod install_tx;
@@ -35,10 +37,12 @@ mod modlist;
 mod mods;
 mod monitor;
 mod paths;
+mod plans;
 mod prefs;
 mod prep;
 mod procs;
 mod profile_backup;
+mod receipts;
 mod records;
 mod rename;
 mod remote;
@@ -128,7 +132,11 @@ pub fn run() {
             commands::open_saves_dir,
             commands::set_manifest_compat,
             commands::toggle_mod,
+            commands::toggle_mods,
+            commands::mod_plans,
+            commands::github_token,
             commands::uninstall_mod,
+            commands::restore_core_file,
             commands::batch_uninstall,
             commands::sync_mod,
             commands::copy_mod_to_project,
@@ -238,6 +246,9 @@ pub fn run() {
             commands::app_paths,
             commands::append_client_log,
             commands::open_log_dir,
+            commands::app_log_days,
+            commands::app_log_read,
+            commands::report_receipts,
             commands::diagnostics_scan,
             commands::diagnostics_pick_files,
             commands::diagnostics_upload,

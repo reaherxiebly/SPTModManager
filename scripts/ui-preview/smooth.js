@@ -20,7 +20,7 @@ const PORT = Number(process.env.PORT || 5190), DBG = 9390 + (PORT - 5190) * 10, 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const EXE = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(f => f && fs.existsSync(f));
 
-const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1&names=1&ai=1${process.env.Q ? '&' + process.env.Q : ''}`;
+const DEMO = `many=20&svbad=1&svtwin=fork&spt5=1&tags=1&names=1&ai=1&plans=1${process.env.Q ? '&' + process.env.Q : ''}`;
 /** 第一次打开的页面。下面的切换都先把每一页看过一遍才量，只在第一次出现的问题要另外查 */
 const FRESH = ['mods', 'save', 'lib', 'lang', 'fika', 'set', 'spt', 'setup'];
 
@@ -37,6 +37,7 @@ const CASES = [
   ['页面：存档 → 模组库', `go('save')`, `go('lib')`, '#main', { move: 1, ind: 1 }],
   ['页签：已安装 → 压缩包', `MU.sub='inst';go('mods');rerender('mods')`, `$('.tab[data-v=arc]').click()`, '#main', { move: 1 }],
   ['页签：压缩包 → 安装记录', `MU.sub='arc';go('mods');rerender('mods')`, `$('.tab[data-v=his]').click()`, '#main', { move: 1 }],
+  ['页签：安装记录 → 方案', `MU.sub='his';go('mods');rerender('mods')`, `$('.tab[data-v=plan]').click()`, '#main', { move: 1, after: `MU.sub='inst'` }],
   ['筛选：全部 → 已关闭', `MU.sub='inst';MU.f='all';go('mods');rerender('mods')`, `$('[data-act=mf][data-v=off]').click()`, '#scr-mods .view'],
   ['详情：换一个模组', `MU.sub='inst';MU.f='all';go('mods');rerender('mods');setTimeout(()=>$$('.tn')[0].click(),60)`, `$$('.tn')[4].click()`, '#scr-mods .side', { ind: 1 }],
   ['详情：换一个模组时工具栏不动', `MU.sub='inst';MU.f='all';go('mods');rerender('mods');setTimeout(()=>$$('.tn')[0].click(),60)`, `$$('.tn')[6].click()`, '#scr-mods .mf', { fixed: 1 }],
@@ -69,6 +70,7 @@ const CASES = [
   ['存档：看另一端的', `SV.alt=false;go('save');$$('[data-act=sv-pick]')[0].click();rerender('save')`, `$$('[data-change=sy-end]')[1].click()`, '#scr-save .view'],
   ['存档：开关自动同步', `go('save')`, `$('[data-act=sy-auto]').click()`, '#scr-save .view', { after: `$('[data-act=sy-auto]').click();await new Promise(r=>setTimeout(r,800))` }], // 打开以后还要同步、重读列表，等它换完再量下一次
   ['日志：按级别筛选', `setLogOpen(true);setLogFilter('all')`, `$('[data-lf=warn]').click()`, '#logBody', { after: `setLogOpen(false)` }],
+  ['日志：换一天', `setLogOpen(true);setLogFilter('all');await loadLogDays();await setLogDay(LG.days[0])`, `setLogDay(LG.days[1])`, '#logBody', { after: `setLogDay('');setLogOpen(false)` }],
   ['外观：浅色 → 深色', `setLook('theme','light');go('set')`, `setLook('theme','dark')`, '#app', { after: `setLook('theme','${THEME}')`, look: 1 }],
   ['外观：侧边 → 顶部导航', `setLook('layout','side');go('mods')`, `setLook('layout','top')`, '#app', { after: `setLook('layout','side')`, look: 1, turn: 1 }],
   ['外观：顶部 → 侧边导航', `setLook('layout','top');go('save')`, `setLook('layout','side')`, '#app', { look: 1, turn: 1 }],

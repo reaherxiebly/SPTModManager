@@ -96,7 +96,7 @@
     if (on('mods')) {
       go('mods'); await wait(() => document.querySelector('.tab')); await calm();
       const tab = v => () => document.querySelector(`.tab[data-v="${v}"]`).click();
-      const subs = [['已安装', tab('inst')], ['分类', tab('tag')], ['压缩包', tab('arc')], ['安装记录', tab('his')]];
+      const subs = [['已安装', tab('inst')], ['分类', tab('tag')], ['压缩包', tab('arc')], ['安装记录', tab('his')], ['方案', tab('plan')]];
       await each(out, '模组 · 页签', () => document.querySelector('#scr-mods .head'), subs);
       // 三个列表页的搜索框左边缘和宽度要一致（分类页左边有标签栏，压缩包上面有添加区，纵向位置本来就不同）
       const box = []; for (const [n, run] of subs) { await run(); await calm(); const r = document.querySelector('#scr-mods .srch')?.getBoundingClientRect(); if (r) box.push([n, Math.round(r.x), Math.round(r.width)]); }

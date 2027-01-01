@@ -184,6 +184,12 @@ async function run(js) {
   ok('更新后有安装清单和来源', manifestOf(77)?.forgeVersion === '1.1.0', JSON.stringify(manifestOf(77)));
   ok('前置记着是谁需要的', String(manifestOf(6)?.depFor?.id) === '77', JSON.stringify(manifestOf(6)?.depFor));
 
+  // 兼容性检查拿能用的最新版来比：Demo Mod 最新的 2.0.0 只给 5.0，4.1 能用的是 1.1.0
+  const fit = await js(`const r = (await api('/api/forge/compat-check')).results.find(x => x.forge?.id === 77); return [r.forge.latestVersion, r.forge.constraint, r.forge.level].join();`);
+  ok('兼容性检查列的是能用的最新版，不误报跨系列', fit === '1.1.0,~4.1.0,exact', fit);
+  const by = await js(`await refreshMods(); return D.unified.find(x => /Demo/.test(x.name)).author;`);
+  ok('模组自己没写作者时，用来源上的', by === 'somebody', by);
+
   // Fika 组件按 SPT 版本选：现在是 4.1.5，最新的发布给 5.0，次新的要 4.1.7
   const component = id => js(`const j = await post('/api/prep/install-item', { id: '${id}', targets: ['main'], targetDir: '', launch: false, install: true }); let t = ''; const e = await watchJob(j.jobId, x => { t = x; }).then(() => '', e => e.message); return t + ' | ' + e;`);
   const fitting = await component('fika-plugin'), none = await component('fika-headless');
@@ -274,7 +280,9 @@ async function run(js) {
   ok('AI 能读能改，看不到账号名', /9 → 10/.test(ai) && !/secret-account/.test(ai) && JSON.parse(saveFile('game', SAVE)).characters.pmc.Info.Level === 10, ai);
   // 存档归属：加上 Fika 端，那边有同一个编号、进度更多的存档，还有 Headless 客户端的
   prepareFika();
-  const who = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
+  const comps = await js(`await post('/api/config', { headlessPath: ${JSON.stringify(at('fika'))} }); const r = await api('/api/prep/catalog'); return { srv: r.items.find(x => x.id === 'fika-server').local, plug: r.items.find(x => x.id === 'fika-plugin').local, gh: r.github };`);
+  ok('联机组件分别说明装在哪一端', comps.srv.headless.on && !comps.srv.main.on && !comps.plug.main.on && !comps.plug.headless.on && comps.gh.checkedAt > 0, JSON.stringify(comps));
+  const who = await js(`await loadState(); go('save'); await loadSaves(); const rows = () => $$('#scr-save .sva').map(x => x.textContent.replace(/\\s+/g, ' ')), flip = async n => { for (const k of ['bot', 'idle']) $('[data-act=sv-show][data-k=' + k + ']').click(); await until(() => rows().length === n, 3000).catch(() => {}); return rows().join('|'); };
     const shown = rows().join('|'), all = await flip(3); await flip(1); return { active: SV.active, roles: SV.list.map(s => [s.end, s.id, s.role, s.summary?.level].join()).sort(), shown, all };`);
   ok('分清正在用的、没在用的和 Headless 的存档', who.active === 'headless' && who.roles.join(' ') === ['headless,' + SAVE + ',user,21', 'headless,' + BOT + ',bot,1', 'main,' + SAVE + ',idle,10', 'main,' + SAVE2 + ',idle,9'].sort().join(' '), JSON.stringify(who));
   ok('默认只列正在用的，展开后都能看到', /Kestrel.*21 级/.test(who.shown) && !/Marlow|只读/.test(who.shown) && /Marlow/.test(who.all) && /只读/.test(who.all), JSON.stringify(who));

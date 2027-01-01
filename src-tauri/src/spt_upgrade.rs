@@ -10,7 +10,7 @@ use crate::github::{self, GitHub};
 use crate::links::UNKNOWN_VERSION;
 use crate::paths::Paths;
 use crate::source::Source;
-use crate::updates::{cmp_mod_version, is_prerelease, known_releases, suggest, Release};
+use crate::updates::{best_for, cmp_mod_version, is_prerelease, known_releases, suggest, Release};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 /// 联机组件的来源：升级后能不能联机看它有没有适配的发布
 const FIKA_REPO: &str = "project-fika/fika-plugin";
+/// Forge 上的 Project Fika。那里写明了每个版本适配哪些 SPT，比发布说明可靠
+const FIKA_FORGE: &str = "2326";
 /// 这么久以内查过的不再联网，毫秒
 const MAX_AGE_MS: i64 = 30 * 60_000;
 
@@ -154,6 +156,12 @@ pub struct Installed {
     pub compat: Option<Compat>,
 }
 
+/// Fika 有没有能在这个系列上用的版本，返回最新的那个。
+fn fika_for(releases: &[Release], family: &Family) -> Option<String> {
+    let best = best_for(releases, Some(family))?;
+    (fit(parse_spt_range(&best.constraint).as_ref(), family) == Fit::Yes).then(|| best.version.clone())
+}
+
 /// 检查升级到 `version` 后这些模组的情况。`from` 是现在的 SPT 版本，`fika` 表示正在使用 Fika。
 pub async fn check(
     paths: &Paths,
@@ -185,7 +193,15 @@ pub async fn check(
     let ids: BTreeSet<u64> = sources.iter().flatten().filter_map(|(s, _)| s.forge_id()).collect();
     let mut repos: BTreeSet<String> =
         sources.iter().flatten().filter_map(|(s, _)| Some(s.github_parts()?.0.to_string())).collect();
-    if fika {
+    let on_forge: Vec<Release> = match fika {
+        true => {
+            let list = forge.versions(FIKA_FORGE).await.unwrap_or_default();
+            list.iter().map(Release::of).filter(|r| !r.version.is_empty()).collect()
+        }
+        false => Vec::new(),
+    };
+    // Forge 上查不到时才问 GitHub，省下有限的次数
+    if fika && on_forge.is_empty() {
         repos.insert(FIKA_REPO.to_string());
     }
     // 最近几个版本里没有适配新系列的，或看不到现在装的那个版本时，取全部版本再判断
@@ -239,7 +255,10 @@ pub async fn check(
         })
         .collect();
     let fika = fika.then(|| {
-        let state = found.repos.get(FIKA_REPO).and_then(|repo| github::supports(repo, &family));
+        let state = match on_forge.is_empty() {
+            true => found.repos.get(FIKA_REPO).and_then(|repo| github::supports(repo, &family)),
+            false => Some(fika_for(&on_forge, &family)),
+        };
         json!({ "ok": state.as_ref().map(|s| s.is_some()), "version": state.flatten() })
     });
     let limited = found.limited_until > 0;
@@ -262,6 +281,15 @@ mod tests {
 
     fn release(version: &str, constraint: &str) -> Release {
         Release { version: version.into(), constraint: constraint.into(), ..Default::default() }
+    }
+
+    /// 2026-12-31 Forge 上的真实约束
+    #[test]
+    fn fika_support_is_read_from_forge() {
+        let list = [release("2.4.8", "~4.1.0"), release("3.0.0", "~5.0.0"), release("2.4.7", "~4.1.7"), release("2.3.9", "~4.0.13")];
+        let at = |spt: &str| fika_for(&list, &project_family(spt).unwrap());
+        assert_eq!((at("4.1.7"), at("5.0.1")), (Some("2.4.8".to_string()), Some("3.0.0".to_string())));
+        assert_eq!(at("5.1.0"), None);
     }
 
     fn seen(list: &[Release], current: &str, local: &str, to: &str, same: bool) -> (Fate, Why, String) {

@@ -12,7 +12,7 @@ mod gemini;
 mod http;
 pub mod logs;
 mod responses;
-mod secret;
+pub(crate) mod secret;
 mod trim;
 mod types;
 
