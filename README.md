@@ -8,18 +8,18 @@
 
 ## 下载与安装
 
-适用于 **Windows 10 / 11 x64**，主要支持 SPT 4.1.x，兼容 4.0.x。运行需要 WebView2，无需安装 Node.js 或 Rust。请自行准备正版《逃离塔科夫》。发布包不包含游戏文件、SPT 或第三方模组。
+适用于 **Windows 10 / 11 x64**，支持 SPT 5.0.x、4.1.x 和 4.0.x。运行需要 WebView2，无需安装 Node.js 或 Rust。请自行准备正版《逃离塔科夫》。发布包不包含游戏文件、SPT 或第三方模组。
 
-| v2.27.0 | 适用场景 | 如何使用 |
+| v2.28.0 | 适用场景 | 如何使用 |
 | --- | --- | --- |
-| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.27.0/SPTModManager-2.27.0-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
-| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.27.0/SPTModManager-2.27.0-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
+| [安装版 EXE](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.28.0/SPTModManager-2.28.0-windows-x64-setup.exe) | 日常使用 | 运行安装程序，按提示完成安装 |
+| [便携版 ZIP](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.28.0/SPTModManager-2.28.0-windows-x64-portable.zip) | 想把配置和程序放在一起 | 解压整个文件夹，双击 `SPT模组管理器.exe` |
 
-从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.27.0/SHA256SUMS.txt) 核对下载内容。
+从旧便携版升级时，退出管理器并备份原来的 `data` 文件夹，再替换主程序。可用 [SHA-256 校验文件](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.28.0/SHA256SUMS.txt) 核对下载内容。
 
 ## 第一次使用
 
-可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.27.0/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
+可下载 [中文快速入门 TXT](https://github.com/reaherxiebly/SPTModManager/releases/download/v2.28.0/QuickStart-zh-CN.txt) 离线查看。GitHub 自动生成的 `Source code` 压缩包仅包含源码，运行程序请选上表中的 EXE 或 ZIP。
 
 1. 第一次打开时，「启动」页会提示还没有 SPT：已经装好的点「我已经装好了」，在本机查找或手动选择游戏目录；还没装的点「安装 SPT」跟随向导完成。
 2. 如果使用 Fika Headless，在「联机」页指定独立的 Fika 端目录，再在「启动」页打开「同时启动 Headless」。服务器放在另一台电脑上时，那台也装一个管理器并选「只当服务器」，自己这台在「联机」页选「别的电脑」并填地址。管理模组前请关闭游戏、服务端和启动器。
@@ -53,6 +53,8 @@
 ## 双端模组管理
 
 「模组」页把主端和 Fika 端的开关放在同一张表里。点开一行，可以按服务端、客户端、预补丁分别开启、关闭或卸载，也可以修改兼容版本。开关点下立即生效，几秒内可以撤销。关闭会保留文件，卸载手动安装的组件前请先备份对应文件夹。
+
+勾选几个模组可以一起开启、关闭、更新或卸载。常在「单机」和「联机」之间换着玩的，在「模组 → 方案」里各存一套开关，以后一次换过去；怀疑是模组的问题时，也可以先全部关闭，再恢复原样。
 
 ![模组页：主端和 Fika 端的开关与组件详情](docs/images/ui-mods.png)
 
