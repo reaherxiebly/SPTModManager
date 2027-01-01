@@ -2,13 +2,16 @@
 /* 环境相关页面：联机（Fika 端、组件、Headless、健康检查）、安装 SPT、设置，以及上报问题和创建 Fika 端两个弹窗 */
 
 // ---------------- 官方组件清单（安装 SPT 的可选组件、联机页的 Fika 组件共用） ----------------
-const PREP = { data: null, err: '', pick: new Set(), busy: '', prog: { core: '', fika: '' }, refreshing: '' };
+const PREP = { data: null, spt: '', err: '', pick: new Set(), busy: '', prog: { core: '', fika: '' }, refreshing: '' };
 const PREP_HIDDEN = new Set(['spt-installer']);
 const HEADLESS_ONLY = new Set(['fika-headless', 'fika-headless-manager']);
+/** Fika 组件的版本是按 SPT 挑的，换了 SPT 要重新读 */
+const prepSpt = () => targetVer('main') + ' / ' + targetVer('headless');
+const prepOld = () => !PREP.data || PREP.spt !== prepSpt();
 async function loadPrepCatalog(refresh = false, card = '') {
   if (refresh) { PREP.refreshing = card; rerender('fika', 'setup'); }
-  const first = !PREP.data;
-  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; store.set('spt-mm.prepRows', JSON.stringify(PREP.data.items.map(({ id, name, description, category, kind, localStatus }) => ({ id, name, description, category, kind, localStatus })))); if (refresh) toast('已刷新组件的最新版本'); }
+  const first = !PREP.data, spt = prepSpt();
+  try { PREP.data = await api('/api/prep/catalog' + (refresh ? '?refresh=1' : '')); PREP.err = ''; PREP.spt = spt; store.set('spt-mm.prepRows', JSON.stringify(PREP.data.items.map(({ id, name, description, category, kind, localStatus }) => ({ id, name, description, category, kind, localStatus })))); if (refresh) toast('已刷新组件的最新版本'); }
   catch (e) { PREP.err = e.message; log('读取官方组件清单失败：' + e.message, 'err', { quiet: true }); }
   if (first) { arrive('fika'); arrive('setup'); }
   PREP.refreshing = ''; rerender('fika', 'setup');
@@ -131,7 +134,7 @@ R.fika = function renderFika() {
   <section aria-labelledby="h-chk"><div class="sec"><h2 id="h-chk">健康检查</h2>${hn}<button type="button" class="btn sm gho end" data-act="hc-run"${attr('disabled', FK.hb)}>${FK.hb ? '<span class="spin"></span>' : ''}${h ? '重新检查' : '检查'}</button></div><div class="pan">${hc}</div></section></div>` : ''}
   </div></div>`);
 };
-ENTER.fika = () => { if (!PREP.data) loadPrepCatalog(); if (!farOn()) loadAddresses(); };
+ENTER.fika = () => { if (prepOld()) loadPrepCatalog(); if (!farOn()) loadAddresses(); };
 
 // ---------------- 从主端创建 Fika 端 ----------------
 on('fk-create', () => {

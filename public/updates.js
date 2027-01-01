@@ -180,7 +180,10 @@ async function runUpdates(ids, sure = false) {
     if (deps.length) {
       const v = await askDeps(rows.length === 1 ? `${rows[0].name} ${rows[0].to} 需要前置模组` : `要更新的模组缺少 ${deps.length} 个前置`, deps, rows.length === 1 ? '只更新模组' : '只更新这些模组');
       if (v === 'cancel') { log('已取消更新', 'warn'); return; }
-      if (v !== 'with') deps = [];
+      // 窗口里已经写明装不了的，不能因为它让整个更新失败
+      const can = d => d.downloadable && !d.conflict, bad = deps.filter(d => !can(d));
+      if (v === 'with' && bad.length) log(`没有适合的版本，要自己装的前置：${bad.map(d => d.name).join('、')}`, 'warn');
+      deps = v === 'with' ? deps.filter(can) : [];
     }
   } finally { UP.prep = false; upDraw(); }
   startRun(rows, deps, false, sure);

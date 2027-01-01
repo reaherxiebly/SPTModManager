@@ -2310,7 +2310,7 @@ pub async fn prep_catalog(
     refresh: Option<bool>,
 ) -> AppResult<Value> {
     let config = load_config(&state.paths).await;
-    crate::prep::catalog_status(&state.paths, &config, &state.net, refresh.unwrap_or(false)).await
+    crate::prep::catalog_status(&state.paths, &config, &state.net, &state.github, &state.forge, refresh.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -2343,12 +2343,15 @@ pub async fn prep_install_item(
     }
     let paths = state.paths.clone();
     let net = state.net.clone();
+    let (github, forge) = (state.github.clone(), state.forge.clone());
     let library = state.library.clone();
     let job_id = crate::jobs::start_job(state.jobs.clone(), move |job| async move {
         crate::prep::install_catalog_item(
             &paths,
             &config,
             &net,
+            &github,
+            &forge,
             &library,
             &item_id,
             &targets,
